@@ -1,5 +1,8 @@
 # syntax=docker/dockerfile:1
-FROM node:24-alpine AS builder
+# Alpine is pinned: the runner needs postgresql16-client (pg_dump for the
+# nightly backup must match the Postgres 16 server), and Alpine 3.25, which
+# node:24-alpine moved to on 2026-12-04, no longer ships it.
+FROM node:24-alpine3.24 AS builder
 
 WORKDIR /app
 
@@ -12,7 +15,7 @@ COPY src/ ./src/
 RUN npm run build
 
 
-FROM node:24-alpine AS runner
+FROM node:24-alpine3.24 AS runner
 
 RUN apk add --no-cache postgresql16-client
 
