@@ -1,3 +1,12 @@
+/** Ukrainian noun form for a count: 1 аліас, 2 аліаси, 5 аліасів (21 like 1, 12 like 5). */
+function ukPlural(n: number, one: string, few: string, many: string): string {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return one;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few;
+  return many;
+}
+
 export const uk = {
   localeName: "Українська",
   language: {
@@ -453,9 +462,9 @@ ${policyUrl ? `Повна політика: ${policyUrl}\n` : ""}${supportContac
       `<b>⚠️ Видалити всі ваші дані?</b>
 
 Буде остаточно видалено:
-• ${aliasCount} email-аліас(ів) і пов'язані правила allow
-• ${deliveryCount} запис(ів) журналу доставки (вкл. тіла листів і вкладення)
-• ${billingCount} запис(ів) білінгу
+• ${aliasCount} email-${ukPlural(aliasCount, "аліас", "аліаси", "аліасів")} і пов'язані правила allow
+• ${deliveryCount} ${ukPlural(deliveryCount, "запис", "записи", "записів")} журналу доставки (вкл. тіла листів і вкладення)
+• ${billingCount} ${ukPlural(billingCount, "запис", "записи", "записів")} білінгу
 • Лічильники використання, кастомні домени, акаунт
 
 Цю дію <b>неможливо скасувати</b>. Підтвердіть, щоб продовжити.`,

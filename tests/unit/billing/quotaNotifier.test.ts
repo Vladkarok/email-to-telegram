@@ -17,7 +17,7 @@ vi.mock("../../../src/config.js", async () => {
   return { ...actual, loadConfig: (): unknown => mockLoadConfig() };
 });
 
-const STRIPE_CONFIG = { billingProvider: "stripe", supportContact: undefined };
+const STRIPE_CONFIG = { appMode: "hosted", billingProvider: "stripe", supportContact: undefined };
 const UPGRADE_LINE = getMessages("en").quotaNotice.higherLimitsUpgrade;
 
 vi.mock("../../../src/db/repos/quotaNotifications.js", async () => {
@@ -147,7 +147,11 @@ describe("notifyQuotaExhausted", () => {
   });
 
   it("names the operator contact instead of /upgrade in donation mode", async () => {
-    mockLoadConfig.mockReturnValue({ billingProvider: "donation", supportContact: "@op<x>" });
+    mockLoadConfig.mockReturnValue({
+      appMode: "hosted",
+      billingProvider: "donation",
+      supportContact: "@op<x>",
+    });
     const { api, sendMessage } = makeApi();
     await notifyQuotaExhausted(DB, api, 42n, "monthly_email_limit", "2026-07");
 

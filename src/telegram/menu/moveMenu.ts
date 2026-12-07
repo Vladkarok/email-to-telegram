@@ -83,7 +83,7 @@ export async function editMovePickerMenu(ctx: Context, db: Db, aliasId: string):
   for (const chat of targets) {
     keyboard
       .text(
-        `${chatIcon(chat.type)} ${chatTitleForMenu(chat.title)}`,
+        `${chatIcon(chat.type)} ${chatTitleForMenu(chat)}`,
         CB_ALIAS_MOVE_TARGET.build(alias.id, chat.id, alias.routingVersion),
       )
       .row();

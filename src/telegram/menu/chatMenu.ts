@@ -67,7 +67,7 @@ export async function sendChatSelectionMenu(
   const keyboard = new InlineKeyboard();
   for (const chat of chats) {
     keyboard
-      .text(`${chatIcon(chat.type)} ${chatTitleForMenu(chat.title)}`, CB_CHAT_MENU.build(chat.id))
+      .text(`${chatIcon(chat.type)} ${chatTitleForMenu(chat)}`, CB_CHAT_MENU.build(chat.id))
       .row();
   }
   keyboard.text(messages.common.closeButton, CB_MENU_CLOSE.build(ctx.from.id));
@@ -94,7 +94,7 @@ export async function editChatSelectionMenu(ctx: Context, db: Db): Promise<void>
   const keyboard = new InlineKeyboard();
   for (const chat of chats) {
     keyboard
-      .text(`${chatIcon(chat.type)} ${chatTitleForMenu(chat.title)}`, CB_CHAT_MENU.build(chat.id))
+      .text(`${chatIcon(chat.type)} ${chatTitleForMenu(chat)}`, CB_CHAT_MENU.build(chat.id))
       .row();
   }
   keyboard.text(messages.common.closeButton, CB_MENU_CLOSE.build(ctx.from.id));

@@ -11,9 +11,8 @@ import { isHostedMode } from "../hostedMode.js";
 import { DEFAULT_LOCALE, getMessages, normalizeLocale } from "../i18n/index.js";
 import { getLogger } from "../utils/logger.js";
 import { loadConfig } from "../config.js";
-import { escapeHtml } from "../utils/html.js";
 import type { Messages } from "../i18n/index.js";
-import { resolveSupportContact } from "./selfServe.js";
+import { limitReplyUpsell } from "./selfServe.js";
 
 type Db = NodePgDatabase<typeof schema>;
 
@@ -21,15 +20,14 @@ type Db = NodePgDatabase<typeof schema>;
 export const APPROACHING_LIMIT_THRESHOLD = 0.8;
 
 /**
- * The "how to get more" line of every quota notice. In donation mode plans are
- * not sold (donations are gifts, the legal basis of the model), so the notice
- * names the operator contact directly instead of pointing at /upgrade.
+ * The "how to get more" line of every quota notice: /upgrade only where plans
+ * are sold self-serve. Anywhere else, donation mode included (donations are
+ * gifts, the legal basis of the model), it names the operator contact, as the
+ * limit replies do.
  */
 function higherLimitsLine(messages: Messages): string {
-  const config = loadConfig();
-  return config.billingProvider === "donation"
-    ? messages.quotaNotice.higherLimitsContact(escapeHtml(resolveSupportContact(config)))
-    : messages.quotaNotice.higherLimitsUpgrade;
+  const { upgrade, contactLine } = limitReplyUpsell(loadConfig(), messages);
+  return upgrade ? messages.quotaNotice.higherLimitsUpgrade : contactLine;
 }
 
 /**

@@ -462,7 +462,7 @@ ${policyUrl ? `Informativa completa: ${policyUrl}\n` : ""}${supportContact ? `Co
 
 Verranno rimossi permanentemente:
 • ${aliasCount} alias email e le relative regole allow
-• ${deliveryCount} voce/voci di log (incl. corpi e allegati memorizzati)
+• ${deliveryCount} ${deliveryCount === 1 ? "voce" : "voci"} di log (incl. corpi e allegati memorizzati)
 • ${billingCount} record di fatturazione
 • Contatori d'uso, domini personalizzati e account
 
