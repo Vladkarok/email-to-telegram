@@ -8,11 +8,13 @@ vi.mock("../../../src/db/client.js", () => ({ getDb: vi.fn(() => ({})) }));
 const mockGetPending = vi.fn();
 const mockClearPending = vi.fn();
 const mockSetPending = vi.fn();
+const mockClearPendingOnMessage = vi.fn();
 vi.mock("../../../src/telegram/session.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../src/telegram/session.js")>()),
   getPending: (...args: unknown[]): unknown => mockGetPending(...args),
   clearPending: (...args: unknown[]): unknown => mockClearPending(...args),
   setPending: (...args: unknown[]): unknown => mockSetPending(...args),
+  clearPendingOnMessage: (...args: unknown[]): unknown => mockClearPendingOnMessage(...args),
 }));
 
 const mockCanManageAlias = vi.fn().mockResolvedValue(true);
@@ -298,14 +300,15 @@ describe("pending text flow", () => {
       chatId: -1001234567890n,
       chatTitle: "Alerts",
       promptChatId: DM_CHAT,
+      promptMessageId: 42,
     });
     mockCreateEmailAlias.mockRejectedValueOnce(new Error("db down"));
+    const ctx = createMockCtx({ chatType: "private", text: "alerts" });
 
-    await expect(
-      handlePendingTextMessage(createMockCtx({ chatType: "private", text: "alerts" }), next),
-    ).rejects.toThrow("db down");
+    await expect(handlePendingTextMessage(ctx, next)).rejects.toThrow("db down");
 
     expect(session.current()).toBeUndefined();
+    expect(markupEdits(ctx)).toEqual([[DM_CHAT, 42, { reply_markup: undefined }]]);
   });
 
   it("closes the name prompt after three turned-down names", async () => {
@@ -430,9 +433,11 @@ describe("pending text flow", () => {
 
     expect(session.current()).toMatchObject({ rejections: 1 });
     expect(mockAddAllowRuleForAlias).not.toHaveBeenCalled();
-    expect(ctx.reply).toHaveBeenCalledWith(getMessages("en").allowCommand.invalidFormat, {
-      parse_mode: "HTML",
-    });
+    const en = getMessages("en");
+    expect(ctx.reply).toHaveBeenCalledWith(
+      `${en.allowCommand.invalidFormat}\n\n${en.allowCommand.retryHint}`,
+      { parse_mode: "HTML" },
+    );
   });
 
   it("closes the allow-rule prompt when a quick pick adds the rule", async () => {
@@ -537,6 +542,37 @@ describe("pending text flow", () => {
         "Alerts",
         { attempt: "retry" },
       );
+    });
+
+    it("takes no topic from a DM menu managing a group", async () => {
+      mockGetPending.mockReturnValue(undefined);
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(
+        buildCallbackUpdate(
+          `ns:${group.id}`,
+          { id: 123, type: "private" },
+          { message_thread_id: 9, is_topic_message: true },
+        ) as never,
+      );
+
+      expect(mockCreateEmailAlias).toHaveBeenCalledWith(
+        expect.anything(),
+        "",
+        BigInt(group.id),
+        null,
+        "Alerts",
+        { attempt: "first" },
+      );
+    });
+
+    it("ends the opener's prompt when someone else uses its Auto name", async () => {
+      mockGetPending.mockReturnValue(undefined);
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate(`ns:${group.id}`, group) as never);
+
+      expect(mockClearPendingOnMessage).toHaveBeenCalledWith(group.id, 1);
     });
 
     it("ignores the tap while a typed name from the same prompt is being created", async () => {

@@ -7,6 +7,7 @@ import {
   destroySessionStore,
   afterRejection,
   retryWindowClosed,
+  clearPendingOnMessage,
   PROMPT_RETRY_WINDOW_MS,
   type PendingAllowRule,
 } from "../../../src/telegram/session.js";
@@ -115,5 +116,19 @@ describe("prompt retries", () => {
     const reopened = afterRejection(prompt, 0)!;
     expect(retryWindowClosed(reopened, PROMPT_RETRY_WINDOW_MS)).toBe(false);
     expect(retryWindowClosed(reopened, PROMPT_RETRY_WINDOW_MS + 1)).toBe(true);
+  });
+});
+
+describe("clearPendingOnMessage", () => {
+  it("ends only the prompts shown on that message", () => {
+    setPending(31, { action: "alias_label", aliasId: "a", promptChatId: -5, promptMessageId: 7 });
+    setPending(32, { action: "alias_label", aliasId: "b", promptChatId: -5, promptMessageId: 8 });
+    setPending(33, { action: "alias_label", aliasId: "c", promptChatId: -6, promptMessageId: 7 });
+
+    clearPendingOnMessage(-5, 7);
+
+    expect(getPending(31)).toBeUndefined();
+    expect(getPending(32)).toBeDefined();
+    expect(getPending(33)).toBeDefined();
   });
 });

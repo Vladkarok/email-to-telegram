@@ -124,6 +124,7 @@ import { findAllowRuleById, removeAllowRule } from "../db/repos/allowRules.js";
 import {
   afterRejection,
   clearPending,
+  clearPendingOnMessage,
   getPending,
   retryWindowClosed,
   setPending,
@@ -298,7 +299,7 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
       ctx,
       chatId,
       chatTitle,
-      forumTopicOf(ctx.callbackQuery.message),
+      topicInTargetChat(ctx.callbackQuery.message, chatId),
       "edit",
     );
   });
@@ -320,9 +321,10 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     const threadId =
       pending !== undefined
         ? (pending.messageThreadId ?? null)
-        : forumTopicOf(ctx.callbackQuery.message);
+        : topicInTargetChat(ctx.callbackQuery.message, chatId);
     const chat = await findChatById(getDb(), chatId);
     const chatTitle = chat?.title;
+    forgetPromptOnTappedMessage(ctx);
     await ctx.deleteMessage().catch(() => {});
     await createEmailAlias(ctx, "", chatId, threadId, chatTitle, {
       attempt: pending?.rejections ? "retry" : "first",
@@ -909,8 +911,15 @@ export async function handlePendingTextMessage(ctx: Context, next: NextFunction)
     // the retry window and limit, and only in a DM: in a group the next
     // message is likely meant for the other members.
     const canRetry = ctx.chat?.type === "private" && afterRejection(pending) !== undefined;
+    // Ends this prompt unless it was cancelled or replaced meanwhile (that
+    // one stands). True when it was still this prompt.
+    const endIfStillOurs = async (): Promise<boolean> => {
+      if (getPending(userId) !== inFlight) return false;
+      clearPending(userId);
+      await clearPromptKeyboard(ctx, pending);
+      return true;
+    };
     let result: Awaited<ReturnType<typeof createEmailAlias>>;
-    let stillOurs: boolean;
     try {
       result = await createEmailAlias(
         ctx,
@@ -920,21 +929,20 @@ export async function handlePendingTextMessage(ctx: Context, next: NextFunction)
         pending.chatTitle,
         { attempt: pending.rejections ? "retry" : "first", canRetry },
       );
-    } finally {
-      // Cancelled, or another prompt opened, while creating: that one stands.
-      // Otherwise the prompt ends here, even when creation threw, so it is
-      // never left stuck in flight.
-      stillOurs = getPending(userId) === inFlight;
-      if (stillOurs) clearPending(userId);
+    } catch (err) {
+      // Never leave the prompt stuck in flight with live buttons.
+      await endIfStillOurs();
+      throw err;
     }
-    if (!stillOurs) return;
+    if (getPending(userId) !== inFlight) return;
     const reopened =
       canRetry && result && isNameRejection(result) ? afterRejection(pending) : undefined;
     if (reopened) {
+      // The prompt message and its buttons stay; the next text is another try.
       setPending(userId, reopened);
       return;
     }
-    await clearPromptKeyboard(ctx, pending);
+    await endIfStillOurs();
     return;
   }
 
@@ -998,7 +1006,12 @@ export async function handlePendingTextMessage(ctx: Context, next: NextFunction)
       clearPending(ctx.from.id);
       await clearPromptKeyboard(ctx, pending);
     }
-    await ctx.reply(messages.allowCommand.invalidFormat, { parse_mode: "HTML" });
+    await ctx.reply(
+      reopened
+        ? `${messages.allowCommand.invalidFormat}\n\n${messages.allowCommand.retryHint}`
+        : messages.allowCommand.invalidFormat,
+      { parse_mode: "HTML" },
+    );
     return;
   }
   clearPending(ctx.from.id);
@@ -1032,10 +1045,31 @@ async function cancelNamePrompt(ctx: Context): Promise<void> {
   await ctx.answerCallbackQuery(messages.newemail.cancelledToast);
   if (ctx.from && pendingNewEmailHere(ctx)) clearPending(ctx.from.id);
   if (ctx.chat?.type !== "private") {
+    forgetPromptOnTappedMessage(ctx);
     await closeMenuMessage(ctx);
     return;
   }
   await editChatSelectionMenu(ctx, getDb());
+}
+
+/**
+ * A forum topic of the tapped message, only when that message is in the chat
+ * the alias is for: a menu in the DM (which can have topics too) managing a
+ * group must not hand the DM's topic to the group's alias.
+ */
+function topicInTargetChat(
+  message:
+    | { chat: { id: number }; is_topic_message?: boolean; message_thread_id?: number }
+    | undefined,
+  chatId: bigint,
+): bigint | null {
+  return message !== undefined && BigInt(message.chat.id) === chatId ? forumTopicOf(message) : null;
+}
+
+/** Ends the prompt of whoever opened the tapped message, which is about to go. */
+function forgetPromptOnTappedMessage(ctx: Context): void {
+  const message = ctx.callbackQuery?.message;
+  if (message) clearPendingOnMessage(message.chat.id, message.message_id);
 }
 
 /** Deletes a menu message; one too old to delete loses its keyboard instead. */

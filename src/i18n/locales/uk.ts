@@ -333,6 +333,7 @@ ${safetyNotes}
       `📋 Allow rules для <code>${alias}</code>:\n\n${lines}`,
     removed: (alias: string, value: string) =>
       `✅ Видалено allow rule для <code>${alias}</code>: ${value}`,
+    retryHint: "Надішліть нове значення сюди.",
     invalidFormat:
       "❌ Невірний формат. Введіть домен (наприклад <code>github.com</code>) або email (наприклад <code>user@example.com</code>).",
     alreadyExists: (localPart: string, icon: string, value: string) =>

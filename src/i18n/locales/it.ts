@@ -337,6 +337,7 @@ Esempi:
       `📋 Allow rules per <code>${alias}</code>:\n\n${lines}`,
     removed: (alias: string, value: string) =>
       `✅ Allow rule rimossa per <code>${alias}</code>: ${value}`,
+    retryHint: "Invia qui il nuovo valore.",
     invalidFormat:
       "❌ Formato non valido. Usa un dominio (es. <code>github.com</code>) o un'email (es. <code>user@example.com</code>).",
     alreadyExists: (localPart: string, icon: string, value: string) =>

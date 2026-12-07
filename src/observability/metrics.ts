@@ -194,7 +194,7 @@ const activationAllowsTotal = new Counter({
 
 const aliasNameAttemptsTotal = new Counter({
   name: "email_to_telegram_alias_name_attempts_total",
-  help: "Alias creations from the bot (/newemail with a name, a reply to the name prompt, Auto name), by result: created, rejected (a name the user can fix: taken, invalid, too long, reserved, cooling down; the prompt stays open), failed (anything else); and attempt: first, or retry after a rejection in the same prompt.",
+  help: "Alias creations from the bot (/newemail with a name, a reply to the name prompt, Auto name), by result: created, rejected (a name the user can fix: taken, invalid, too long, reserved, cooling down; in a DM the prompt stays open for up to three tries), failed (anything else); and attempt: first, or retry after a rejection in the same prompt.",
   labelNames: ["result", "attempt"] as const,
   registers: [metricsRegistry],
 });

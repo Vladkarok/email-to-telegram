@@ -117,6 +117,20 @@ export function setPending(userId: number, pending: PendingAction): void {
   sessions.set(userId, touch(userId, { ...get(userId), pending }));
 }
 
+/**
+ * Ends every user's prompt shown on this message, for when the message goes
+ * (someone else in a group removed it): its owner's next text is no longer
+ * an answer to a prompt they cannot see.
+ */
+export function clearPendingOnMessage(chatId: number, messageId: number): void {
+  for (const [userId, session] of sessions) {
+    const pending = session.pending;
+    if (pending?.promptChatId === chatId && pending.promptMessageId === messageId) {
+      clearPending(userId);
+    }
+  }
+}
+
 export function clearPending(userId: number): void {
   const s = get(userId);
   if (s.pending) {
