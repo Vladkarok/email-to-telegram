@@ -18,7 +18,10 @@ that has been running in production.
 
 ## [Unreleased]
 
-Postgres 18. **Self-hosted installs must move their data before upgrading**:
+## [1.14.0] — 2026-12-08
+
+Postgres 18, and fixes to the bot's name prompts and chat menus.
+**Self-hosted installs must move their data before upgrading**:
 see "Postgres 18 (v1.14.0)" in the README.
 
 ### Changed
@@ -42,6 +45,8 @@ email-to-telegram-pgdata18` once. The app image ships the Postgres 18 client
   it requires the older volume. Either way the app must be stopped, and the
   database is recreated before migrating so the migration never runs on the
   other major's data. It also refuses a volume left by a failed copy.
+- `email_to_telegram_alias_name_attempts_total{result,attempt}`: alias
+  creations from the bot, and whether they came after a turned-down name.
 
 ### Fixed
 
@@ -78,11 +83,6 @@ email-to-telegram-pgdata18` once. The app image ships the Postgres 18 client
 - Counts read "1 alias", "3 aliases" instead of "alias(es)": the alias and
   allow-rule list headers, and the `/delete_me` summary in all four
   languages.
-
-### Added
-
-- `email_to_telegram_alias_name_attempts_total{result,attempt}`: alias
-  creations from the bot, and whether they came after a turned-down name.
 
 ## [1.13.7] — 2026-11-27
 
