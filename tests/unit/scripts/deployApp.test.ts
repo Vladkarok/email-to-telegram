@@ -88,7 +88,8 @@ if [[ $1 == compose ]]; then
         printf 'name: etgproj\nservices:\n  postgres:\n    image: postgres\n    volumes:\n'
         printf '      - type: bind\n        source: /etc/x\n        target: /x\n'
         printf '      - type: volume\n        source: %s\n        target: /var/lib/postgresql\n' "$key"
-        printf '    environment:\n      POSTGRES_PASSWORD: do-not-print-me\n'
+        # A value from .env, inlined as the resolved config does.
+        printf '    environment:\n      ETG_CONFIG_CANARY: config-canary-value\n'
         printf 'volumes:\n  attachments:\n    name: etgproj_attachments\n'
         [[ $key == pgdata ]] || printf '  pgdata:\n    name: decoy_pgdata\n'
         [[ -z ${"$"}{STUB_PGVOL:-} ]] || printf '  %s:\n    name: %s\n' "$key" "$STUB_PGVOL"
@@ -1424,7 +1425,7 @@ describe.skipIf(process.platform !== "linux")(".github/scripts/deploy-app.sh", (
         const run = deploy({ ...MOVED, STUB_UP: "fail", SHELLOPTS: "xtrace" });
 
         expect(run.out).toContain("+ read -r project_name pg_volume");
-        expect(run.out).not.toContain("do-not-print-me");
+        expect(run.out).not.toContain("config-canary-value");
         expect(run.calls.join("\n")).not.toMatch(/inspect --format '\{\{range \.Config\.Env\}\} /);
       },
       TEST_TIMEOUT_MS,
