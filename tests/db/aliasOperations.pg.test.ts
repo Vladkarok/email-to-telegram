@@ -250,6 +250,16 @@ describe.skipIf(!hasTestDatabase)("alias creation on Postgres", () => {
       expect(await create({}, SELF_HOSTED)).toMatchObject({ alias: { localPart: "inbox-4" } });
     });
 
+    it("lowercases a requested name, so a capitalized one from a phone keyboard works", async () => {
+      expect(await create({ requestedName: "Alerts" }, SELF_HOSTED)).toMatchObject({
+        kind: "created",
+        alias: { localPart: "alerts", fullAddress: "alerts@mail.example.com" },
+      });
+      await expect(create({ requestedName: "ALERTS" }, SELF_HOSTED)).resolves.toEqual({
+        kind: "name_taken",
+      });
+    });
+
     it("answers name_taken for a requested name that already exists", async () => {
       await seedAlias({ localPart: "alerts" });
 

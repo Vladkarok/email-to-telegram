@@ -46,8 +46,9 @@ describe("alias creation checks before the database", () => {
 
   it("refuses a name outside [a-z0-9._-]", async () => {
     process.env["APP_MODE"] = "hosted";
-    expect(await create("Alerts")).toEqual({ kind: "invalid_name" });
+    expect(await create("my alerts")).toEqual({ kind: "invalid_name" });
     expect(await create("alerts@bad")).toEqual({ kind: "invalid_name" });
+    expect(await create("Alerts!")).toEqual({ kind: "invalid_name" });
   });
 
   it("refuses an impersonating name in hosted mode only", async () => {

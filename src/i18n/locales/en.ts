@@ -140,8 +140,8 @@ ${safetyNotes}
       `📧 Creating alias for <b>${chatTitle}</b>\n\n` +
       "Send an alias name (e.g. <code>alerts</code>), or tap Auto name to use a friendly default like <code>inbox</code>.",
     nameTooLong: "❌ Name too long. Max 32 characters.",
-    invalidName:
-      "❌ Invalid name. Only lowercase letters, digits, dots, hyphens and underscores are allowed.",
+    invalidName: "❌ Invalid name. Use only Latin letters, digits, dots, hyphens and underscores.",
+    retryHint: "Send the new name here.",
     sharedDomainUnavailable: "⛔ Your hosted account is not ready for alias creation right now.",
     uniqueNameFailed: "❌ Could not pick a unique alias name. Try a different one.",
     chatUnavailable:
@@ -334,6 +334,7 @@ Examples:
       `📋 Allow rules for <code>${alias}</code>:\n\n${lines}`,
     removed: (alias: string, value: string) =>
       `✅ Removed allow rule for <code>${alias}</code>: ${value}`,
+    retryHint: "Send the new value here.",
     invalidFormat:
       "❌ Invalid format. Use a domain (e.g. <code>github.com</code>) or email (e.g. <code>user@example.com</code>).",
     alreadyExists: (localPart: string, icon: string, value: string) =>

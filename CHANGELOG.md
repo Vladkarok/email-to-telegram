@@ -43,6 +43,37 @@ email-to-telegram-pgdata18` once. The app image ships the Postgres 18 client
   database is recreated before migrating so the migration never runs on the
   other major's data. It also refuses a volume left by a failed copy.
 
+### Fixed
+
+- In a group, ✖ Cancel on the name prompt and ⬅️ Back to the chat list no
+  longer turn the bot's message into the list of every chat the tapper
+  manages, with their plan and alias count, for the whole group to see. Any
+  member could do it, with their own list. Cancel now works only for the
+  user who opened the prompt and removes it; the group's own menu has ✖ Close
+  instead of Back. The list still opens in the DM.
+- In a DM, a name the bot turns down (taken, invalid, too long, reserved,
+  cooling down) no longer ends the name prompt: the reply says to send the
+  new name, and the next message is tried, for up to three tries, each
+  within 5 minutes of the last. Before, the retry was silently ignored. `/newemail <name>` in a
+  DM works the same way, and so does an invalid value on the add-rule
+  prompt, where a quick pick now ends the prompt. In a group a turned-down
+  answer still ends the prompt, so later chat is not taken as a name.
+- A prompt is answered only in the chat it was shown in: text or commands the
+  user sends in another chat no longer answer or end it.
+- Alias names are lowercased, so "Alerts" typed on a phone creates `alerts`
+  instead of being refused.
+- ⏭ Auto name in a forum topic creates the alias in that topic, not in
+  General, and so does a name typed on a prompt opened from a topic's menu.
+  `/newemail` sent as a reply in a group without topics no longer stores the
+  reply thread as a topic, which made delivery fail.
+- `/allow` with an unknown alias name shows the name formatted instead of raw
+  HTML tags.
+
+### Added
+
+- `email_to_telegram_alias_name_attempts_total{result,attempt}`: alias
+  creations from the bot, and whether they came after a turned-down name.
+
 ## [1.13.7] — 2026-11-27
 
 A fix to monthly-limit accounting for mail that could not be delivered.

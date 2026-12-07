@@ -5,6 +5,13 @@ import {
   clearPending,
   startSessionSweep,
   destroySessionStore,
+  afterRejection,
+  retryWindowClosed,
+  clearPendingOnMessage,
+  markPromptEnded,
+  promptEnded,
+  PROMPT_RETRY_WINDOW_MS,
+  type PendingAllowRule,
 } from "../../../src/telegram/session.js";
 
 describe("session", () => {
@@ -87,5 +94,52 @@ describe("session", () => {
       destroySessionStore(); // sweepTimer is null here
       expect(getPending(70)).toBeUndefined();
     });
+  });
+});
+
+describe("prompt retries", () => {
+  const prompt: PendingAllowRule = {
+    action: "allowrule",
+    aliasId: "a",
+    aliasLocalPart: "alerts",
+    promptChatId: 1,
+  };
+
+  it("keeps a prompt open for two more tries within the window, then closes it", () => {
+    const first = afterRejection(prompt, 1_000);
+    expect(first).toEqual({ ...prompt, rejections: 1, retryUntil: 1_000 + PROMPT_RETRY_WINDOW_MS });
+    const second = afterRejection(first!, 2_000);
+    expect(second).toMatchObject({ rejections: 2, retryUntil: 2_000 + PROMPT_RETRY_WINDOW_MS });
+    expect(afterRejection(second!, 3_000)).toBeUndefined();
+  });
+
+  it("counts the window only after a turned-down answer", () => {
+    expect(retryWindowClosed(prompt, Number.MAX_SAFE_INTEGER)).toBe(false);
+    const reopened = afterRejection(prompt, 0)!;
+    expect(retryWindowClosed(reopened, PROMPT_RETRY_WINDOW_MS)).toBe(false);
+    expect(retryWindowClosed(reopened, PROMPT_RETRY_WINDOW_MS + 1)).toBe(true);
+  });
+});
+
+describe("clearPendingOnMessage", () => {
+  it("ends only the prompts shown on that message", () => {
+    setPending(31, { action: "alias_label", aliasId: "a", promptChatId: -5, promptMessageId: 7 });
+    setPending(32, { action: "alias_label", aliasId: "b", promptChatId: -5, promptMessageId: 8 });
+    setPending(33, { action: "alias_label", aliasId: "c", promptChatId: -6, promptMessageId: 7 });
+
+    clearPendingOnMessage(-5, 7);
+
+    expect(getPending(31)).toBeUndefined();
+    expect(getPending(32)).toBeDefined();
+    expect(getPending(33)).toBeDefined();
+  });
+});
+
+describe("ended prompts", () => {
+  it("remembers an ended prompt message for ten minutes", () => {
+    markPromptEnded(-7, 3, 0);
+    expect(promptEnded(-7, 3, 10 * 60 * 1000)).toBe(true);
+    expect(promptEnded(-7, 3, 10 * 60 * 1000 + 1)).toBe(false);
+    expect(promptEnded(-7, 4, 0)).toBe(false);
   });
 });

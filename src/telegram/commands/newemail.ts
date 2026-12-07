@@ -13,13 +13,14 @@ import { getDb } from "../../db/client.js";
 import { findChatById } from "../../db/repos/chats.js";
 import { loadConfig } from "../../config.js";
 import { hasActiveHostedUser, type LimitResult } from "../../billing/limits.js";
-import { getPending, clearPending, setPending } from "../session.js";
+import { afterRejection, clearPromptEnded, setPending, type PendingNewEmail } from "../session.js";
 import { canManageChat } from "../authorization.js";
 import { escapeHtml } from "../../utils/html.js";
 import { HOSTED_ALIAS_CREATE_RATE_LIMIT_MESSAGE } from "../../abuse/hostedAliasCreation.js";
 import { ALIAS_IMPERSONATION_MESSAGE } from "../../abuse/aliasImpersonationGuard.js";
 import { createAliasForChat, type AliasCreationResult } from "../../aliases/creation.js";
 import { DEFAULT_LOCALE, getMessages, resolveLocale, type Locale } from "../../i18n/index.js";
+import { recordAliasNameAttempt, type AliasNameAttempt } from "../../observability/metrics.js";
 
 /**
  * Quick-pick allow-rule domains shown right after alias creation. google.com
@@ -63,24 +64,52 @@ export async function promptForEmailAliasName(
   messageThreadId: bigint | null,
   mode: "reply" | "edit",
 ): Promise<void> {
-  if (!ctx.from) return;
+  if (!ctx.from || !ctx.chat) return;
+  const userId = ctx.from.id;
   const messages = getMessages(await resolveLocale(ctx, getDb()));
-
-  setPending(ctx.from.id, { action: "newemail", chatId, chatTitle, messageThreadId });
 
   const keyboard = new InlineKeyboard()
     .text(messages.newemail.autoNameButton, CB_SKIP_ALIAS.build(chatId))
     .row()
-    .text(messages.newemail.cancelButton, CB_NEW_CANCEL);
+    .text(messages.newemail.cancelButton, CB_NEW_CANCEL.build(userId));
 
   const text = messages.newemail.prompt(escapeHtml(chatTitle));
 
+  let promptMessageId: number | undefined;
   if (mode === "edit") {
     await ctx.editMessageText(text, { parse_mode: "HTML", reply_markup: keyboard });
-    return;
+    promptMessageId = ctx.callbackQuery?.message?.message_id;
+  } else {
+    promptMessageId = (await ctx.reply(text, { parse_mode: "HTML", reply_markup: keyboard }))
+      .message_id;
   }
+  // Set once the prompt is on screen, so a failed send leaves no prompt behind.
+  // A DM menu message can carry a prompt again after an earlier one ended.
+  if (promptMessageId !== undefined) clearPromptEnded(ctx.chat.id, promptMessageId);
+  setPending(userId, {
+    action: "newemail",
+    chatId,
+    chatTitle,
+    messageThreadId,
+    promptChatId: ctx.chat.id,
+    promptMessageId,
+  });
+}
 
-  await ctx.reply(text, { parse_mode: "HTML", reply_markup: keyboard });
+/**
+ * Creation outcomes the user fixes by sending another name. The name prompt
+ * stays open after these; every other outcome ends it.
+ */
+const NAME_REJECTIONS: ReadonlySet<AliasCreationResult["kind"]> = new Set([
+  "name_too_long",
+  "invalid_name",
+  "impersonation",
+  "name_cooldown",
+  "name_taken",
+]);
+
+export function isNameRejection(result: AliasCreationResult): boolean {
+  return NAME_REJECTIONS.has(result.kind);
 }
 
 export async function newemailHandler(ctx: CommandContext<Context>): Promise<void> {
@@ -90,24 +119,12 @@ export async function newemailHandler(ctx: CommandContext<Context>): Promise<voi
   const db = getDb();
   const acting = BigInt(ctx.from.id);
 
-  // Determine target chat: session context (DM flow) > current chat
-  const pending = getPending(ctx.from.id);
-  let targetChatId: bigint;
-  let targetThreadId: bigint | null = null;
-  let targetChatTitle: string | undefined;
+  // The alias goes to the chat (and forum topic) the command was sent in.
+  const targetChatId = BigInt(ctx.chat.id);
+  const targetThreadId = forumTopicOf(ctx.message);
+  const targetChatTitle = (await findChatById(db, targetChatId))?.title;
 
-  if (pending?.action === "newemail") {
-    targetChatId = pending.chatId;
-    targetChatTitle = pending.chatTitle;
-  } else {
-    targetChatId = BigInt(ctx.chat.id);
-    targetThreadId =
-      ctx.message?.message_thread_id != null ? BigInt(ctx.message.message_thread_id) : null;
-    const chat = await findChatById(db, targetChatId);
-    targetChatTitle = chat?.title;
-  }
-
-  if (rawName.length === 0 && !pending) {
+  if (rawName.length === 0) {
     const messages = getMessages(await resolveLocale(ctx, db));
     if (!(await hasActiveHostedUser(db, acting))) {
       await replyForAliasLimitFailure(ctx, { ok: false, code: "subscription_inactive" });
@@ -130,20 +147,46 @@ export async function newemailHandler(ctx: CommandContext<Context>): Promise<voi
   }
 
   if (!(await hasActiveHostedUser(db, acting))) {
-    clearPending(ctx.from.id);
     await replyForAliasLimitFailure(ctx, { ok: false, code: "subscription_inactive" });
     return;
   }
 
   if (!(await canManageChat(ctx.api, ctx.from.id, targetChatId, { fresh: true }))) {
-    clearPending(ctx.from.id);
     await ctx.reply(getMessages(await resolveLocale(ctx, db)).common.accessDenied);
     return;
   }
 
-  clearPending(ctx.from.id);
+  // In a DM, a turned-down name opens the name prompt, so the user can just
+  // send another name. Not in a group, where the next message is likely
+  // meant for the other members.
+  const canRetry = ctx.chat.type === "private";
+  const result = await createEmailAlias(
+    ctx,
+    rawName,
+    targetChatId,
+    targetThreadId,
+    targetChatTitle,
+    { canRetry },
+  );
+  if (canRetry && result && isNameRejection(result)) {
+    const reopened = afterRejection({
+      action: "newemail",
+      chatId: targetChatId,
+      chatTitle: targetChatTitle ?? "",
+      messageThreadId: targetThreadId,
+      promptChatId: ctx.chat.id,
+    } satisfies PendingNewEmail);
+    if (reopened) setPending(ctx.from.id, reopened);
+  }
+}
 
-  await createEmailAlias(ctx, rawName, targetChatId, targetThreadId, targetChatTitle);
+/** The forum topic a message sits in; null outside a forum topic (a reply thread is not one). */
+export function forumTopicOf(
+  message: { is_topic_message?: boolean; message_thread_id?: number } | undefined,
+): bigint | null {
+  return message?.is_topic_message && message.message_thread_id !== undefined
+    ? BigInt(message.message_thread_id)
+    : null;
 }
 
 export async function createEmailAlias(
@@ -152,8 +195,16 @@ export async function createEmailAlias(
   chatId: bigint,
   threadId: bigint | null,
   chatTitle: string | undefined,
-): Promise<void> {
-  if (!ctx.from) return;
+  {
+    attempt = "first",
+    canRetry = false,
+  }: {
+    attempt?: AliasNameAttempt;
+    /** A turned-down name leaves the prompt open; the reply says to send another. */
+    canRetry?: boolean;
+  } = {},
+): Promise<AliasCreationResult | null> {
+  if (!ctx.from) return null;
   const config = loadConfig();
   const locale = await resolveLocale(ctx, getDb());
 
@@ -167,7 +218,12 @@ export async function createEmailAlias(
     },
     config,
   );
-  await replyForAliasCreation(ctx, result, chatTitle, locale);
+  recordAliasNameAttempt(
+    result.kind === "created" ? "created" : isNameRejection(result) ? "rejected" : "failed",
+    attempt,
+  );
+  await replyForAliasCreation(ctx, result, chatTitle, locale, { canRetry });
+  return result;
 }
 
 /** The reply for each creation outcome. Exported for the reply-mapping tests. */
@@ -176,20 +232,23 @@ export async function replyForAliasCreation(
   result: AliasCreationResult,
   chatTitle: string | undefined,
   locale: Locale,
+  { canRetry = false }: { canRetry?: boolean } = {},
 ): Promise<void> {
   const messages = getMessages(locale);
+  const rejection = (text: string): Promise<unknown> =>
+    ctx.reply(canRetry ? `${text}\n\n${messages.newemail.retryHint}` : text);
   switch (result.kind) {
     case "name_too_long":
-      await ctx.reply(messages.newemail.nameTooLong);
+      await rejection(messages.newemail.nameTooLong);
       return;
     case "invalid_name":
-      await ctx.reply(messages.newemail.invalidName);
+      await rejection(messages.newemail.invalidName);
       return;
     case "impersonation":
-      await ctx.reply(ALIAS_IMPERSONATION_MESSAGE);
+      await rejection(ALIAS_IMPERSONATION_MESSAGE);
       return;
     case "name_cooldown":
-      await ctx.reply(messages.newemail.nameCooldown);
+      await rejection(messages.newemail.nameCooldown);
       return;
     case "limit":
       await replyForAliasLimitFailure(ctx, result.limit);
@@ -204,7 +263,7 @@ export async function replyForAliasCreation(
       await ctx.reply(messages.newemail.sharedDomainUnavailable);
       return;
     case "name_taken":
-      await ctx.reply(messages.newemail.nameTaken);
+      await rejection(messages.newemail.nameTaken);
       return;
     case "no_unique_name":
       await ctx.reply(messages.newemail.uniqueNameFailed);

@@ -142,7 +142,8 @@ ${safetyNotes}
       "Надішліть назву аліаса (наприклад <code>alerts</code>) або натисніть Автоназва, щоб використати дружню назву на кшталт <code>inbox</code>.",
     nameTooLong: "❌ Назва задовга. Максимум 32 символи.",
     invalidName:
-      "❌ Некоректна назва. Дозволені лише малі латинські літери, цифри, крапки, дефіси та підкреслення.",
+      "❌ Некоректна назва. Можна лише латинські літери, цифри, крапки, дефіси та підкреслення.",
+    retryHint: "Надішліть нову назву сюди.",
     sharedDomainUnavailable: "⛔ Ваш hosted-акаунт зараз не готовий до створення аліасів.",
     uniqueNameFailed: "❌ Не вдалося підібрати унікальну назву аліаса. Спробуйте іншу.",
     chatUnavailable:
@@ -332,6 +333,7 @@ ${safetyNotes}
       `📋 Allow rules для <code>${alias}</code>:\n\n${lines}`,
     removed: (alias: string, value: string) =>
       `✅ Видалено allow rule для <code>${alias}</code>: ${value}`,
+    retryHint: "Надішліть нове значення сюди.",
     invalidFormat:
       "❌ Невірний формат. Введіть домен (наприклад <code>github.com</code>) або email (наприклад <code>user@example.com</code>).",
     alreadyExists: (localPart: string, icon: string, value: string) =>

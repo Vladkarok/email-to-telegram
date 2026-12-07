@@ -145,7 +145,8 @@ ${safetyNotes}
       "Invia un nome per l'alias (es. <code>alerts</code>), oppure tocca Nome automatico per usarne uno predefinito come <code>inbox</code>.",
     nameTooLong: "❌ Nome troppo lungo. Massimo 32 caratteri.",
     invalidName:
-      "❌ Nome non valido. Sono ammessi solo lettere minuscole, cifre, punti, trattini e underscore.",
+      "❌ Nome non valido. Usa solo lettere latine, cifre, punti, trattini e underscore.",
+    retryHint: "Invia qui il nuovo nome.",
     sharedDomainUnavailable:
       "⛔ Il tuo account hosted non è pronto per la creazione di alias al momento.",
     uniqueNameFailed: "❌ Impossibile generare un nome alias univoco. Provane uno diverso.",
@@ -336,6 +337,7 @@ Esempi:
       `📋 Allow rules per <code>${alias}</code>:\n\n${lines}`,
     removed: (alias: string, value: string) =>
       `✅ Allow rule rimossa per <code>${alias}</code>: ${value}`,
+    retryHint: "Invia qui il nuovo valore.",
     invalidFormat:
       "❌ Formato non valido. Usa un dominio (es. <code>github.com</code>) o un'email (es. <code>user@example.com</code>).",
     alreadyExists: (localPart: string, icon: string, value: string) =>

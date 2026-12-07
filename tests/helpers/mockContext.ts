@@ -7,6 +7,7 @@ export interface MockCtxOptions {
   chatId?: number;
   chatType?: "private" | "group" | "supergroup" | "channel";
   messageThreadId?: number | null;
+  isTopicMessage?: boolean;
   text?: string;
   /** Parsed command argument (everything after the command name) */
   commandMatch?: string;
@@ -47,6 +48,8 @@ export function createMockCtx(opts: MockCtxOptions = {}): MockCtx {
     message: {
       message_id: 1,
       message_thread_id: opts.messageThreadId ?? undefined,
+      // A thread id in these tests is a forum topic unless a test says otherwise.
+      is_topic_message: opts.messageThreadId != null ? (opts.isTopicMessage ?? true) : undefined,
       date: Math.floor(Date.now() / 1000),
       chat: { id: chatId, type: opts.chatType ?? "supergroup" },
       from: {

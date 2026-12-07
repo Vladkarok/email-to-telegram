@@ -112,8 +112,14 @@ export async function editChatManagementMenu(
   const keyboard = new InlineKeyboard()
     .text(messages.chatMenu.newEmailButton, CB_NEW_EMAIL.build(chatId))
     .text(messages.chatMenu.listEmailsButton, CB_ALIAS_LIST.build(chatId))
-    .row()
-    .text(messages.chatMenu.backButton, CB_CHAT_SELECTION);
+    .row();
+  // Back leads to the list of every chat the user manages, which is only for
+  // their DM; a menu shown in a group closes instead.
+  if (ctx.chat?.type === "private") {
+    keyboard.text(messages.chatMenu.backButton, CB_CHAT_SELECTION);
+  } else if (ctx.from) {
+    keyboard.text(messages.common.closeButton, CB_MENU_CLOSE.build(ctx.from.id));
+  }
 
   await ctx.editMessageText(messages.chatMenu.managing(escapeHtml(chatTitle)), {
     parse_mode: "HTML",

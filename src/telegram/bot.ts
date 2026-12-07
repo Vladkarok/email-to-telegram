@@ -13,6 +13,8 @@ import {
   createEmailAlias,
   promptForEmailAliasName,
   buildQuickAllowKeyboard,
+  forumTopicOf,
+  isNameRejection,
 } from "./commands/newemail.js";
 import { listemailHandler } from "./commands/listemail.js";
 import { deleteemailHandler } from "./commands/deleteemail.js";
@@ -49,6 +51,7 @@ import {
 import {
   CB_CHAT_SELECTION,
   CB_NEW_CANCEL,
+  CB_NEW_CANCEL_LEGACY,
   CB_BILLING_UPGRADE,
   CB_BILLING_PORTAL,
   CB_CHAT_MENU,
@@ -118,7 +121,17 @@ import {
 import { editOrphanMenu, executeOrphanDelete } from "./menu/orphanMenu.js";
 import { findChatById } from "../db/repos/chats.js";
 import { findAllowRuleById, removeAllowRule } from "../db/repos/allowRules.js";
-import { getPending, clearPending, setPending } from "./session.js";
+import {
+  afterRejection,
+  clearPending,
+  clearPendingOnMessage,
+  markPromptEnded,
+  promptEnded,
+  getPending,
+  retryWindowClosed,
+  setPending,
+  type PendingNewEmail,
+} from "./session.js";
 import { canManageChat, canManageAlias } from "./authorization.js";
 import { aliasResolutionError, resolveManageableAlias } from "./aliasResolver.js";
 import { parseAllowValue } from "./allowValue.js";
@@ -233,8 +246,19 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
 
   // ── Inline keyboard callbacks ───────────────────────────────────────────────
 
-  // cs — back to chat selection
+  // cs — back to chat selection. The list names every chat the tapper
+  // manages, so it is drawn only in the tapper's DM; a group message that
+  // still carries this button (menus sent before the group menu got Close)
+  // is closed instead.
   bot.callbackQuery(CB_CHAT_SELECTION, async (ctx) => {
+    if (ctx.chat && ctx.chat.type !== "private") {
+      // The button names no opener; only someone who manages the group may
+      // close its menu.
+      if (!(await assertChatAccess(ctx, BigInt(ctx.chat.id)))) return;
+      await ctx.answerCallbackQuery();
+      await closeMenuMessage(ctx);
+      return;
+    }
     await ctx.answerCallbackQuery();
     await editChatSelectionMenu(ctx, getDb());
   });
@@ -273,7 +297,13 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     const chat = await findChatById(getDb(), chatId);
     const chatTitle = chat?.title ?? `Chat ${ctx.match[1]}`;
 
-    await promptForEmailAliasName(ctx, chatId, chatTitle, null, "edit");
+    await promptForEmailAliasName(
+      ctx,
+      chatId,
+      chatTitle,
+      topicInTargetChat(ctx.callbackQuery.message, chatId),
+      "edit",
+    );
   });
 
   // ns:{chatId} — skip (random alias)
@@ -283,19 +313,51 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     if (!(await assertChatAccess(ctx, chatId, { fresh: true }))) return;
     await ctx.answerCallbackQuery();
     if (!ctx.from) return;
-    clearPending(ctx.from.id);
+    const pending = pendingNewEmailHere(ctx, chatId);
+    // A typed name is being created from this prompt right now, or already
+    // was: the tap was sent before its buttons went.
+    if (pending?.inFlight) return;
+    const tapped = ctx.callbackQuery.message;
+    if (!pending && tapped && promptEnded(tapped.chat.id, tapped.message_id)) return;
+    if (pending) clearPending(ctx.from.id);
+    // The prompt's own topic, so an alias made in a forum topic delivers
+    // there; a button with no live prompt behind it falls back to the topic
+    // of the message it sits on.
+    const threadId =
+      pending !== undefined
+        ? (pending.messageThreadId ?? null)
+        : topicInTargetChat(ctx.callbackQuery.message, chatId);
     const chat = await findChatById(getDb(), chatId);
     const chatTitle = chat?.title;
-    await ctx.deleteMessage().catch(() => {});
-    await createEmailAlias(ctx, "", chatId, null, chatTitle);
+    forgetPromptOnTappedMessage(ctx);
+    // Marked ended too: a message too old to delete only loses its buttons,
+    // and a second tap already on its way must not make a second alias.
+    if (tapped) markPromptEnded(tapped.chat.id, tapped.message_id);
+    await closeMenuMessage(ctx);
+    await createEmailAlias(ctx, "", chatId, threadId, chatTitle, {
+      attempt: pending?.rejections ? "retry" : "first",
+    });
   });
 
-  // nc — cancel new email
-  bot.callbackQuery(CB_NEW_CANCEL, async (ctx) => {
-    const messages = getMessages(await resolveLocale(ctx, getDb()));
-    await ctx.answerCallbackQuery(messages.newemail.cancelledToast);
-    if (ctx.from) clearPending(ctx.from.id);
-    await editChatSelectionMenu(ctx, getDb());
+  // nc:{openerId} — cancel the name prompt; only its opener may. In a DM it
+  // goes back to the chat list; in a group the prompt is just removed,
+  // because that list names the tapper's other chats and plan for every
+  // member to see.
+  bot.callbackQuery(CB_NEW_CANCEL.pattern, async (ctx) => {
+    if (!ctx.from || String(ctx.from.id) !== ctx.match[1]) {
+      await ctx.answerCallbackQuery();
+      return;
+    }
+    await cancelNamePrompt(ctx);
+  });
+
+  // nc — Cancel on a prompt sent before the button named its opener. In a
+  // group, only someone who manages it may remove the prompt.
+  bot.callbackQuery(CB_NEW_CANCEL_LEGACY, async (ctx) => {
+    if (ctx.chat && ctx.chat.type !== "private") {
+      if (!(await assertChatAccess(ctx, BigInt(ctx.chat.id)))) return;
+    }
+    await cancelNamePrompt(ctx);
   });
 
   // am:{aliasId} — alias detail menu
@@ -474,11 +536,7 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
       return;
     }
     await ctx.answerCallbackQuery();
-    try {
-      await ctx.deleteMessage();
-    } catch {
-      await ctx.editMessageReplyMarkup().catch(() => {});
-    }
+    await closeMenuMessage(ctx);
   });
 
   // ac:{aliasId} — alias settings
@@ -587,12 +645,15 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     await ctx.answerCallbackQuery();
     if (!ctx.from) return;
     const alias = await findAliasById(getDb(), ctx.match[1]);
-    if (!alias) return;
+    const promptMessage = ctx.callbackQuery.message;
+    if (!alias || !promptMessage) return;
 
     setPending(ctx.from.id, {
       action: "allowrule",
       aliasId: alias.id,
       aliasLocalPart: alias.localPart,
+      promptChatId: promptMessage.chat.id,
+      promptMessageId: promptMessage.message_id,
     });
 
     const locale = await resolveLocale(ctx, getDb());
@@ -650,6 +711,9 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     await ctx.answerCallbackQuery(messages.allowCommand.addingToast);
     const added = await addAllowRuleForAlias(ctx, getDb(), alias, domain);
     if (added) {
+      // A quick pick on the add-rule prompt answers it, whoever tapped it:
+      // later text is no longer an allow rule. A prompt open elsewhere stays.
+      forgetPromptOnTappedMessage(ctx);
       await editAllowRulesMenu(ctx, getDb(), aliasId).catch(() => {});
     }
   });
@@ -667,13 +731,14 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     await ctx.answerCallbackQuery();
     if (!ctx.from) return;
     const alias = await findAliasById(getDb(), aliasId);
-    if (!alias) return;
+    const promptMessage = ctx.callbackQuery.message;
+    if (!alias || !promptMessage) return;
 
     setPending(ctx.from.id, {
       action: "alias_label",
       aliasId,
-      promptChatId: ctx.callbackQuery.message?.chat.id,
-      promptMessageId: ctx.callbackQuery.message?.message_id,
+      promptChatId: promptMessage.chat.id,
+      promptMessageId: promptMessage.message_id,
     });
 
     const messages = getMessages(await resolveLocale(ctx, getDb()));
@@ -808,36 +873,83 @@ export async function handlePendingTextMessage(ctx: Context, next: NextFunction)
   if (!ctx.from) return next();
   const text = ctx.message?.text ?? "";
 
-  // Let commands pass through; cancel pending action and notify
+  const pending = getPending(ctx.from.id);
+  // A prompt is answered only in the chat it was shown in; elsewhere the
+  // user's messages, commands included, leave it alone.
+  if (!pending || ctx.chat?.id !== pending.promptChatId) return next();
+
+  // A command in the prompt's chat ends the prompt, buttons included, and
+  // runs as usual.
   if (text.startsWith("/")) {
     clearPending(ctx.from.id);
+    await clearPromptKeyboard(ctx, pending);
     return next();
   }
 
-  const pending = getPending(ctx.from.id);
-  if (!pending) return next();
+  // A prompt that turned an answer down and then waited too long is over;
+  // this text is not for it.
+  if (retryWindowClosed(pending)) {
+    clearPending(ctx.from.id);
+    await clearPromptKeyboard(ctx, pending);
+    return next();
+  }
 
   if (pending.action === "newemail") {
     const messages = getMessages(await resolveLocale(ctx, getDb()));
     if (!(await hasActiveHostedUser(getDb(), BigInt(ctx.from.id)))) {
       clearPending(ctx.from.id);
+      await clearPromptKeyboard(ctx, pending);
       await ctx.reply(messages.common.hostedAccountInactive);
       return;
     }
 
     if (!(await canManageChat(ctx.api, ctx.from.id, pending.chatId, { fresh: true }))) {
       clearPending(ctx.from.id);
+      await clearPromptKeyboard(ctx, pending);
       await ctx.reply(messages.common.accessDenied);
       return;
     }
-    clearPending(ctx.from.id);
-    await createEmailAlias(
-      ctx,
-      text.trim(),
-      pending.chatId,
-      pending.messageThreadId ?? null,
-      pending.chatTitle,
-    );
+    // Another message while this name is being created is not a name.
+    if (pending.inFlight) return;
+    const userId = ctx.from.id;
+    const inFlight: PendingNewEmail = { ...pending, inFlight: true };
+    setPending(userId, inFlight);
+    // A name the user can fix keeps the prompt open for another try, within
+    // the retry window and limit, and only in a DM: in a group the next
+    // message is likely meant for the other members.
+    const canRetry = ctx.chat?.type === "private" && afterRejection(pending) !== undefined;
+    // Ends this prompt unless it was cancelled or replaced meanwhile (that
+    // one stands). True when it was still this prompt.
+    const endIfStillOurs = async (): Promise<boolean> => {
+      if (getPending(userId) !== inFlight) return false;
+      clearPending(userId);
+      await clearPromptKeyboard(ctx, pending);
+      return true;
+    };
+    let result: Awaited<ReturnType<typeof createEmailAlias>>;
+    try {
+      result = await createEmailAlias(
+        ctx,
+        text.trim(),
+        pending.chatId,
+        pending.messageThreadId ?? null,
+        pending.chatTitle,
+        { attempt: pending.rejections ? "retry" : "first", canRetry },
+      );
+    } catch (err) {
+      // Never leave the prompt stuck in flight with live buttons.
+      await endIfStillOurs();
+      throw err;
+    }
+    if (getPending(userId) !== inFlight) return;
+    const reopened =
+      canRetry && result && isNameRejection(result) ? afterRejection(pending) : undefined;
+    if (reopened) {
+      // The prompt message and its buttons stay; the next text is another try.
+      setPending(userId, reopened);
+      return;
+    }
+    await endIfStillOurs();
     return;
   }
 
@@ -891,23 +1003,100 @@ export async function handlePendingTextMessage(ctx: Context, next: NextFunction)
     await ctx.reply(messages.common.accessDenied);
     return;
   }
-  clearPending(ctx.from.id);
-  const parsedValue = parseAllowValue(text);
-  if (!parsedValue) {
-    await ctx.reply(messages.allowCommand.invalidFormat, { parse_mode: "HTML" });
+  if (!parseAllowValue(text)) {
+    // The reply shows the format; in a DM the next text is another try,
+    // within the retry window and limit.
+    const reopened = ctx.chat?.type === "private" ? afterRejection(pending) : undefined;
+    if (reopened) {
+      setPending(ctx.from.id, reopened);
+    } else {
+      clearPending(ctx.from.id);
+      await clearPromptKeyboard(ctx, pending);
+    }
+    await ctx.reply(
+      reopened
+        ? `${messages.allowCommand.invalidFormat}\n\n${messages.allowCommand.retryHint}`
+        : messages.allowCommand.invalidFormat,
+      { parse_mode: "HTML" },
+    );
     return;
   }
+  clearPending(ctx.from.id);
+  await clearPromptKeyboard(ctx, pending);
   if (!(await addAllowRuleForAlias(ctx, getDb(), alias, text))) {
     return;
   }
   await sendAllowRulesMenu(ctx, getDb(), pending.aliasId);
 }
 
+/**
+ * The tapper's open name prompt behind the tapped button: same chat, same
+ * message when its id is known, and for `chatId` when given. A stale button
+ * (another prompt since, or one in another chat) gets undefined.
+ */
+function pendingNewEmailHere(ctx: Context, chatId?: bigint): PendingNewEmail | undefined {
+  if (!ctx.from || !ctx.chat) return undefined;
+  const pending = getPending(ctx.from.id);
+  if (pending?.action !== "newemail" || pending.promptChatId !== ctx.chat.id) return undefined;
+  if (chatId !== undefined && pending.chatId !== chatId) return undefined;
+  const tapped = ctx.callbackQuery?.message?.message_id;
+  if (pending.promptMessageId !== undefined && tapped !== pending.promptMessageId) {
+    return undefined;
+  }
+  return pending;
+}
+
+/** Ends the name prompt behind a Cancel tap; the toast and screen depend on the chat. */
+async function cancelNamePrompt(ctx: Context): Promise<void> {
+  const messages = getMessages(await resolveLocale(ctx, getDb()));
+  await ctx.answerCallbackQuery(messages.newemail.cancelledToast);
+  if (ctx.from && pendingNewEmailHere(ctx)) clearPending(ctx.from.id);
+  const tapped = ctx.callbackQuery?.message;
+  // An Auto name tap sent just before this Cancel must not create an alias.
+  if (tapped) markPromptEnded(tapped.chat.id, tapped.message_id);
+  if (ctx.chat?.type !== "private") {
+    forgetPromptOnTappedMessage(ctx);
+    await closeMenuMessage(ctx);
+    return;
+  }
+  await editChatSelectionMenu(ctx, getDb());
+}
+
+/**
+ * A forum topic of the tapped message, only when that message is in the chat
+ * the alias is for: a menu in the DM (which can have topics too) managing a
+ * group must not hand the DM's topic to the group's alias.
+ */
+function topicInTargetChat(
+  message:
+    | { chat: { id: number }; is_topic_message?: boolean; message_thread_id?: number }
+    | undefined,
+  chatId: bigint,
+): bigint | null {
+  return message !== undefined && BigInt(message.chat.id) === chatId ? forumTopicOf(message) : null;
+}
+
+/** Ends the prompt of whoever opened the tapped message, which is about to go. */
+function forgetPromptOnTappedMessage(ctx: Context): void {
+  const message = ctx.callbackQuery?.message;
+  if (message) clearPendingOnMessage(message.chat.id, message.message_id);
+}
+
+/** Deletes a menu message; one too old to delete loses its keyboard instead. */
+async function closeMenuMessage(ctx: Context): Promise<void> {
+  try {
+    await ctx.deleteMessage();
+  } catch {
+    await ctx.editMessageReplyMarkup().catch(() => {});
+  }
+}
+
 async function clearPromptKeyboard(
   ctx: Context,
-  pending: { promptChatId?: number; promptMessageId?: number },
+  pending: { promptChatId: number; promptMessageId?: number },
 ): Promise<void> {
-  if (!pending.promptChatId || !pending.promptMessageId) return;
+  if (!pending.promptMessageId) return;
+  markPromptEnded(pending.promptChatId, pending.promptMessageId);
   await ctx.api
     .editMessageReplyMarkup(pending.promptChatId, pending.promptMessageId, {
       reply_markup: undefined,
