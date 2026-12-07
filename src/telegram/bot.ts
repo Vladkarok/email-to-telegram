@@ -50,6 +50,7 @@ import {
 import {
   CB_CHAT_SELECTION,
   CB_NEW_CANCEL,
+  CB_NEW_CANCEL_LEGACY,
   CB_BILLING_UPGRADE,
   CB_BILLING_PORTAL,
   CB_CHAT_MENU,
@@ -119,7 +120,14 @@ import {
 import { editOrphanMenu, executeOrphanDelete } from "./menu/orphanMenu.js";
 import { findChatById } from "../db/repos/chats.js";
 import { findAllowRuleById, removeAllowRule } from "../db/repos/allowRules.js";
-import { getPending, clearPending, setPending, type PendingNewEmail } from "./session.js";
+import {
+  afterRejection,
+  clearPending,
+  getPending,
+  retryWindowClosed,
+  setPending,
+  type PendingNewEmail,
+} from "./session.js";
 import { canManageChat, canManageAlias } from "./authorization.js";
 import { aliasResolutionError, resolveManageableAlias } from "./aliasResolver.js";
 import { parseAllowValue } from "./allowValue.js";
@@ -239,11 +247,15 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
   // still carries this button (menus sent before the group menu got Close)
   // is closed instead.
   bot.callbackQuery(CB_CHAT_SELECTION, async (ctx) => {
-    await ctx.answerCallbackQuery();
-    if (ctx.chat?.type !== "private") {
+    if (ctx.chat && ctx.chat.type !== "private") {
+      // The button names no opener; only someone who manages the group may
+      // close its menu.
+      if (!(await assertChatAccess(ctx, BigInt(ctx.chat.id)))) return;
+      await ctx.answerCallbackQuery();
       await closeMenuMessage(ctx);
       return;
     }
+    await ctx.answerCallbackQuery();
     await editChatSelectionMenu(ctx, getDb());
   });
 
@@ -281,7 +293,13 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     const chat = await findChatById(getDb(), chatId);
     const chatTitle = chat?.title ?? `Chat ${ctx.match[1]}`;
 
-    await promptForEmailAliasName(ctx, chatId, chatTitle, null, "edit");
+    await promptForEmailAliasName(
+      ctx,
+      chatId,
+      chatTitle,
+      forumTopicOf(ctx.callbackQuery.message),
+      "edit",
+    );
   });
 
   // ns:{chatId} — skip (random alias)
@@ -296,12 +314,10 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     // The prompt's own topic, so an alias made in a forum topic delivers
     // there; a button with no live prompt behind it falls back to the topic
     // of the message it sits on.
-    const promptMessage = ctx.callbackQuery.message;
     const threadId =
-      pending?.messageThreadId ??
-      (promptMessage?.is_topic_message && promptMessage.message_thread_id !== undefined
-        ? BigInt(promptMessage.message_thread_id)
-        : null);
+      pending !== undefined
+        ? (pending.messageThreadId ?? null)
+        : forumTopicOf(ctx.callbackQuery.message);
     const chat = await findChatById(getDb(), chatId);
     const chatTitle = chat?.title;
     await ctx.deleteMessage().catch(() => {});
@@ -310,20 +326,25 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     });
   });
 
-  // nc — cancel new email. In a DM it goes back to the chat list; in a group
-  // the prompt is just removed, because that list names the tapper's other
-  // chats and plan for every member to see.
-  bot.callbackQuery(CB_NEW_CANCEL, async (ctx) => {
-    const messages = getMessages(await resolveLocale(ctx, getDb()));
-    await ctx.answerCallbackQuery(messages.newemail.cancelledToast);
-    if (ctx.from && ctx.chat && getPending(ctx.from.id)?.promptChatId === ctx.chat.id) {
-      clearPending(ctx.from.id);
-    }
-    if (ctx.chat?.type !== "private") {
-      await closeMenuMessage(ctx);
+  // nc:{openerId} — cancel the name prompt; only its opener may. In a DM it
+  // goes back to the chat list; in a group the prompt is just removed,
+  // because that list names the tapper's other chats and plan for every
+  // member to see.
+  bot.callbackQuery(CB_NEW_CANCEL.pattern, async (ctx) => {
+    if (!ctx.from || String(ctx.from.id) !== ctx.match[1]) {
+      await ctx.answerCallbackQuery();
       return;
     }
-    await editChatSelectionMenu(ctx, getDb());
+    await cancelNamePrompt(ctx);
+  });
+
+  // nc — Cancel on a prompt sent before the button named its opener. In a
+  // group, only someone who manages it may remove the prompt.
+  bot.callbackQuery(CB_NEW_CANCEL_LEGACY, async (ctx) => {
+    if (ctx.chat && ctx.chat.type !== "private") {
+      if (!(await assertChatAccess(ctx, BigInt(ctx.chat.id)))) return;
+    }
+    await cancelNamePrompt(ctx);
   });
 
   // am:{aliasId} — alias detail menu
@@ -842,15 +863,24 @@ export async function handlePendingTextMessage(ctx: Context, next: NextFunction)
   if (!ctx.from) return next();
   const text = ctx.message?.text ?? "";
 
-  // Let commands pass through; cancel pending action and notify
+  const pending = getPending(ctx.from.id);
+  // A prompt is answered only in the chat it was shown in; elsewhere the
+  // user's messages, commands included, leave it alone.
+  if (!pending || ctx.chat?.id !== pending.promptChatId) return next();
+
+  // A command in the prompt's chat ends the prompt and runs as usual.
   if (text.startsWith("/")) {
     clearPending(ctx.from.id);
     return next();
   }
 
-  const pending = getPending(ctx.from.id);
-  // A prompt is answered only in the chat it was shown in.
-  if (!pending || ctx.chat?.id !== pending.promptChatId) return next();
+  // A prompt that turned an answer down and then waited too long is over;
+  // this text is not for it.
+  if (retryWindowClosed(pending)) {
+    clearPending(ctx.from.id);
+    await clearPromptKeyboard(ctx, pending);
+    return next();
+  }
 
   if (pending.action === "newemail") {
     const messages = getMessages(await resolveLocale(ctx, getDb()));
@@ -865,9 +895,10 @@ export async function handlePendingTextMessage(ctx: Context, next: NextFunction)
       await ctx.reply(messages.common.accessDenied);
       return;
     }
-    // Cleared while creating, so a second message cannot start a second
-    // creation; restored below when the name was one the user can fix.
-    clearPending(ctx.from.id);
+    // Another message while this name is being created is not a name.
+    if (pending.inFlight) return;
+    const inFlight: PendingNewEmail = { ...pending, inFlight: true };
+    setPending(ctx.from.id, inFlight);
     const result = await createEmailAlias(
       ctx,
       text.trim(),
@@ -876,14 +907,16 @@ export async function handlePendingTextMessage(ctx: Context, next: NextFunction)
       pending.chatTitle,
       { attempt: pending.rejections ? "retry" : "first" },
     );
-    if (result && isNameRejection(result)) {
-      // Keep the prompt open (the error reply says to try another name),
-      // unless the user started something else meanwhile.
-      if (!getPending(ctx.from.id)) {
-        setPending(ctx.from.id, { ...pending, rejections: (pending.rejections ?? 0) + 1 });
-      }
+    // Cancelled, or another prompt opened, while creating: that one stands.
+    if (getPending(ctx.from.id) !== inFlight) return;
+    // A name the user can fix keeps the prompt open for another try (the
+    // reply says what was wrong), within the retry window and limit.
+    const reopened = result && isNameRejection(result) ? afterRejection(pending) : undefined;
+    if (reopened) {
+      setPending(ctx.from.id, reopened);
       return;
     }
+    clearPending(ctx.from.id);
     await clearPromptKeyboard(ctx, pending);
     return;
   }
@@ -939,7 +972,15 @@ export async function handlePendingTextMessage(ctx: Context, next: NextFunction)
     return;
   }
   if (!parseAllowValue(text)) {
-    // The prompt stays open: the reply shows the format, the next text retries.
+    // The reply shows the format; the next text is another try, within the
+    // retry window and limit.
+    const reopened = afterRejection(pending);
+    if (reopened) {
+      setPending(ctx.from.id, reopened);
+    } else {
+      clearPending(ctx.from.id);
+      await clearPromptKeyboard(ctx, pending);
+    }
     await ctx.reply(messages.allowCommand.invalidFormat, { parse_mode: "HTML" });
     return;
   }
@@ -952,16 +993,41 @@ export async function handlePendingTextMessage(ctx: Context, next: NextFunction)
 }
 
 /**
- * The newemail prompt for `chatId` that the tapper has open in this chat, if
- * any. A stale button (another prompt since, or one shown in another chat)
- * gets undefined.
+ * The tapper's open name prompt behind the tapped button: same chat, same
+ * message when its id is known, and for `chatId` when given. A stale button
+ * (another prompt since, or one in another chat) gets undefined.
  */
-function pendingNewEmailHere(ctx: Context, chatId: bigint): PendingNewEmail | undefined {
+function pendingNewEmailHere(ctx: Context, chatId?: bigint): PendingNewEmail | undefined {
   if (!ctx.from || !ctx.chat) return undefined;
   const pending = getPending(ctx.from.id);
-  if (pending?.action !== "newemail") return undefined;
-  if (pending.chatId !== chatId || pending.promptChatId !== ctx.chat.id) return undefined;
+  if (pending?.action !== "newemail" || pending.promptChatId !== ctx.chat.id) return undefined;
+  if (chatId !== undefined && pending.chatId !== chatId) return undefined;
+  const tapped = ctx.callbackQuery?.message?.message_id;
+  if (pending.promptMessageId !== undefined && tapped !== pending.promptMessageId) {
+    return undefined;
+  }
   return pending;
+}
+
+/** Ends the name prompt behind a Cancel tap; the toast and screen depend on the chat. */
+async function cancelNamePrompt(ctx: Context): Promise<void> {
+  const messages = getMessages(await resolveLocale(ctx, getDb()));
+  await ctx.answerCallbackQuery(messages.newemail.cancelledToast);
+  if (ctx.from && pendingNewEmailHere(ctx)) clearPending(ctx.from.id);
+  if (ctx.chat?.type !== "private") {
+    await closeMenuMessage(ctx);
+    return;
+  }
+  await editChatSelectionMenu(ctx, getDb());
+}
+
+/** The forum topic a message sits in; null outside a forum topic (a reply thread is not one). */
+function forumTopicOf(
+  message: { is_topic_message?: boolean; message_thread_id?: number } | undefined,
+): bigint | null {
+  return message?.is_topic_message && message.message_thread_id !== undefined
+    ? BigInt(message.message_thread_id)
+    : null;
 }
 
 /** Deletes a menu message; one too old to delete loses its keyboard instead. */

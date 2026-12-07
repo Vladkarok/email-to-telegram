@@ -19,8 +19,14 @@
 /** Back to chat selection list. */
 export const CB_CHAT_SELECTION = "cs";
 
-/** Cancel pending new-email flow. */
-export const CB_NEW_CANCEL = "nc";
+/** Cancel the name prompt; only its opener may. */
+export const CB_NEW_CANCEL = {
+  pattern: /^nc:(\d+)$/,
+  build: (openerUserId: number | string): string => `nc:${openerUserId}`,
+} as const;
+
+/** Cancel on name prompts sent before the button carried its opener. */
+export const CB_NEW_CANCEL_LEGACY = "nc";
 
 /** Billing: open upgrade plan selector. */
 export const CB_BILLING_UPGRADE = "bill:upgrade";

@@ -13,7 +13,7 @@ import { getDb } from "../../db/client.js";
 import { findChatById } from "../../db/repos/chats.js";
 import { loadConfig } from "../../config.js";
 import { hasActiveHostedUser, type LimitResult } from "../../billing/limits.js";
-import { getPending, clearPending, setPending } from "../session.js";
+import { afterRejection, setPending, type PendingNewEmail } from "../session.js";
 import { canManageChat } from "../authorization.js";
 import { escapeHtml } from "../../utils/html.js";
 import { HOSTED_ALIAS_CREATE_RATE_LIMIT_MESSAGE } from "../../abuse/hostedAliasCreation.js";
@@ -68,30 +68,30 @@ export async function promptForEmailAliasName(
   const userId = ctx.from.id;
   const messages = getMessages(await resolveLocale(ctx, getDb()));
 
-  const pending = {
+  const keyboard = new InlineKeyboard()
+    .text(messages.newemail.autoNameButton, CB_SKIP_ALIAS.build(chatId))
+    .row()
+    .text(messages.newemail.cancelButton, CB_NEW_CANCEL.build(userId));
+
+  const text = messages.newemail.prompt(escapeHtml(chatTitle));
+
+  let promptMessageId: number | undefined;
+  if (mode === "edit") {
+    await ctx.editMessageText(text, { parse_mode: "HTML", reply_markup: keyboard });
+    promptMessageId = ctx.callbackQuery?.message?.message_id;
+  } else {
+    promptMessageId = (await ctx.reply(text, { parse_mode: "HTML", reply_markup: keyboard }))
+      .message_id;
+  }
+  // Set once the prompt is on screen, so a failed send leaves no prompt behind.
+  setPending(userId, {
     action: "newemail",
     chatId,
     chatTitle,
     messageThreadId,
     promptChatId: ctx.chat.id,
-  } as const;
-  setPending(userId, pending);
-
-  const keyboard = new InlineKeyboard()
-    .text(messages.newemail.autoNameButton, CB_SKIP_ALIAS.build(chatId))
-    .row()
-    .text(messages.newemail.cancelButton, CB_NEW_CANCEL);
-
-  const text = messages.newemail.prompt(escapeHtml(chatTitle));
-
-  if (mode === "edit") {
-    await ctx.editMessageText(text, { parse_mode: "HTML", reply_markup: keyboard });
-    setPending(userId, { ...pending, promptMessageId: ctx.callbackQuery?.message?.message_id });
-    return;
-  }
-
-  const sent = await ctx.reply(text, { parse_mode: "HTML", reply_markup: keyboard });
-  setPending(userId, { ...pending, promptMessageId: sent.message_id });
+    promptMessageId,
+  });
 }
 
 /**
@@ -117,24 +117,13 @@ export async function newemailHandler(ctx: CommandContext<Context>): Promise<voi
   const db = getDb();
   const acting = BigInt(ctx.from.id);
 
-  // Determine target chat: session context (DM flow) > current chat
-  const pending = getPending(ctx.from.id);
-  let targetChatId: bigint;
-  let targetThreadId: bigint | null = null;
-  let targetChatTitle: string | undefined;
+  // The alias goes to the chat (and topic) the command was sent in.
+  const targetChatId = BigInt(ctx.chat.id);
+  const targetThreadId =
+    ctx.message?.message_thread_id != null ? BigInt(ctx.message.message_thread_id) : null;
+  const targetChatTitle = (await findChatById(db, targetChatId))?.title;
 
-  if (pending?.action === "newemail") {
-    targetChatId = pending.chatId;
-    targetChatTitle = pending.chatTitle;
-  } else {
-    targetChatId = BigInt(ctx.chat.id);
-    targetThreadId =
-      ctx.message?.message_thread_id != null ? BigInt(ctx.message.message_thread_id) : null;
-    const chat = await findChatById(db, targetChatId);
-    targetChatTitle = chat?.title;
-  }
-
-  if (rawName.length === 0 && !pending) {
+  if (rawName.length === 0) {
     const messages = getMessages(await resolveLocale(ctx, db));
     if (!(await hasActiveHostedUser(db, acting))) {
       await replyForAliasLimitFailure(ctx, { ok: false, code: "subscription_inactive" });
@@ -157,20 +146,34 @@ export async function newemailHandler(ctx: CommandContext<Context>): Promise<voi
   }
 
   if (!(await hasActiveHostedUser(db, acting))) {
-    clearPending(ctx.from.id);
     await replyForAliasLimitFailure(ctx, { ok: false, code: "subscription_inactive" });
     return;
   }
 
   if (!(await canManageChat(ctx.api, ctx.from.id, targetChatId, { fresh: true }))) {
-    clearPending(ctx.from.id);
     await ctx.reply(getMessages(await resolveLocale(ctx, db)).common.accessDenied);
     return;
   }
 
-  clearPending(ctx.from.id);
-
-  await createEmailAlias(ctx, rawName, targetChatId, targetThreadId, targetChatTitle);
+  const result = await createEmailAlias(
+    ctx,
+    rawName,
+    targetChatId,
+    targetThreadId,
+    targetChatTitle,
+  );
+  // A turned-down name opens the name prompt here, so the user can just send
+  // another name, as after a reply to the prompt.
+  if (result && isNameRejection(result)) {
+    const reopened = afterRejection({
+      action: "newemail",
+      chatId: targetChatId,
+      chatTitle: targetChatTitle ?? "this chat",
+      messageThreadId: targetThreadId,
+      promptChatId: ctx.chat.id,
+    } satisfies PendingNewEmail);
+    if (reopened) setPending(ctx.from.id, reopened);
+  }
 }
 
 export async function createEmailAlias(

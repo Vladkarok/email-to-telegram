@@ -6,6 +6,10 @@
 interface PromptLocation {
   promptChatId: number;
   promptMessageId?: number;
+  /** Answers this prompt already turned down (a taken name, a bad domain, …). */
+  rejections?: number;
+  /** After a turned-down answer, the prompt waits for another only until this time (ms). */
+  retryUntil?: number;
 }
 
 export interface PendingNewEmail extends PromptLocation {
@@ -13,8 +17,8 @@ export interface PendingNewEmail extends PromptLocation {
   chatId: bigint;
   chatTitle: string;
   messageThreadId?: bigint | null;
-  /** Names this prompt already turned down (taken, invalid, …). */
-  rejections?: number;
+  /** Set while an answer is being created; other text is ignored meanwhile. */
+  inFlight?: boolean;
 }
 
 export interface PendingAllowRule extends PromptLocation {
@@ -29,6 +33,31 @@ export interface PendingAliasLabel extends PromptLocation {
 }
 
 export type PendingAction = PendingNewEmail | PendingAllowRule | PendingAliasLabel;
+
+/** How long a prompt waits for another answer after turning one down. */
+export const PROMPT_RETRY_WINDOW_MS = 5 * 60 * 1000;
+/** A prompt closes after this many turned-down answers. */
+export const PROMPT_MAX_REJECTIONS = 3;
+
+/**
+ * The prompt after one more turned-down answer: open for another try within
+ * the retry window, or undefined once it has turned down enough. The window
+ * keeps a stale prompt from taking unrelated text, in a group especially,
+ * long after the user moved on.
+ */
+export function afterRejection<T extends PendingAction>(
+  pending: T,
+  now = Date.now(),
+): T | undefined {
+  const rejections = (pending.rejections ?? 0) + 1;
+  if (rejections >= PROMPT_MAX_REJECTIONS) return undefined;
+  return { ...pending, rejections, retryUntil: now + PROMPT_RETRY_WINDOW_MS };
+}
+
+/** True once a prompt that turned down an answer has waited too long for the next. */
+export function retryWindowClosed(pending: PendingAction, now = Date.now()): boolean {
+  return pending.retryUntil !== undefined && now > pending.retryUntil;
+}
 
 interface UserSession {
   pending?: PendingAction;
