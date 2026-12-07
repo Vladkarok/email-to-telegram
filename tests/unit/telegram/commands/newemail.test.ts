@@ -150,19 +150,42 @@ describe("/newemail command", () => {
 
   it("opens the name prompt after a turned-down name, so the next message is another try", async () => {
     mockCreateAliasForChat.mockResolvedValueOnce({ kind: "invalid_name" });
-    const ctx = createMockCtx({ commandMatch: "my alerts", messageThreadId: 42 });
+    const ctx = createMockCtx({ chatType: "private", commandMatch: "my alerts" });
 
     await newemailHandler(ctx);
 
     expect(mockSetPending).toHaveBeenCalledWith(123456789, {
       action: "newemail",
-      chatId: -1001234567890n,
+      chatId: 123456789n,
       chatTitle: "Test Chat",
-      messageThreadId: 42n,
-      promptChatId: -1001234567890,
+      messageThreadId: null,
+      promptChatId: 123456789,
       rejections: 1,
       retryUntil: expect.any(Number) as unknown,
     });
+    expect(replies(ctx)).toEqual([[`${en.newemail.invalidName}\n\n${en.newemail.retryHint}`]]);
+  });
+
+  it("opens no prompt after a turned-down name in a group", async () => {
+    mockCreateAliasForChat.mockResolvedValueOnce({ kind: "invalid_name" });
+    const ctx = createMockCtx({ commandMatch: "my alerts" });
+
+    await newemailHandler(ctx);
+
+    expect(mockSetPending).not.toHaveBeenCalled();
+    expect(replies(ctx)).toEqual([[en.newemail.invalidName]]);
+  });
+
+  it("takes a forum topic, but not a reply thread, as the alias topic", async () => {
+    await newemailHandler(
+      createMockCtx({ commandMatch: "alerts", messageThreadId: 7, isTopicMessage: false }),
+    );
+
+    expect(mockCreateAliasForChat).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ threadId: null }),
+      CONFIG,
+    );
   });
 
   it("opens no prompt after a refusal the user cannot fix with another name", async () => {

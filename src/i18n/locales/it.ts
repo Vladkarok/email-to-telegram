@@ -143,9 +143,10 @@ ${safetyNotes}
     prompt: (chatTitle: string) =>
       `📧 Creazione alias per <b>${chatTitle}</b>\n\n` +
       "Invia un nome per l'alias (es. <code>alerts</code>), oppure tocca Nome automatico per usarne uno predefinito come <code>inbox</code>.",
-    nameTooLong: "❌ Nome troppo lungo. Massimo 32 caratteri. Inviane uno più corto.",
+    nameTooLong: "❌ Nome troppo lungo. Massimo 32 caratteri.",
     invalidName:
-      "❌ Nome non valido. Usa solo lettere latine, cifre, punti, trattini e underscore. Invia un altro nome.",
+      "❌ Nome non valido. Usa solo lettere latine, cifre, punti, trattini e underscore.",
+    retryHint: "Invia qui il nuovo nome.",
     sharedDomainUnavailable:
       "⛔ Il tuo account hosted non è pronto per la creazione di alias al momento.",
     uniqueNameFailed: "❌ Impossibile generare un nome alias univoco. Provane uno diverso.",

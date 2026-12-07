@@ -71,7 +71,10 @@ vi.mock("../../../src/telegram/commands/newemail.js", () => ({
   promptForEmailAliasName: (...args: unknown[]): unknown => mockPromptForEmailAliasName(...args),
   buildQuickAllowKeyboard: (aliasId: string): InlineKeyboard =>
     new InlineKeyboard().text("✅ github.com", `qr:${aliasId}:github.com`),
-  isNameRejection: (result: { kind: string }): boolean => result.kind === "name_taken",
+  isNameRejection: (result: { kind: string }): boolean =>
+    ["name_taken", "invalid_name"].includes(result.kind),
+  forumTopicOf: (m?: { is_topic_message?: boolean; message_thread_id?: number }): bigint | null =>
+    m?.is_topic_message && m.message_thread_id !== undefined ? BigInt(m.message_thread_id) : null,
 }));
 vi.mock("../../../src/telegram/commands/settings.js", () => ({
   settingsHandler: vi.fn(),
@@ -157,8 +160,9 @@ function createInitializedBot() {
   return bot;
 }
 
-/** createMockCtx's default chat. */
+/** createMockCtx's default chat, and its DM with the default user. */
 const GROUP_CHAT = -1001234567890;
+const DM_CHAT = 123456789;
 
 /** Backs the session mocks with one stored prompt, as the real store does. */
 function useSessionStore(initial: unknown): { current: () => unknown } {
@@ -233,12 +237,12 @@ describe("pending text flow", () => {
       action: "newemail",
       chatId: -1001234567890n,
       chatTitle: "Alerts",
-      promptChatId: GROUP_CHAT,
+      promptChatId: DM_CHAT,
       promptMessageId: 42,
     };
     const session = useSessionStore(pending);
     mockCreateEmailAlias.mockResolvedValueOnce({ kind: "name_taken" });
-    const ctx = createMockCtx({ text: "alerts" });
+    const ctx = createMockCtx({ chatType: "private", text: "alerts" });
 
     await handlePendingTextMessage(ctx, next);
 
@@ -246,7 +250,7 @@ describe("pending text flow", () => {
     expect(markupEdits(ctx)).toEqual([]);
 
     mockCreateEmailAlias.mockResolvedValueOnce({ kind: "created", alias: {} });
-    const retry = createMockCtx({ text: "alerts-2" });
+    const retry = createMockCtx({ chatType: "private", text: "alerts-2" });
 
     await handlePendingTextMessage(retry, next);
 
@@ -256,11 +260,52 @@ describe("pending text flow", () => {
       -1001234567890n,
       null,
       "Alerts",
-      { attempt: "retry" },
+      { attempt: "retry", canRetry: true },
     );
     expect(session.current()).toBeUndefined();
     // The prompt's Auto name / Cancel buttons go once the alias exists.
-    expect(markupEdits(retry)).toEqual([[GROUP_CHAT, 42, { reply_markup: undefined }]]);
+    expect(markupEdits(retry)).toEqual([[DM_CHAT, 42, { reply_markup: undefined }]]);
+  });
+
+  it("ends the name prompt after a turned-down name in a group", async () => {
+    const session = useSessionStore({
+      action: "newemail",
+      chatId: -1001234567890n,
+      chatTitle: "Alerts",
+      promptChatId: GROUP_CHAT,
+      promptMessageId: 42,
+    });
+    mockCreateEmailAlias.mockResolvedValueOnce({ kind: "name_taken" });
+    const ctx = createMockCtx({ text: "alerts" });
+
+    await handlePendingTextMessage(ctx, next);
+
+    expect(mockCreateEmailAlias).toHaveBeenCalledWith(
+      ctx,
+      "alerts",
+      -1001234567890n,
+      null,
+      "Alerts",
+      { attempt: "first", canRetry: false },
+    );
+    expect(session.current()).toBeUndefined();
+    expect(markupEdits(ctx)).toEqual([[GROUP_CHAT, 42, { reply_markup: undefined }]]);
+  });
+
+  it("ends the prompt, never leaving it in flight, when creation throws", async () => {
+    const session = useSessionStore({
+      action: "newemail",
+      chatId: -1001234567890n,
+      chatTitle: "Alerts",
+      promptChatId: DM_CHAT,
+    });
+    mockCreateEmailAlias.mockRejectedValueOnce(new Error("db down"));
+
+    await expect(
+      handlePendingTextMessage(createMockCtx({ chatType: "private", text: "alerts" }), next),
+    ).rejects.toThrow("db down");
+
+    expect(session.current()).toBeUndefined();
   });
 
   it("closes the name prompt after three turned-down names", async () => {
@@ -268,18 +313,18 @@ describe("pending text flow", () => {
       action: "newemail",
       chatId: -1001234567890n,
       chatTitle: "Alerts",
-      promptChatId: GROUP_CHAT,
+      promptChatId: DM_CHAT,
       promptMessageId: 42,
       rejections: 2,
       retryUntil: Date.now() + 60_000,
     });
     mockCreateEmailAlias.mockResolvedValueOnce({ kind: "invalid_name" });
-    const ctx = createMockCtx({ text: "bad name" });
+    const ctx = createMockCtx({ chatType: "private", text: "bad name" });
 
     await handlePendingTextMessage(ctx, next);
 
     expect(session.current()).toBeUndefined();
-    expect(markupEdits(ctx)).toEqual([[GROUP_CHAT, 42, { reply_markup: undefined }]]);
+    expect(markupEdits(ctx)).toEqual([[DM_CHAT, 42, { reply_markup: undefined }]]);
   });
 
   it("lets text through once a turned-down prompt has waited past its retry window", async () => {
@@ -319,16 +364,34 @@ describe("pending text flow", () => {
       action: "newemail",
       chatId: -1001234567890n,
       chatTitle: "Alerts",
-      promptChatId: GROUP_CHAT,
+      promptChatId: DM_CHAT,
     });
     mockCreateEmailAlias.mockImplementationOnce(() => {
       mockSetPending(123456789, other);
       return Promise.resolve({ kind: "name_taken" });
     });
 
-    await handlePendingTextMessage(createMockCtx({ text: "alerts" }), next);
+    await handlePendingTextMessage(createMockCtx({ chatType: "private", text: "alerts" }), next);
 
     expect(session.current()).toBe(other);
+  });
+
+  it("stays closed when Cancel lands while a name is being created", async () => {
+    const session = useSessionStore({
+      action: "newemail",
+      chatId: -1001234567890n,
+      chatTitle: "Alerts",
+      promptChatId: DM_CHAT,
+    });
+    mockCreateEmailAlias.mockImplementationOnce(() => {
+      mockClearPending(123456789);
+      return Promise.resolve({ kind: "name_taken" });
+    });
+
+    await handlePendingTextMessage(createMockCtx({ chatType: "private", text: "alerts" }), next);
+
+    expect(session.current()).toBeUndefined();
+    expect(mockSetPending).toHaveBeenCalledTimes(1); // only the in-flight mark
   });
 
   it("leaves the prompt alone when a command is sent in another chat", async () => {
@@ -341,14 +404,27 @@ describe("pending text flow", () => {
     expect(session.current()).toBe(pending);
   });
 
-  it("keeps the allow-rule prompt open after an invalid value", async () => {
+  it("ends the allow-rule prompt after an invalid value in a group", async () => {
     const session = useSessionStore({
       action: "allowrule",
       aliasId: "alias-1",
       aliasLocalPart: "alerts",
       promptChatId: GROUP_CHAT,
     });
-    const ctx = createMockCtx({ text: "not a domain" });
+
+    await handlePendingTextMessage(createMockCtx({ text: "not a domain" }), next);
+
+    expect(session.current()).toBeUndefined();
+  });
+
+  it("keeps the allow-rule prompt open after an invalid value in a DM", async () => {
+    const session = useSessionStore({
+      action: "allowrule",
+      aliasId: "alias-1",
+      aliasLocalPart: "alerts",
+      promptChatId: DM_CHAT,
+    });
+    const ctx = createMockCtx({ chatType: "private", text: "not a domain" });
 
     await handlePendingTextMessage(ctx, next);
 
@@ -463,6 +539,22 @@ describe("pending text flow", () => {
       );
     });
 
+    it("ignores the tap while a typed name from the same prompt is being created", async () => {
+      mockGetPending.mockReturnValue({
+        action: "newemail",
+        chatId: BigInt(group.id),
+        chatTitle: "Group",
+        promptChatId: group.id,
+        inFlight: true,
+      });
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate(`ns:${group.id}`, group) as never);
+
+      expect(mockCreateEmailAlias).not.toHaveBeenCalled();
+      expect(mockClearPending).not.toHaveBeenCalled();
+    });
+
     it("falls back to the button's own topic when no prompt is open", async () => {
       mockGetPending.mockReturnValue(undefined);
       const bot = createInitializedBot();
@@ -522,7 +614,7 @@ describe("pending text flow", () => {
       -1001234567890n,
       null,
       "Alerts",
-      { attempt: "first" },
+      { attempt: "first", canRetry: false },
     );
   });
 

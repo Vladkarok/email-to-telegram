@@ -13,6 +13,7 @@ import {
   createEmailAlias,
   promptForEmailAliasName,
   buildQuickAllowKeyboard,
+  forumTopicOf,
   isNameRejection,
 } from "./commands/newemail.js";
 import { listemailHandler } from "./commands/listemail.js";
@@ -310,6 +311,8 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     await ctx.answerCallbackQuery();
     if (!ctx.from) return;
     const pending = pendingNewEmailHere(ctx, chatId);
+    // A typed name is being created from this prompt right now.
+    if (pending?.inFlight) return;
     if (pending) clearPending(ctx.from.id);
     // The prompt's own topic, so an alias made in a forum topic delivers
     // there; a button with no live prompt behind it falls back to the topic
@@ -886,37 +889,51 @@ export async function handlePendingTextMessage(ctx: Context, next: NextFunction)
     const messages = getMessages(await resolveLocale(ctx, getDb()));
     if (!(await hasActiveHostedUser(getDb(), BigInt(ctx.from.id)))) {
       clearPending(ctx.from.id);
+      await clearPromptKeyboard(ctx, pending);
       await ctx.reply(messages.common.hostedAccountInactive);
       return;
     }
 
     if (!(await canManageChat(ctx.api, ctx.from.id, pending.chatId, { fresh: true }))) {
       clearPending(ctx.from.id);
+      await clearPromptKeyboard(ctx, pending);
       await ctx.reply(messages.common.accessDenied);
       return;
     }
     // Another message while this name is being created is not a name.
     if (pending.inFlight) return;
+    const userId = ctx.from.id;
     const inFlight: PendingNewEmail = { ...pending, inFlight: true };
-    setPending(ctx.from.id, inFlight);
-    const result = await createEmailAlias(
-      ctx,
-      text.trim(),
-      pending.chatId,
-      pending.messageThreadId ?? null,
-      pending.chatTitle,
-      { attempt: pending.rejections ? "retry" : "first" },
-    );
-    // Cancelled, or another prompt opened, while creating: that one stands.
-    if (getPending(ctx.from.id) !== inFlight) return;
-    // A name the user can fix keeps the prompt open for another try (the
-    // reply says what was wrong), within the retry window and limit.
-    const reopened = result && isNameRejection(result) ? afterRejection(pending) : undefined;
+    setPending(userId, inFlight);
+    // A name the user can fix keeps the prompt open for another try, within
+    // the retry window and limit, and only in a DM: in a group the next
+    // message is likely meant for the other members.
+    const canRetry = ctx.chat?.type === "private" && afterRejection(pending) !== undefined;
+    let result: Awaited<ReturnType<typeof createEmailAlias>>;
+    let stillOurs: boolean;
+    try {
+      result = await createEmailAlias(
+        ctx,
+        text.trim(),
+        pending.chatId,
+        pending.messageThreadId ?? null,
+        pending.chatTitle,
+        { attempt: pending.rejections ? "retry" : "first", canRetry },
+      );
+    } finally {
+      // Cancelled, or another prompt opened, while creating: that one stands.
+      // Otherwise the prompt ends here, even when creation threw, so it is
+      // never left stuck in flight.
+      stillOurs = getPending(userId) === inFlight;
+      if (stillOurs) clearPending(userId);
+    }
+    if (!stillOurs) return;
+    const reopened =
+      canRetry && result && isNameRejection(result) ? afterRejection(pending) : undefined;
     if (reopened) {
-      setPending(ctx.from.id, reopened);
+      setPending(userId, reopened);
       return;
     }
-    clearPending(ctx.from.id);
     await clearPromptKeyboard(ctx, pending);
     return;
   }
@@ -972,9 +989,9 @@ export async function handlePendingTextMessage(ctx: Context, next: NextFunction)
     return;
   }
   if (!parseAllowValue(text)) {
-    // The reply shows the format; the next text is another try, within the
-    // retry window and limit.
-    const reopened = afterRejection(pending);
+    // The reply shows the format; in a DM the next text is another try,
+    // within the retry window and limit.
+    const reopened = ctx.chat?.type === "private" ? afterRejection(pending) : undefined;
     if (reopened) {
       setPending(ctx.from.id, reopened);
     } else {
@@ -1019,15 +1036,6 @@ async function cancelNamePrompt(ctx: Context): Promise<void> {
     return;
   }
   await editChatSelectionMenu(ctx, getDb());
-}
-
-/** The forum topic a message sits in; null outside a forum topic (a reply thread is not one). */
-function forumTopicOf(
-  message: { is_topic_message?: boolean; message_thread_id?: number } | undefined,
-): bigint | null {
-  return message?.is_topic_message && message.message_thread_id !== undefined
-    ? BigInt(message.message_thread_id)
-    : null;
 }
 
 /** Deletes a menu message; one too old to delete loses its keyboard instead. */

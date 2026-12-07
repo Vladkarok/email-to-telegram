@@ -139,14 +139,14 @@ ${safetyNotes}
     prompt: (chatTitle: string) =>
       `📧 Creating alias for <b>${chatTitle}</b>\n\n` +
       "Send an alias name (e.g. <code>alerts</code>), or tap Auto name to use a friendly default like <code>inbox</code>.",
-    nameTooLong: "❌ Name too long. Max 32 characters. Send a shorter one.",
-    invalidName:
-      "❌ Invalid name. Use only Latin letters, digits, dots, hyphens and underscores. Send another name.",
+    nameTooLong: "❌ Name too long. Max 32 characters.",
+    invalidName: "❌ Invalid name. Use only Latin letters, digits, dots, hyphens and underscores.",
+    retryHint: "Send the new name here.",
     sharedDomainUnavailable: "⛔ Your hosted account is not ready for alias creation right now.",
     uniqueNameFailed: "❌ Could not pick a unique alias name. Try a different one.",
     chatUnavailable:
       "❌ This chat is currently unavailable — it may have just been upgraded to a supergroup. Please try again in a moment.",
-    nameTaken: "❌ That name is already taken. Send a different one.",
+    nameTaken: "❌ That name is already taken. Try a different one.",
     nameCooldown:
       "❌ That name was recently deleted by another user and is cooling down. Try again later or pick a different name.",
     created: (fullAddress: string, chatNote: string) =>
