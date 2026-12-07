@@ -147,6 +147,11 @@ export function markPromptEnded(chatId: number, messageId: number, now = Date.no
   endedPrompts.set(`${chatId}:${messageId}`, now);
 }
 
+/** The message shows a new prompt (a DM menu message is edited into one again). */
+export function clearPromptEnded(chatId: number, messageId: number): void {
+  endedPrompts.delete(`${chatId}:${messageId}`);
+}
+
 export function promptEnded(chatId: number, messageId: number, now = Date.now()): boolean {
   const at = endedPrompts.get(`${chatId}:${messageId}`);
   return at !== undefined && now - at <= ENDED_PROMPT_TTL_MS;

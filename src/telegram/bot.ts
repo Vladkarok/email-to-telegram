@@ -330,7 +330,10 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     const chat = await findChatById(getDb(), chatId);
     const chatTitle = chat?.title;
     forgetPromptOnTappedMessage(ctx);
-    await ctx.deleteMessage().catch(() => {});
+    // Marked ended too: a message too old to delete only loses its buttons,
+    // and a second tap already on its way must not make a second alias.
+    if (tapped) markPromptEnded(tapped.chat.id, tapped.message_id);
+    await closeMenuMessage(ctx);
     await createEmailAlias(ctx, "", chatId, threadId, chatTitle, {
       attempt: pending?.rejections ? "retry" : "first",
     });
@@ -875,9 +878,11 @@ export async function handlePendingTextMessage(ctx: Context, next: NextFunction)
   // user's messages, commands included, leave it alone.
   if (!pending || ctx.chat?.id !== pending.promptChatId) return next();
 
-  // A command in the prompt's chat ends the prompt and runs as usual.
+  // A command in the prompt's chat ends the prompt, buttons included, and
+  // runs as usual.
   if (text.startsWith("/")) {
     clearPending(ctx.from.id);
+    await clearPromptKeyboard(ctx, pending);
     return next();
   }
 
@@ -1046,6 +1051,9 @@ async function cancelNamePrompt(ctx: Context): Promise<void> {
   const messages = getMessages(await resolveLocale(ctx, getDb()));
   await ctx.answerCallbackQuery(messages.newemail.cancelledToast);
   if (ctx.from && pendingNewEmailHere(ctx)) clearPending(ctx.from.id);
+  const tapped = ctx.callbackQuery?.message;
+  // An Auto name tap sent just before this Cancel must not create an alias.
+  if (tapped) markPromptEnded(tapped.chat.id, tapped.message_id);
   if (ctx.chat?.type !== "private") {
     forgetPromptOnTappedMessage(ctx);
     await closeMenuMessage(ctx);

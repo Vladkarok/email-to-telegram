@@ -110,6 +110,7 @@ vi.mock("../../../src/telegram/middleware/auth.js", () => ({
 
 const { createBot, handlePendingTextMessage, assertHostedAliasReady, assertHostedChatReady } =
   await import("../../../src/telegram/bot.js");
+const { destroySessionStore } = await import("../../../src/telegram/session.js");
 
 const mockAnswerCallbackQuery = vi
   .spyOn(Context.prototype, "answerCallbackQuery")
@@ -188,6 +189,7 @@ describe("pending text flow", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    destroySessionStore(); // forgets ended prompts between tests
     mockHasActiveHostedOrganization.mockResolvedValue(true);
     mockCanManageChat.mockResolvedValue(true);
     mockCanManageAlias.mockResolvedValue(true);
@@ -397,6 +399,23 @@ describe("pending text flow", () => {
     expect(mockSetPending).toHaveBeenCalledTimes(1); // only the in-flight mark
   });
 
+  it("ends the prompt and its buttons when a command is sent in its chat", async () => {
+    const session = useSessionStore({
+      action: "newemail",
+      chatId: -1001234567890n,
+      chatTitle: "Alerts",
+      promptChatId: GROUP_CHAT,
+      promptMessageId: 42,
+    });
+    const ctx = createMockCtx({ text: "/listemail" });
+
+    await handlePendingTextMessage(ctx, next);
+
+    expect(next).toHaveBeenCalled();
+    expect(session.current()).toBeUndefined();
+    expect(markupEdits(ctx)).toEqual([[GROUP_CHAT, 42, { reply_markup: undefined }]]);
+  });
+
   it("leaves the prompt alone when a command is sent in another chat", async () => {
     const pending = { action: "allowrule", aliasId: "alias-1", promptChatId: 1 };
     const session = useSessionStore(pending);
@@ -595,6 +614,26 @@ describe("pending text flow", () => {
       );
 
       expect(mockCreateEmailAlias).toHaveBeenCalledTimes(1);
+    });
+
+    it("makes one alias from two taps on the same Auto name button", async () => {
+      mockGetPending.mockReturnValue(undefined);
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate(`ns:${group.id}`, group) as never);
+      await bot.handleUpdate(buildCallbackUpdate(`ns:${group.id}`, group) as never);
+
+      expect(mockCreateEmailAlias).toHaveBeenCalledTimes(1);
+    });
+
+    it("ignores an Auto name tap that arrives after Cancel", async () => {
+      mockGetPending.mockReturnValue(undefined);
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate("nc:123", group) as never);
+      await bot.handleUpdate(buildCallbackUpdate(`ns:${group.id}`, group) as never);
+
+      expect(mockCreateEmailAlias).not.toHaveBeenCalled();
     });
 
     it("ignores the tap while a typed name from the same prompt is being created", async () => {
