@@ -8,6 +8,7 @@ import { findUserById } from "../../db/repos/users.js";
 import { getEffectivePlan } from "../../billing/limits.js";
 import { countActiveAliasesByUser } from "../../db/repos/aliases.js";
 import { escapeHtml } from "../../utils/html.js";
+import { chatTitleForMenu } from "../chatTitle.js";
 import {
   CB_CHAT_SELECTION,
   CB_CHAT_MENU,
@@ -65,7 +66,9 @@ export async function sendChatSelectionMenu(
 
   const keyboard = new InlineKeyboard();
   for (const chat of chats) {
-    keyboard.text(`${chatIcon(chat.type)} ${chat.title}`, CB_CHAT_MENU.build(chat.id)).row();
+    keyboard
+      .text(`${chatIcon(chat.type)} ${chatTitleForMenu(chat.title)}`, CB_CHAT_MENU.build(chat.id))
+      .row();
   }
   keyboard.text(messages.common.closeButton, CB_MENU_CLOSE.build(ctx.from.id));
 
@@ -90,7 +93,9 @@ export async function editChatSelectionMenu(ctx: Context, db: Db): Promise<void>
 
   const keyboard = new InlineKeyboard();
   for (const chat of chats) {
-    keyboard.text(`${chatIcon(chat.type)} ${chat.title}`, CB_CHAT_MENU.build(chat.id)).row();
+    keyboard
+      .text(`${chatIcon(chat.type)} ${chatTitleForMenu(chat.title)}`, CB_CHAT_MENU.build(chat.id))
+      .row();
   }
   keyboard.text(messages.common.closeButton, CB_MENU_CLOSE.build(ctx.from.id));
 

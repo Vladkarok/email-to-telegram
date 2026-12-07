@@ -29,7 +29,7 @@ export const uk = {
   start: {
     openDmButton: "💬 Відкрити приватний чат",
     privateChatRedirect: "Керуйте email-аліасами в приватному чаті 👇",
-    dmTitle: (name: string) => `🏠 ${name} (приватний чат)`,
+    dmTitle: (name: string) => `${name} (приватний чат)`,
     privacyDisclaimer:
       "ℹ️ Використовуючи бота, ви погоджуєтеся з обробкою даних. /privacy — політика, /delete_me — видалити всі дані.",
   },
@@ -154,8 +154,9 @@ ${safetyNotes}
     created: (fullAddress: string, chatNote: string) =>
       `✅ Email-аліас створено!\n\n📧 <code>${fullAddress}</code>${chatNote}\n\nНа цей аліас доходять листи лише від дозволених відправників. Правило звіряється з адресою в полі From листа.\n\nАвтоматичне пересилання з Gmail зберігає початкового відправника. Спершу дозвольте google.com, щоб дійшов код підтвердження від Gmail, потім дозвольте кожного відправника, чию пошту пересилаєте, наприклад github.com.\n\nНатисніть швидкий варіант або додайте власний домен:`,
     deliveringTo: (chatTitle: string) => `\nДоставка в: <b>${chatTitle}</b>`,
-    aliasLimitReached: (used: number | undefined, limit: number) =>
-      `📦 Досягнуто ліміт плану: використано аліасів ${used ?? limit}/${limit}. Оновіть план, щоб створити більше аліасів.`,
+    aliasLimitReached: (used: number | undefined, limit: number, more: string) =>
+      `📦 Досягнуто ліміт плану: використано аліасів ${used ?? limit}/${limit}. ${more}`,
+    aliasLimitUpgrade: "Оновіть план, щоб створити більше аліасів.",
     upgradePlanButton: "⬆️ Оновити план",
     cancelledToast: "Скасовано.",
     invalidAllowFormat:
@@ -342,8 +343,9 @@ ${safetyNotes}
       `✅ Додано allow rule для <code>${localPart}</code>: ${icon} ${value}`,
     subscriptionInactive: (localPart: string) =>
       `⛔ <code>${localPart}</code> не прив'язаний до активного hosted-акаунта.`,
-    limitReached: (localPart: string, used: number | undefined, limit: number) =>
-      `📦 Досягнуто ліміт плану для <code>${localPart}</code>: ${used ?? limit}/${limit} allow rules. Оновіть план, щоб додати більше.`,
+    limitReached: (localPart: string, used: number | undefined, limit: number, more: string) =>
+      `📦 Досягнуто ліміт плану для <code>${localPart}</code>: ${used ?? limit}/${limit} allow rules. ${more}`,
+    limitUpgrade: "Оновіть план, щоб додати більше.",
     createUnavailable: "❌ Створення allow rules зараз недоступне. Спробуйте пізніше.",
     upgradePlanButton: "⬆️ Оновити план",
     addRulePrompt: (localPart: string) =>

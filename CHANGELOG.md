@@ -68,6 +68,14 @@ email-to-telegram-pgdata18` once. The app image ships the Postgres 18 client
   reply thread as a topic, which made delivery fail.
 - `/allow` with an unknown alias name shows the name formatted instead of raw
   HTML tags.
+- The alias and allow-rule limit replies offer ⬆️ Upgrade Plan only where
+  plans are sold self-serve (Stripe). In donation mode, and with manual
+  billing, they name the operator contact instead, as the quota notices do.
+- Chat menus no longer show the DM as "🏠 🏠 Name (DM)" or "👤 🏠 Name (DM)":
+  DM chat rows are stored without the icon, and the menus drop it from rows
+  stored before.
+- Counts read "1 alias", "3 aliases" (and the same for allow rules and the
+  `/delete_me` summary) instead of "alias(es)".
 
 ### Added
 

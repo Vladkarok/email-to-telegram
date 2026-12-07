@@ -22,6 +22,7 @@ import { canRecoverOrphanAlias } from "../orphanRecovery.js";
 import { withChatMigrationLock } from "../chatMigration.js";
 import { canActorUseMoveTarget, type MoveTargetChatType } from "../moveTarget.js";
 import { escapeHtml } from "../../utils/html.js";
+import { chatTitleForMenu } from "../chatTitle.js";
 import { getMessages, resolveLocale } from "../../i18n/index.js";
 import { getLogger } from "../../utils/logger.js";
 import { CB_ALIAS_DETAIL, CB_ALIAS_MOVE_CONFIRM, CB_ALIAS_MOVE_TARGET } from "../callbacks.js";
@@ -82,7 +83,7 @@ export async function editMovePickerMenu(ctx: Context, db: Db, aliasId: string):
   for (const chat of targets) {
     keyboard
       .text(
-        `${chatIcon(chat.type)} ${chat.title}`,
+        `${chatIcon(chat.type)} ${chatTitleForMenu(chat.title)}`,
         CB_ALIAS_MOVE_TARGET.build(alias.id, chat.id, alias.routingVersion),
       )
       .row();

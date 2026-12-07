@@ -32,7 +32,7 @@ export const fr = {
   start: {
     openDmButton: "💬 Ouvrir le chat privé",
     privateChatRedirect: "Gérez les alias e-mail dans notre chat privé 👇",
-    dmTitle: (name: string) => `🏠 ${name} (DM)`,
+    dmTitle: (name: string) => `${name} (DM)`,
     privacyDisclaimer:
       "ℹ️ En utilisant ce bot, vous acceptez le traitement de vos données. /privacy — politique, /delete_me — supprimer vos données.",
   },
@@ -158,8 +158,9 @@ ${safetyNotes}
     created: (fullAddress: string, chatNote: string) =>
       `✅ Alias e-mail créé !\n\n📧 <code>${fullAddress}</code>${chatNote}\n\nSeuls les expéditeurs que vous autorisez peuvent écrire à cet alias. Une règle porte sur l'adresse de la ligne From (De) de l'e-mail.\n\nLe transfert automatique de Gmail conserve l'expéditeur d'origine. Autorisez d'abord google.com pour recevoir le code de confirmation de Gmail, puis chaque expéditeur que vous transférez, par exemple github.com.\n\nTapez un choix rapide ou ajoutez un domaine personnalisé :`,
     deliveringTo: (chatTitle: string) => `\nLivraison vers : <b>${chatTitle}</b>`,
-    aliasLimitReached: (used: number | undefined, limit: number) =>
-      `📦 Limite du plan atteinte : ${used ?? limit}/${limit} alias utilisés. Mettez à niveau pour en créer davantage.`,
+    aliasLimitReached: (used: number | undefined, limit: number, more: string) =>
+      `📦 Limite du plan atteinte : ${used ?? limit}/${limit} alias utilisés. ${more}`,
+    aliasLimitUpgrade: "Mettez à niveau pour en créer davantage.",
     upgradePlanButton: "⬆️ Mettre à niveau",
     cancelledToast: "Annulé.",
     invalidAllowFormat:
@@ -265,7 +266,7 @@ ${safetyNotes}
     headerEmpty: (localPart: string) =>
       `📋 <b>${localPart}</b> — Allow Rules\n\n⚠️ Aucune règle — tout le courrier est rejeté.\n\nAjoutez le domaine ou l'e-mail de la ligne From (De) du courrier attendu. Transfert depuis Gmail ? Autorisez d'abord google.com pour le code de confirmation.`,
     headerWithRules: (localPart: string, count: number) =>
-      `📋 <b>${localPart}</b> — ${count} allow rule(s)\n\nTapez ❌ pour supprimer une règle.`,
+      `📋 <b>${localPart}</b> — ${count} ${count <= 1 ? "allow rule" : "allow rules"}\n\nTapez ❌ pour supprimer une règle.`,
   },
   aliasResolver: {
     ambiguous: (input: string) =>
@@ -346,8 +347,9 @@ Exemples :
       `✅ Allow rule ajoutée pour <code>${localPart}</code> : ${icon} ${value}`,
     subscriptionInactive: (localPart: string) =>
       `⛔ <code>${localPart}</code> n'est pas attaché à un compte hosted actif.`,
-    limitReached: (localPart: string, used: number | undefined, limit: number) =>
-      `📦 Limite du plan atteinte pour <code>${localPart}</code> : ${used ?? limit}/${limit} allow rules utilisées. Mettez à niveau pour en ajouter davantage.`,
+    limitReached: (localPart: string, used: number | undefined, limit: number, more: string) =>
+      `📦 Limite du plan atteinte pour <code>${localPart}</code> : ${used ?? limit}/${limit} allow rules utilisées. ${more}`,
+    limitUpgrade: "Mettez à niveau pour en ajouter davantage.",
     createUnavailable:
       "❌ La création d'allow rules n'est pas disponible pour le moment. Réessayez plus tard.",
     upgradePlanButton: "⬆️ Mettre à niveau",
@@ -461,8 +463,8 @@ ${policyUrl ? `Politique complète : ${policyUrl}\n` : ""}${supportContact ? `Co
 
 Ceci supprimera définitivement :
 • ${aliasCount} alias e-mail et règles d'autorisation associées
-• ${deliveryCount} entrée(s) de journal (incl. corps et pièces jointes stockés)
-• ${billingCount} enregistrement(s) de facturation
+• ${deliveryCount} ${deliveryCount <= 1 ? "entrée" : "entrées"} de journal (incl. corps et pièces jointes stockés)
+• ${billingCount} ${billingCount <= 1 ? "enregistrement" : "enregistrements"} de facturation
 • Vos compteurs d'usage, domaines personnalisés et compte
 
 Cette action est <b>irréversible</b>. Confirmez pour continuer.`,

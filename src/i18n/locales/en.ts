@@ -30,7 +30,7 @@ export const en = {
   start: {
     openDmButton: "💬 Open DM",
     privateChatRedirect: "Manage email aliases in our private chat 👇",
-    dmTitle: (name: string) => `🏠 ${name} (DM)`,
+    dmTitle: (name: string) => `${name} (DM)`,
     privacyDisclaimer:
       "ℹ️ By using this bot you agree to our data handling. Use /privacy to view the policy, /delete_me to remove your data at any time.",
   },
@@ -152,8 +152,9 @@ ${safetyNotes}
     created: (fullAddress: string, chatNote: string) =>
       `✅ Email alias created!\n\n📧 <code>${fullAddress}</code>${chatNote}\n\nOnly senders you allow can reach this alias. A rule matches the address in the email's From line.\n\nGmail's automatic forwarding keeps the original sender. Allow google.com first so Gmail's confirmation code gets through, then allow each sender you forward, such as github.com.\n\nTap a quick pick or add a custom domain:`,
     deliveringTo: (chatTitle: string) => `\nDelivering to: <b>${chatTitle}</b>`,
-    aliasLimitReached: (used: number | undefined, limit: number) =>
-      `📦 Plan limit reached: ${used ?? limit}/${limit} aliases used. Upgrade to create more aliases.`,
+    aliasLimitReached: (used: number | undefined, limit: number, more: string) =>
+      `📦 Plan limit reached: ${used ?? limit}/${limit} aliases used. ${more}`,
+    aliasLimitUpgrade: "Upgrade to create more aliases.",
     upgradePlanButton: "⬆️ Upgrade Plan",
     cancelledToast: "Cancelled.",
     invalidAllowFormat:
@@ -177,7 +178,7 @@ ${safetyNotes}
     createFirstButton: "📧 Create First Email",
     emptyHeader: (chatTitle: string) => `📭 <b>${chatTitle}</b>\n\nNo aliases yet.`,
     listHeader: (chatTitle: string, count: number) =>
-      `📬 <b>${chatTitle}</b> — ${count} alias(es)\n\nTap an alias to manage it.`,
+      `📬 <b>${chatTitle}</b> — ${count} ${count === 1 ? "alias" : "aliases"}\n\nTap an alias to manage it.`,
     statusActive: "active",
     statusPaused: "paused",
     statusDeleted: "deleted",
@@ -262,7 +263,7 @@ ${safetyNotes}
     headerEmpty: (localPart: string) =>
       `📋 <b>${localPart}</b> — Allow Rules\n\n⚠️ No rules — all mail is rejected.\n\nAdd the domain or email from the From line of the mail you expect. Forwarding from Gmail? Allow google.com first for the confirmation code.`,
     headerWithRules: (localPart: string, count: number) =>
-      `📋 <b>${localPart}</b> — ${count} allow rule(s)\n\nTap ❌ to remove a rule.`,
+      `📋 <b>${localPart}</b> — ${count} ${count === 1 ? "allow rule" : "allow rules"}\n\nTap ❌ to remove a rule.`,
   },
   aliasResolver: {
     ambiguous: (input: string) =>
@@ -343,8 +344,9 @@ Examples:
       `✅ Added allow rule for <code>${localPart}</code>: ${icon} ${value}`,
     subscriptionInactive: (localPart: string) =>
       `⛔ <code>${localPart}</code> is not attached to an active hosted account.`,
-    limitReached: (localPart: string, used: number | undefined, limit: number) =>
-      `📦 Plan limit reached for <code>${localPart}</code>: ${used ?? limit}/${limit} allow rules used. Upgrade to add more.`,
+    limitReached: (localPart: string, used: number | undefined, limit: number, more: string) =>
+      `📦 Plan limit reached for <code>${localPart}</code>: ${used ?? limit}/${limit} allow rules used. ${more}`,
+    limitUpgrade: "Upgrade to add more.",
     createUnavailable: "❌ Allow rule creation is not available right now. Please try again later.",
     upgradePlanButton: "⬆️ Upgrade Plan",
     addRulePrompt: (localPart: string) =>
@@ -452,9 +454,9 @@ ${policyUrl ? `Full policy: ${policyUrl}\n` : ""}${supportContact ? `Contact: ${
       `<b>⚠️ Delete all your data?</b>
 
 This will permanently remove:
-• ${aliasCount} email alias(es) and their allow rules
-• ${deliveryCount} delivery log entry(ies) (incl. stored bodies and attachments)
-• ${billingCount} billing record(s)
+• ${aliasCount} email ${aliasCount === 1 ? "alias" : "aliases"} and their allow rules
+• ${deliveryCount} delivery log ${deliveryCount === 1 ? "entry" : "entries"} (incl. stored bodies and attachments)
+• ${billingCount} billing ${billingCount === 1 ? "record" : "records"}
 • Your usage counters, custom domains, and account row
 
 This action <b>cannot be undone</b>. Confirm to proceed.`,

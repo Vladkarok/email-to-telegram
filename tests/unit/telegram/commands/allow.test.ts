@@ -4,6 +4,13 @@ import { getMessages } from "../../../../src/i18n/index.js";
 
 vi.mock("../../../../src/db/client.js", () => ({ getDb: vi.fn(() => ({})) }));
 
+vi.mock("../../../../src/config.js", () => ({ loadConfig: (): unknown => ({}) }));
+
+const mockLimitReplyUpsell = vi.fn();
+vi.mock("../../../../src/billing/selfServe.js", () => ({
+  limitReplyUpsell: (...args: unknown[]): unknown => mockLimitReplyUpsell(...args),
+}));
+
 const mockFindAliasByLocalPartAnyDomain = vi.fn();
 const mockFindAliasByFullAddress = vi.fn();
 const mockListAliasesByChat = vi.fn();
@@ -141,6 +148,7 @@ describe("/allow command", () => {
         kind: "limit",
         limit: { ok: false, code: "allow_rule_limit", limit: 10, used: 10 },
       });
+      mockLimitReplyUpsell.mockReturnValueOnce({ upgrade: true, contactLine: "unused" });
       const ctx = createMockCtx({ commandMatch: "add alerts-ab12cd github.com" });
 
       await allowHandler(ctx);
@@ -149,11 +157,29 @@ describe("/allow command", () => {
         string,
         { parse_mode: string; reply_markup: { inline_keyboard: unknown[][] } },
       ];
-      expect(text).toBe(en.allowCommand.limitReached("alerts-ab12cd", 10, 10));
+      expect(text).toBe(
+        en.allowCommand.limitReached("alerts-ab12cd", 10, 10, en.allowCommand.limitUpgrade),
+      );
       expect(opts.parse_mode).toBe("HTML");
       expect(opts.reply_markup.inline_keyboard).toEqual([
         [{ text: en.allowCommand.upgradePlanButton, callback_data: "bill:upgrade" }],
       ]);
+    });
+
+    it("the allow-rule limit names the operator, with no upgrade, where plans are not sold", async () => {
+      mockAddAllowRuleForOwner.mockResolvedValueOnce({
+        kind: "limit",
+        limit: { ok: false, code: "allow_rule_limit", limit: 10, used: 10 },
+      });
+      mockLimitReplyUpsell.mockReturnValueOnce({ upgrade: false, contactLine: "Ask @op." });
+      const ctx = createMockCtx({ commandMatch: "add alerts-ab12cd github.com" });
+
+      await allowHandler(ctx);
+
+      expect(ctx.reply).toHaveBeenCalledWith(
+        en.allowCommand.limitReached("alerts-ab12cd", 10, 10, "Ask @op."),
+        { parse_mode: "HTML" },
+      );
     });
 
     it("a missing hosted user at insert time is the subscription reply", async () => {

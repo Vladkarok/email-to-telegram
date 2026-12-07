@@ -269,16 +269,47 @@ describe("creation result replies", () => {
     ]);
   });
 
-  it("the alias limit offers an upgrade", async () => {
-    const [[text, opts]] = await replyFor({
-      kind: "limit",
-      limit: { ok: false, code: "alias_limit", limit: 3, used: 3 },
-    });
+  it("the alias limit offers an upgrade where plans are sold self-serve", async () => {
+    Object.assign(CONFIG, { appMode: "hosted", billingProvider: "stripe" });
+    try {
+      const [[text, opts]] = await replyFor({
+        kind: "limit",
+        limit: { ok: false, code: "alias_limit", limit: 3, used: 3 },
+      });
 
-    expect(text).toBe(en.newemail.aliasLimitReached(3, 3));
-    expect(opts?.reply_markup?.inline_keyboard).toEqual([
-      [{ text: en.newemail.upgradePlanButton, callback_data: "bill:upgrade" }],
-    ]);
+      expect(text).toBe(en.newemail.aliasLimitReached(3, 3, en.newemail.aliasLimitUpgrade));
+      expect(opts?.reply_markup?.inline_keyboard).toEqual([
+        [{ text: en.newemail.upgradePlanButton, callback_data: "bill:upgrade" }],
+      ]);
+    } finally {
+      Object.assign(CONFIG, { appMode: "self-hosted", billingProvider: undefined });
+    }
+  });
+
+  it("the alias limit names the operator, with no upgrade, in donation mode", async () => {
+    Object.assign(CONFIG, {
+      appMode: "hosted",
+      billingProvider: "donation",
+      supportContact: "@operator",
+    });
+    try {
+      const [[text, opts]] = await replyFor({
+        kind: "limit",
+        limit: { ok: false, code: "alias_limit", limit: 3, used: 3 },
+      });
+
+      expect(text).toBe(
+        en.newemail.aliasLimitReached(3, 3, en.quotaNotice.higherLimitsContact("@operator")),
+      );
+      expect(text).not.toMatch(/upgrade/i);
+      expect(opts?.reply_markup).toBeUndefined();
+    } finally {
+      Object.assign(CONFIG, {
+        appMode: "self-hosted",
+        billingProvider: undefined,
+        supportContact: undefined,
+      });
+    }
   });
 
   it("a missing hosted user is the hosted account error", async () => {

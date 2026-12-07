@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { manualBillingMessage, resolveSupportContact } from "../../../src/billing/selfServe.js";
+import {
+  limitReplyUpsell,
+  manualBillingMessage,
+  resolveSupportContact,
+} from "../../../src/billing/selfServe.js";
 import { getMessages } from "../../../src/i18n/index.js";
 
 const messages = getMessages("en");
@@ -38,5 +42,27 @@ describe("resolveSupportContact", () => {
   it("falls back to a generic contact when none is configured", () => {
     expect(resolveSupportContact({ supportContact: null })).toBe("support");
     expect(resolveSupportContact({ supportContact: "@me" })).toBe("@me");
+  });
+});
+
+describe("limitReplyUpsell", () => {
+  it("offers an upgrade only where plans are sold self-serve", () => {
+    expect(
+      limitReplyUpsell({ appMode: "hosted", billingProvider: "stripe" } as never, messages).upgrade,
+    ).toBe(true);
+    for (const billingProvider of ["donation", "manual"]) {
+      expect(
+        limitReplyUpsell({ appMode: "hosted", billingProvider } as never, messages).upgrade,
+      ).toBe(false);
+    }
+  });
+
+  it("names the operator contact, escaped", () => {
+    expect(
+      limitReplyUpsell(
+        { appMode: "hosted", billingProvider: "donation", supportContact: "a<b" } as never,
+        messages,
+      ).contactLine,
+    ).toBe(messages.quotaNotice.higherLimitsContact("a&lt;b"));
   });
 });

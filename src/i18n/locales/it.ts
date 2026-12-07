@@ -32,7 +32,7 @@ export const it = {
   start: {
     openDmButton: "💬 Apri chat privata",
     privateChatRedirect: "Gestisci gli alias email nella nostra chat privata 👇",
-    dmTitle: (name: string) => `🏠 ${name} (DM)`,
+    dmTitle: (name: string) => `${name} (DM)`,
     privacyDisclaimer:
       "ℹ️ Usando questo bot accetti il trattamento dei dati. /privacy — informativa, /delete_me — elimina tutti i tuoi dati.",
   },
@@ -158,8 +158,9 @@ ${safetyNotes}
     created: (fullAddress: string, chatNote: string) =>
       `✅ Alias email creato!\n\n📧 <code>${fullAddress}</code>${chatNote}\n\nSolo i mittenti che autorizzi possono scrivere a questo alias. Una regola confronta l'indirizzo nella riga From (Da) dell'email.\n\nL'inoltro automatico di Gmail mantiene il mittente originale. Autorizza prima google.com, così arriva il codice di conferma di Gmail, poi ogni mittente che inoltri, per esempio github.com.\n\nTocca una scelta rapida o aggiungi un dominio personalizzato:`,
     deliveringTo: (chatTitle: string) => `\nConsegna a: <b>${chatTitle}</b>`,
-    aliasLimitReached: (used: number | undefined, limit: number) =>
-      `📦 Limite del piano raggiunto: ${used ?? limit}/${limit} alias usati. Effettua l'upgrade per crearne altri.`,
+    aliasLimitReached: (used: number | undefined, limit: number, more: string) =>
+      `📦 Limite del piano raggiunto: ${used ?? limit}/${limit} alias usati. ${more}`,
+    aliasLimitUpgrade: "Effettua l'upgrade per crearne altri.",
     upgradePlanButton: "⬆️ Effettua upgrade",
     cancelledToast: "Annullato.",
     invalidAllowFormat:
@@ -346,8 +347,9 @@ Esempi:
       `✅ Allow rule aggiunta per <code>${localPart}</code>: ${icon} ${value}`,
     subscriptionInactive: (localPart: string) =>
       `⛔ <code>${localPart}</code> non è collegato a un account hosted attivo.`,
-    limitReached: (localPart: string, used: number | undefined, limit: number) =>
-      `📦 Limite del piano raggiunto per <code>${localPart}</code>: ${used ?? limit}/${limit} allow rule usate. Effettua l'upgrade per aggiungerne altre.`,
+    limitReached: (localPart: string, used: number | undefined, limit: number, more: string) =>
+      `📦 Limite del piano raggiunto per <code>${localPart}</code>: ${used ?? limit}/${limit} allow rule usate. ${more}`,
+    limitUpgrade: "Effettua l'upgrade per aggiungerne altre.",
     createUnavailable:
       "❌ La creazione di allow rule non è disponibile al momento. Riprova più tardi.",
     upgradePlanButton: "⬆️ Effettua upgrade",

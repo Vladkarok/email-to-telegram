@@ -25,6 +25,23 @@ export function manualBillingMessage(
     : messages.billingCommands.manualBilling(contact);
 }
 
+/**
+ * How a limit reply offers more: an upgrade (text and button) only where plans
+ * are sold self-serve; anywhere else, donation mode included, a line naming
+ * the operator. Donation mode must never read as selling a plan.
+ */
+export function limitReplyUpsell(
+  config: Pick<AppConfig, "appMode" | "billingProvider" | "supportContact">,
+  messages: Messages,
+): { upgrade: boolean; contactLine: string } {
+  return {
+    upgrade: isSelfServeBillingEnabled(config),
+    contactLine: messages.quotaNotice.higherLimitsContact(
+      escapeHtml(resolveSupportContact(config)),
+    ),
+  };
+}
+
 export function manualBillingAlert(messages: Messages): string {
   return messages.billingCommands.manualBillingAlert;
 }
