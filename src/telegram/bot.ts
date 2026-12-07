@@ -125,6 +125,8 @@ import {
   afterRejection,
   clearPending,
   clearPendingOnMessage,
+  markPromptEnded,
+  promptEnded,
   getPending,
   retryWindowClosed,
   setPending,
@@ -312,8 +314,11 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     await ctx.answerCallbackQuery();
     if (!ctx.from) return;
     const pending = pendingNewEmailHere(ctx, chatId);
-    // A typed name is being created from this prompt right now.
+    // A typed name is being created from this prompt right now, or already
+    // was: the tap was sent before its buttons went.
     if (pending?.inFlight) return;
+    const tapped = ctx.callbackQuery.message;
+    if (!pending && tapped && promptEnded(tapped.chat.id, tapped.message_id)) return;
     if (pending) clearPending(ctx.from.id);
     // The prompt's own topic, so an alias made in a forum topic delivers
     // there; a button with no live prompt behind it falls back to the topic
@@ -703,12 +708,9 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     await ctx.answerCallbackQuery(messages.allowCommand.addingToast);
     const added = await addAllowRuleForAlias(ctx, getDb(), alias, domain);
     if (added) {
-      // A quick pick on the add-rule prompt answers it: later text in this
-      // chat is no longer an allow rule.
-      const pending = ctx.from ? getPending(ctx.from.id) : undefined;
-      if (ctx.from && pending?.action === "allowrule" && pending.aliasId === aliasId) {
-        clearPending(ctx.from.id);
-      }
+      // A quick pick on the add-rule prompt answers it, whoever tapped it:
+      // later text is no longer an allow rule. A prompt open elsewhere stays.
+      forgetPromptOnTappedMessage(ctx);
       await editAllowRulesMenu(ctx, getDb(), aliasId).catch(() => {});
     }
   });
@@ -1086,6 +1088,7 @@ async function clearPromptKeyboard(
   pending: { promptChatId: number; promptMessageId?: number },
 ): Promise<void> {
   if (!pending.promptMessageId) return;
+  markPromptEnded(pending.promptChatId, pending.promptMessageId);
   await ctx.api
     .editMessageReplyMarkup(pending.promptChatId, pending.promptMessageId, {
       reply_markup: undefined,

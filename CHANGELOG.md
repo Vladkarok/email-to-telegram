@@ -53,8 +53,8 @@ email-to-telegram-pgdata18` once. The app image ships the Postgres 18 client
   instead of Back. The list still opens in the DM.
 - In a DM, a name the bot turns down (taken, invalid, too long, reserved,
   cooling down) no longer ends the name prompt: the reply says to send the
-  new name, and the next message is tried, for up to three tries within
-  5 minutes. Before, the retry was silently ignored. `/newemail <name>` in a
+  new name, and the next message is tried, for up to three tries, each
+  within 5 minutes of the last. Before, the retry was silently ignored. `/newemail <name>` in a
   DM works the same way, and so does an invalid value on the add-rule
   prompt, where a quick pick now ends the prompt. In a group a turned-down
   answer still ends the prompt, so later chat is not taken as a name.

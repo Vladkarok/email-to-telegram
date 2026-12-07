@@ -455,7 +455,9 @@ describe("pending text flow", () => {
     await bot.handleUpdate(buildCallbackUpdate(`qr:${aliasId}:github.com`) as never);
 
     expect(mockAddAllowRuleForAlias).toHaveBeenCalled();
-    expect(mockClearPending).toHaveBeenCalledWith(123);
+    // Whoever has a prompt on the tapped message, not the tapper's prompt elsewhere.
+    expect(mockClearPendingOnMessage).toHaveBeenCalledWith(123, 1);
+    expect(mockClearPending).not.toHaveBeenCalled();
   });
 
   describe("menus in a group never show the tapper's chat list", () => {
@@ -573,6 +575,26 @@ describe("pending text flow", () => {
       await bot.handleUpdate(buildCallbackUpdate(`ns:${group.id}`, group) as never);
 
       expect(mockClearPendingOnMessage).toHaveBeenCalledWith(group.id, 1);
+    });
+
+    it("ignores a tap that arrives after a typed name already ended the prompt", async () => {
+      const session = useSessionStore({
+        action: "newemail",
+        chatId: BigInt(group.id),
+        chatTitle: "Group",
+        promptChatId: DM_CHAT,
+        promptMessageId: 1,
+      });
+      mockCreateEmailAlias.mockResolvedValueOnce({ kind: "created", alias: {} });
+      await handlePendingTextMessage(createMockCtx({ chatType: "private", text: "alerts" }), next);
+      expect(session.current()).toBeUndefined();
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(
+        buildCallbackUpdate(`ns:${group.id}`, { id: DM_CHAT, type: "private" }) as never,
+      );
+
+      expect(mockCreateEmailAlias).toHaveBeenCalledTimes(1);
     });
 
     it("ignores the tap while a typed name from the same prompt is being created", async () => {

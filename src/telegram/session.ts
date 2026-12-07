@@ -34,7 +34,7 @@ export interface PendingAliasLabel extends PromptLocation {
 
 export type PendingAction = PendingNewEmail | PendingAllowRule | PendingAliasLabel;
 
-/** How long a prompt waits for another answer after turning one down. */
+/** How long a prompt waits for the next answer after turning one down. */
 export const PROMPT_RETRY_WINDOW_MS = 5 * 60 * 1000;
 /** A prompt closes after this many turned-down answers. */
 export const PROMPT_MAX_REJECTIONS = 3;
@@ -92,6 +92,7 @@ export function destroySessionStore(): void {
     sweepTimer = null;
   }
   sessions.clear();
+  endedPrompts.clear();
 }
 
 function get(userId: number): UserSession {
@@ -129,6 +130,26 @@ export function clearPendingOnMessage(chatId: number, messageId: number): void {
       clearPending(userId);
     }
   }
+}
+
+/**
+ * Prompt messages whose prompt ended (answered, closed, cancelled) in the
+ * last few minutes. A tap on their buttons can still arrive, sent before the
+ * buttons went; it must not act as if the prompt were open.
+ */
+const ENDED_PROMPT_TTL_MS = 10 * 60 * 1000;
+const endedPrompts = new Map<string, number>();
+
+export function markPromptEnded(chatId: number, messageId: number, now = Date.now()): void {
+  for (const [key, at] of endedPrompts) {
+    if (now - at > ENDED_PROMPT_TTL_MS) endedPrompts.delete(key);
+  }
+  endedPrompts.set(`${chatId}:${messageId}`, now);
+}
+
+export function promptEnded(chatId: number, messageId: number, now = Date.now()): boolean {
+  const at = endedPrompts.get(`${chatId}:${messageId}`);
+  return at !== undefined && now - at <= ENDED_PROMPT_TTL_MS;
 }
 
 export function clearPending(userId: number): void {

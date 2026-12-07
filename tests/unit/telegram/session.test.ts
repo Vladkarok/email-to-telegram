@@ -8,6 +8,8 @@ import {
   afterRejection,
   retryWindowClosed,
   clearPendingOnMessage,
+  markPromptEnded,
+  promptEnded,
   PROMPT_RETRY_WINDOW_MS,
   type PendingAllowRule,
 } from "../../../src/telegram/session.js";
@@ -130,5 +132,14 @@ describe("clearPendingOnMessage", () => {
     expect(getPending(31)).toBeUndefined();
     expect(getPending(32)).toBeDefined();
     expect(getPending(33)).toBeDefined();
+  });
+});
+
+describe("ended prompts", () => {
+  it("remembers an ended prompt message for ten minutes", () => {
+    markPromptEnded(-7, 3, 0);
+    expect(promptEnded(-7, 3, 10 * 60 * 1000)).toBe(true);
+    expect(promptEnded(-7, 3, 10 * 60 * 1000 + 1)).toBe(false);
+    expect(promptEnded(-7, 4, 0)).toBe(false);
   });
 });
