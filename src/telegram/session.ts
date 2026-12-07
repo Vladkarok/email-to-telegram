@@ -1,21 +1,31 @@
-export interface PendingNewEmail {
+/**
+ * Every pending action belongs to the chat its prompt was shown in: only a
+ * text message in that chat answers it. Text the same user sends anywhere
+ * else is left to the other handlers.
+ */
+interface PromptLocation {
+  promptChatId: number;
+  promptMessageId?: number;
+}
+
+export interface PendingNewEmail extends PromptLocation {
   action: "newemail";
   chatId: bigint;
   chatTitle: string;
   messageThreadId?: bigint | null;
+  /** Names this prompt already turned down (taken, invalid, …). */
+  rejections?: number;
 }
 
-export interface PendingAllowRule {
+export interface PendingAllowRule extends PromptLocation {
   action: "allowrule";
   aliasId: string;
   aliasLocalPart: string;
 }
 
-export interface PendingAliasLabel {
+export interface PendingAliasLabel extends PromptLocation {
   action: "alias_label";
   aliasId: string;
-  promptChatId?: number;
-  promptMessageId?: number;
 }
 
 export type PendingAction = PendingNewEmail | PendingAllowRule | PendingAliasLabel;

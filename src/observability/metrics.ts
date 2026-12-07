@@ -192,6 +192,13 @@ const activationAllowsTotal = new Counter({
   registers: [metricsRegistry],
 });
 
+const aliasNameAttemptsTotal = new Counter({
+  name: "email_to_telegram_alias_name_attempts_total",
+  help: "Alias creations from the bot (/newemail with a name, a reply to the name prompt, Auto name), by result: created, rejected (a name the user can fix: taken, invalid, too long, reserved, cooling down; the prompt stays open), failed (anything else); and attempt: first, or retry after a rejection in the same prompt.",
+  labelNames: ["result", "attempt"] as const,
+  registers: [metricsRegistry],
+});
+
 const botUpdatesSkippedTotal = new Counter({
   name: "email_to_telegram_bot_updates_skipped_total",
   help: "Telegram updates the bot received but did not handle, by reason: stale = a text message older than STALE_TEXT_UPDATE_MAX_AGE_S (a backlog after an outage); the user has to send it again.",
@@ -360,6 +367,10 @@ const ACTIVATION_ALLOW_RESULTS = Object.keys({
   expired: true,
   failed: true,
 } satisfies Record<ActivationAllowResult, true>);
+const ALIAS_NAME_RESULTS = ["created", "rejected", "failed"] as const;
+export type AliasNameResult = (typeof ALIAS_NAME_RESULTS)[number];
+const ALIAS_NAME_ATTEMPTS = ["first", "retry"] as const;
+export type AliasNameAttempt = (typeof ALIAS_NAME_ATTEMPTS)[number];
 const DELIVERY_LOST_STAGES: readonly DeliveryLostStage[] = ["initial", "retry", "cleanup"];
 const BOT_UPDATE_SKIP_REASONS: readonly BotUpdateSkipReason[] = ["stale"];
 
@@ -390,6 +401,9 @@ function initializeSeries(): void {
   }
   for (const result of ACTIVATION_ALLOW_RESULTS) activationAllowsTotal.inc({ result }, 0);
   for (const reason of BOT_UPDATE_SKIP_REASONS) botUpdatesSkippedTotal.inc({ reason }, 0);
+  for (const result of ALIAS_NAME_RESULTS) {
+    for (const attempt of ALIAS_NAME_ATTEMPTS) aliasNameAttemptsTotal.inc({ result, attempt }, 0);
+  }
 }
 
 initializeSeries();
@@ -482,6 +496,10 @@ export function recordActivationNotice(
 
 export function recordActivationAllow(result: ActivationAllowResult): void {
   activationAllowsTotal.inc({ result });
+}
+
+export function recordAliasNameAttempt(result: AliasNameResult, attempt: AliasNameAttempt): void {
+  aliasNameAttemptsTotal.inc({ result, attempt });
 }
 
 export function recordBotUpdateSkipped(reason: BotUpdateSkipReason): void {

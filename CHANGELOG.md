@@ -43,6 +43,31 @@ email-to-telegram-pgdata18` once. The app image ships the Postgres 18 client
   database is recreated before migrating so the migration never runs on the
   other major's data. It also refuses a volume left by a failed copy.
 
+### Fixed
+
+- In a group, ✖ Cancel on the name prompt and ⬅️ Back to the chat list no
+  longer turn the bot's message into the list of every chat the tapper
+  manages, with their plan and alias count, for the whole group to see. Cancel
+  removes the prompt there, and the group's own menu has ✖ Close instead of
+  Back. The list still opens in the DM.
+- A name the bot turns down (taken, invalid, too long, reserved, cooling
+  down) no longer ends the name prompt: the next message is tried as the name.
+  Before, it was silently ignored. The same for an invalid value on the
+  add-rule prompt; a quick pick there now ends the prompt.
+- A prompt is answered only in the chat it was shown in: text the user sends
+  in another chat is no longer taken as an alias name, allow rule or label.
+- Alias names are lowercased, so "Alerts" typed on a phone creates `alerts`
+  instead of being refused.
+- ⏭ Auto name in a forum topic creates the alias in that topic, not in
+  General.
+- `/allow` with an unknown alias name shows the name formatted instead of raw
+  HTML tags.
+
+### Added
+
+- `email_to_telegram_alias_name_attempts_total{result,attempt}`: alias
+  creations from the bot, and whether they came after a turned-down name.
+
 ## [1.13.7] — 2026-11-27
 
 A fix to monthly-limit accounting for mail that could not be delivered.

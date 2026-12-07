@@ -45,6 +45,8 @@ vi.mock("../../../../src/aliases/creation.js", () => ({
 
 const { newemailHandler, createEmailAlias, replyForAliasCreation } =
   await import("../../../../src/telegram/commands/newemail.js");
+const { metricsRegistry, resetMetricsForTests } =
+  await import("../../../../src/observability/metrics.js");
 
 const en = getMessages("en");
 const ALIAS_ID = "550e8400-e29b-41d4-a716-446655440000";
@@ -77,11 +79,21 @@ describe("/newemail command", () => {
     await newemailHandler(ctx);
 
     expect(mockCreateAliasForChat).not.toHaveBeenCalled();
-    expect(mockSetPending).toHaveBeenCalledWith(123456789, {
+    // The prompt's chat first, then its message id once it is sent.
+    expect(mockSetPending).toHaveBeenNthCalledWith(1, 123456789, {
       action: "newemail",
       chatId: -1001234567890n,
       chatTitle: "Test Chat",
       messageThreadId: null,
+      promptChatId: -1001234567890,
+    });
+    expect(mockSetPending).toHaveBeenLastCalledWith(123456789, {
+      action: "newemail",
+      chatId: -1001234567890n,
+      chatTitle: "Test Chat",
+      messageThreadId: null,
+      promptChatId: -1001234567890,
+      promptMessageId: 99,
     });
     expect(ctx.reply).toHaveBeenCalledWith(
       en.newemail.prompt("Test Chat"),
@@ -153,7 +165,34 @@ describe("/newemail command", () => {
       CONFIG,
     );
   });
+
+  it("counts each attempt by result and by first try or retry, and returns the result", async () => {
+    resetMetricsForTests();
+    const ctx = createMockCtx();
+    mockCreateAliasForChat.mockResolvedValueOnce({ kind: "name_taken" });
+    await expect(createEmailAlias(ctx, "alerts", 123n, null, "Test Chat")).resolves.toEqual({
+      kind: "name_taken",
+    });
+    await createEmailAlias(ctx, "alerts-2", 123n, null, "Test Chat", { attempt: "retry" });
+    mockCreateAliasForChat.mockResolvedValueOnce({ kind: "rate_limited" });
+    await createEmailAlias(ctx, "alerts-3", 123n, null, "Test Chat", { attempt: "retry" });
+
+    expect(await attempts("rejected", "first")).toBe(1);
+    expect(await attempts("created", "retry")).toBe(1);
+    expect(await attempts("failed", "retry")).toBe(1);
+    expect(await attempts("created", "first")).toBe(0);
+  });
 });
+
+async function attempts(result: string, attempt: string): Promise<number> {
+  const text = await metricsRegistry.getSingleMetricAsString(
+    "email_to_telegram_alias_name_attempts_total",
+  );
+  const line = text
+    .split("\n")
+    .find((l) => l.includes(`result="${result}"`) && l.includes(`attempt="${attempt}"`));
+  return Number(line?.split(" ").pop() ?? NaN);
+}
 
 describe("creation result replies", () => {
   async function replyFor(result: AliasCreationResult): Promise<ReplyCall[]> {

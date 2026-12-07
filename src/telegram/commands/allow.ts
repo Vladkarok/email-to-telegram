@@ -44,7 +44,9 @@ export async function allowHandler(ctx: CommandContext<Context>): Promise<void> 
     ctx.chat.type,
   );
   if (!resolved.ok) {
-    await ctx.reply(aliasResolutionError(resolved, aliasName, ctx.chat.type, locale));
+    await ctx.reply(aliasResolutionError(resolved, aliasName, ctx.chat.type, locale), {
+      parse_mode: "HTML",
+    });
     return;
   }
   const alias = resolved.alias;

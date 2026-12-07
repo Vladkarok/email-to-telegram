@@ -20,6 +20,7 @@ import { HOSTED_ALIAS_CREATE_RATE_LIMIT_MESSAGE } from "../../abuse/hostedAliasC
 import { ALIAS_IMPERSONATION_MESSAGE } from "../../abuse/aliasImpersonationGuard.js";
 import { createAliasForChat, type AliasCreationResult } from "../../aliases/creation.js";
 import { DEFAULT_LOCALE, getMessages, resolveLocale, type Locale } from "../../i18n/index.js";
+import { recordAliasNameAttempt, type AliasNameAttempt } from "../../observability/metrics.js";
 
 /**
  * Quick-pick allow-rule domains shown right after alias creation. google.com
@@ -63,10 +64,18 @@ export async function promptForEmailAliasName(
   messageThreadId: bigint | null,
   mode: "reply" | "edit",
 ): Promise<void> {
-  if (!ctx.from) return;
+  if (!ctx.from || !ctx.chat) return;
+  const userId = ctx.from.id;
   const messages = getMessages(await resolveLocale(ctx, getDb()));
 
-  setPending(ctx.from.id, { action: "newemail", chatId, chatTitle, messageThreadId });
+  const pending = {
+    action: "newemail",
+    chatId,
+    chatTitle,
+    messageThreadId,
+    promptChatId: ctx.chat.id,
+  } as const;
+  setPending(userId, pending);
 
   const keyboard = new InlineKeyboard()
     .text(messages.newemail.autoNameButton, CB_SKIP_ALIAS.build(chatId))
@@ -77,10 +86,28 @@ export async function promptForEmailAliasName(
 
   if (mode === "edit") {
     await ctx.editMessageText(text, { parse_mode: "HTML", reply_markup: keyboard });
+    setPending(userId, { ...pending, promptMessageId: ctx.callbackQuery?.message?.message_id });
     return;
   }
 
-  await ctx.reply(text, { parse_mode: "HTML", reply_markup: keyboard });
+  const sent = await ctx.reply(text, { parse_mode: "HTML", reply_markup: keyboard });
+  setPending(userId, { ...pending, promptMessageId: sent.message_id });
+}
+
+/**
+ * Creation outcomes the user fixes by sending another name. The name prompt
+ * stays open after these; every other outcome ends it.
+ */
+const NAME_REJECTIONS: ReadonlySet<AliasCreationResult["kind"]> = new Set([
+  "name_too_long",
+  "invalid_name",
+  "impersonation",
+  "name_cooldown",
+  "name_taken",
+]);
+
+export function isNameRejection(result: AliasCreationResult): boolean {
+  return NAME_REJECTIONS.has(result.kind);
 }
 
 export async function newemailHandler(ctx: CommandContext<Context>): Promise<void> {
@@ -152,8 +179,9 @@ export async function createEmailAlias(
   chatId: bigint,
   threadId: bigint | null,
   chatTitle: string | undefined,
-): Promise<void> {
-  if (!ctx.from) return;
+  { attempt = "first" }: { attempt?: AliasNameAttempt } = {},
+): Promise<AliasCreationResult | null> {
+  if (!ctx.from) return null;
   const config = loadConfig();
   const locale = await resolveLocale(ctx, getDb());
 
@@ -167,7 +195,12 @@ export async function createEmailAlias(
     },
     config,
   );
+  recordAliasNameAttempt(
+    result.kind === "created" ? "created" : isNameRejection(result) ? "rejected" : "failed",
+    attempt,
+  );
   await replyForAliasCreation(ctx, result, chatTitle, locale);
+  return result;
 }
 
 /** The reply for each creation outcome. Exported for the reply-mapping tests. */

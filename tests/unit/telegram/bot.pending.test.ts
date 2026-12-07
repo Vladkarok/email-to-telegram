@@ -7,10 +7,11 @@ vi.mock("../../../src/db/client.js", () => ({ getDb: vi.fn(() => ({})) }));
 
 const mockGetPending = vi.fn();
 const mockClearPending = vi.fn();
+const mockSetPending = vi.fn();
 vi.mock("../../../src/telegram/session.js", () => ({
   getPending: (...args: unknown[]): unknown => mockGetPending(...args),
   clearPending: (...args: unknown[]): unknown => mockClearPending(...args),
-  setPending: vi.fn(),
+  setPending: (...args: unknown[]): unknown => mockSetPending(...args),
 }));
 
 const mockCanManageAlias = vi.fn().mockResolvedValue(true);
@@ -69,6 +70,7 @@ vi.mock("../../../src/telegram/commands/newemail.js", () => ({
   promptForEmailAliasName: (...args: unknown[]): unknown => mockPromptForEmailAliasName(...args),
   buildQuickAllowKeyboard: (aliasId: string): InlineKeyboard =>
     new InlineKeyboard().text("✅ github.com", `qr:${aliasId}:github.com`),
+  isNameRejection: (result: { kind: string }): boolean => result.kind === "name_taken",
 }));
 vi.mock("../../../src/telegram/commands/settings.js", () => ({
   settingsHandler: vi.fn(),
@@ -110,8 +112,15 @@ const mockEditMessageText = vi
   .spyOn(Context.prototype, "editMessageText")
   .mockResolvedValue({} as never);
 const mockReply = vi.spyOn(Context.prototype, "reply").mockResolvedValue({} as never);
+const mockDeleteMessage = vi
+  .spyOn(Context.prototype, "deleteMessage")
+  .mockResolvedValue(true as never);
 
-function buildCallbackUpdate(data: string) {
+function buildCallbackUpdate(
+  data: string,
+  chat: { id: number; type: "private" | "group" | "supergroup" } = { id: 123, type: "private" },
+  message: { message_thread_id?: number; is_topic_message?: boolean } = {},
+) {
   return {
     update_id: 1,
     callback_query: {
@@ -126,10 +135,8 @@ function buildCallbackUpdate(data: string) {
       message: {
         message_id: 1,
         date: 0,
-        chat: {
-          id: 123,
-          type: "private",
-        },
+        chat,
+        ...message,
       },
     },
   };
@@ -149,6 +156,13 @@ function createInitializedBot() {
   return bot;
 }
 
+/** createMockCtx's default chat. */
+const GROUP_CHAT = -1001234567890;
+
+function markupEdits(ctx: ReturnType<typeof createMockCtx>): unknown[][] {
+  return (ctx.api.editMessageReplyMarkup as ReturnType<typeof vi.fn>).mock.calls;
+}
+
 describe("pending text flow", () => {
   const next = vi.fn().mockResolvedValue(undefined);
 
@@ -166,6 +180,7 @@ describe("pending text flow", () => {
       action: "allowrule",
       aliasId: "alias-1",
       aliasLocalPart: "alerts",
+      promptChatId: GROUP_CHAT,
     });
     mockFindAliasById.mockResolvedValue({
       id: "alias-1",
@@ -180,6 +195,212 @@ describe("pending text flow", () => {
     mockAnswerCallbackQuery.mockRestore();
     mockEditMessageText.mockRestore();
     mockReply.mockRestore();
+    mockDeleteMessage.mockRestore();
+  });
+
+  it("leaves text from another chat to the other handlers", async () => {
+    mockGetPending.mockReturnValue({
+      action: "newemail",
+      chatId: -1001234567890n,
+      chatTitle: "Alerts",
+      promptChatId: 123456789,
+    });
+    const ctx = createMockCtx({ text: "hello all" });
+
+    await handlePendingTextMessage(ctx, next);
+
+    expect(next).toHaveBeenCalled();
+    expect(mockCreateEmailAlias).not.toHaveBeenCalled();
+    expect(mockClearPending).not.toHaveBeenCalled();
+  });
+
+  it("keeps the name prompt open after a name the user can fix, and counts the next try as a retry", async () => {
+    const pending = {
+      action: "newemail",
+      chatId: -1001234567890n,
+      chatTitle: "Alerts",
+      promptChatId: GROUP_CHAT,
+      promptMessageId: 42,
+    };
+    mockGetPending.mockReturnValueOnce(pending).mockReturnValueOnce(undefined);
+    mockCreateEmailAlias.mockResolvedValueOnce({ kind: "name_taken" });
+    const ctx = createMockCtx({ text: "alerts" });
+
+    await handlePendingTextMessage(ctx, next);
+
+    expect(mockSetPending).toHaveBeenCalledWith(123456789, { ...pending, rejections: 1 });
+    expect(markupEdits(ctx)).toEqual([]);
+
+    mockGetPending.mockReturnValueOnce({ ...pending, rejections: 1 });
+    mockCreateEmailAlias.mockResolvedValueOnce({ kind: "created", alias: {} });
+    const retry = createMockCtx({ text: "alerts-2" });
+
+    await handlePendingTextMessage(retry, next);
+
+    expect(mockCreateEmailAlias).toHaveBeenLastCalledWith(
+      retry,
+      "alerts-2",
+      -1001234567890n,
+      null,
+      "Alerts",
+      { attempt: "retry" },
+    );
+    expect(mockSetPending).toHaveBeenCalledTimes(1);
+    // The prompt's Auto name / Cancel buttons go once the alias exists.
+    expect(markupEdits(retry)).toEqual([[GROUP_CHAT, 42, { reply_markup: undefined }]]);
+  });
+
+  it("does not reopen the name prompt when the user started another flow meanwhile", async () => {
+    mockGetPending
+      .mockReturnValueOnce({
+        action: "newemail",
+        chatId: -1001234567890n,
+        chatTitle: "Alerts",
+        promptChatId: GROUP_CHAT,
+      })
+      .mockReturnValueOnce({ action: "alias_label", aliasId: "alias-1", promptChatId: 1 });
+    mockCreateEmailAlias.mockResolvedValueOnce({ kind: "name_taken" });
+
+    await handlePendingTextMessage(createMockCtx({ text: "alerts" }), next);
+
+    expect(mockSetPending).not.toHaveBeenCalled();
+  });
+
+  it("keeps the allow-rule prompt open after an invalid value", async () => {
+    const ctx = createMockCtx({ text: "not a domain" });
+
+    await handlePendingTextMessage(ctx, next);
+
+    expect(mockClearPending).not.toHaveBeenCalled();
+    expect(mockAddAllowRuleForAlias).not.toHaveBeenCalled();
+    expect(ctx.reply).toHaveBeenCalledWith(getMessages("en").allowCommand.invalidFormat, {
+      parse_mode: "HTML",
+    });
+  });
+
+  it("closes the allow-rule prompt when a quick pick adds the rule", async () => {
+    const aliasId = "550e8400-e29b-41d4-a716-446655440000";
+    mockGetPending.mockReturnValue({
+      action: "allowrule",
+      aliasId,
+      aliasLocalPart: "alerts",
+      promptChatId: 123,
+    });
+    mockFindAliasById.mockResolvedValue({ id: aliasId, localPart: "alerts", createdBy: 123n });
+    mockEditAllowRulesMenu.mockResolvedValue(undefined);
+    const bot = createInitializedBot();
+
+    await bot.handleUpdate(buildCallbackUpdate(`qr:${aliasId}:github.com`) as never);
+
+    expect(mockAddAllowRuleForAlias).toHaveBeenCalled();
+    expect(mockClearPending).toHaveBeenCalledWith(123);
+  });
+
+  describe("menus in a group never show the tapper's chat list", () => {
+    const group = { id: -1001234567890, type: "supergroup" } as const;
+
+    it.each([
+      ["cs", "Back to the chat list"],
+      ["nc", "Cancel on the name prompt"],
+    ])("%s (%s) removes the message instead", async (data) => {
+      mockGetPending.mockReturnValue(undefined);
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate(data, group) as never);
+
+      expect(mockDeleteMessage).toHaveBeenCalledOnce();
+      expect(mockEditMessageText).not.toHaveBeenCalled();
+    });
+
+    it("nc clears the tapper's prompt only when it was shown in this chat", async () => {
+      mockGetPending.mockReturnValue({
+        action: "newemail",
+        chatId: 5n,
+        chatTitle: "DM",
+        promptChatId: 123,
+      });
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate("nc", group) as never);
+      expect(mockClearPending).not.toHaveBeenCalled();
+
+      mockGetPending.mockReturnValue({
+        action: "newemail",
+        chatId: BigInt(group.id),
+        chatTitle: "Group",
+        promptChatId: group.id,
+      });
+      await bot.handleUpdate(buildCallbackUpdate("nc", group) as never);
+      expect(mockClearPending).toHaveBeenCalledWith(123);
+    });
+  });
+
+  describe("ns: Auto name", () => {
+    const group = { id: -1001234567890, type: "supergroup" } as const;
+
+    it("creates the alias in the prompt's forum topic", async () => {
+      mockGetPending.mockReturnValue({
+        action: "newemail",
+        chatId: BigInt(group.id),
+        chatTitle: "Group",
+        messageThreadId: 77n,
+        promptChatId: group.id,
+        rejections: 2,
+      });
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate(`ns:${group.id}`, group) as never);
+
+      expect(mockClearPending).toHaveBeenCalledWith(123);
+      expect(mockCreateEmailAlias).toHaveBeenCalledWith(
+        expect.anything(),
+        "",
+        BigInt(group.id),
+        77n,
+        "Alerts",
+        { attempt: "retry" },
+      );
+    });
+
+    it("falls back to the button's own topic when no prompt is open", async () => {
+      mockGetPending.mockReturnValue(undefined);
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(
+        buildCallbackUpdate(`ns:${group.id}`, group, {
+          message_thread_id: 88,
+          is_topic_message: true,
+        }) as never,
+      );
+
+      expect(mockClearPending).not.toHaveBeenCalled();
+      expect(mockCreateEmailAlias).toHaveBeenCalledWith(
+        expect.anything(),
+        "",
+        BigInt(group.id),
+        88n,
+        "Alerts",
+        { attempt: "first" },
+      );
+    });
+
+    it("ignores a reply thread id outside a forum topic", async () => {
+      mockGetPending.mockReturnValue(undefined);
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(
+        buildCallbackUpdate(`ns:${group.id}`, group, { message_thread_id: 5 }) as never,
+      );
+
+      expect(mockCreateEmailAlias).toHaveBeenCalledWith(
+        expect.anything(),
+        "",
+        BigInt(group.id),
+        null,
+        "Alerts",
+        { attempt: "first" },
+      );
+    });
   });
 
   it("creates a pending alias when the hosted account is active", async () => {
@@ -187,6 +408,7 @@ describe("pending text flow", () => {
       action: "newemail",
       chatId: -1001234567890n,
       chatTitle: "Alerts",
+      promptChatId: GROUP_CHAT,
     });
     const ctx = createMockCtx({ text: "alerts" });
 
@@ -199,6 +421,7 @@ describe("pending text flow", () => {
       -1001234567890n,
       null,
       "Alerts",
+      { attempt: "first" },
     );
   });
 
@@ -207,6 +430,7 @@ describe("pending text flow", () => {
       action: "newemail",
       chatId: -1001234567890n,
       chatTitle: "Alerts",
+      promptChatId: GROUP_CHAT,
     });
     mockHasActiveHostedOrganization.mockResolvedValueOnce(false);
     const ctx = createMockCtx({ text: "alerts" });
@@ -314,7 +538,7 @@ describe("pending text flow", () => {
       promptChatId: 123456789,
       promptMessageId: 42,
     });
-    const ctx = createMockCtx({ text: "   " });
+    const ctx = createMockCtx({ chatType: "private", text: "   " });
 
     await handlePendingTextMessage(ctx, next);
 

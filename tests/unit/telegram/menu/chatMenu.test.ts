@@ -153,6 +153,26 @@ describe("editChatSelectionMenu", () => {
 });
 
 describe("editChatManagementMenu", () => {
+  function lastRow(ctx: ReturnType<typeof createMockCtx>): Array<{ callback_data: string }> {
+    const [, opts] = (ctx.editMessageText as ReturnType<typeof vi.fn>).mock.calls[0] as [
+      string,
+      { reply_markup: { inline_keyboard: Array<Array<{ callback_data: string }>> } },
+    ];
+    return opts.reply_markup.inline_keyboard.at(-1)!;
+  }
+
+  it("goes back to the chat list in a DM", async () => {
+    const ctx = createMockCtx({ chatType: "private" });
+    await editChatManagementMenu(ctx, fakeDb, "-1001234567890", "Test Group");
+    expect(lastRow(ctx)).toMatchObject([{ callback_data: "cs" }]);
+  });
+
+  it("closes instead of going back in a group, where the chat list would show to everyone", async () => {
+    const ctx = createMockCtx({ chatType: "supergroup" });
+    await editChatManagementMenu(ctx, fakeDb, "-1001234567890", "Test Group");
+    expect(lastRow(ctx)).toMatchObject([{ callback_data: "mx:123456789" }]);
+  });
+
   it("shows New Email and List Emails buttons", async () => {
     const ctx = createMockCtx({ chatType: "private" });
     await editChatManagementMenu(ctx, fakeDb, "-1001234567890", "Test Group");

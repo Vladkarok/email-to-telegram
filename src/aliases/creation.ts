@@ -37,7 +37,7 @@ type Db = NodePgDatabase<typeof schema>;
 const ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 const generateSuffix = customAlphabet(ALPHABET, 6);
 
-/** Validates user-supplied name before lowercasing */
+/** A requested name, after lowercasing. */
 const NAME_RE = /^[a-z0-9._-]{1,32}$/;
 
 /** Maximum candidate-name attempts before giving up. */
@@ -63,7 +63,7 @@ export interface AliasCreationInput {
   createdBy: bigint;
   chatId: bigint;
   threadId: bigint | null;
-  /** The name the user asked for, or null for an automatic `inbox` name. */
+  /** The name the user asked for (any case), or null for an automatic `inbox` name. */
   requestedName: string | null;
 }
 
@@ -71,7 +71,7 @@ export type AliasCreationResult =
   | { kind: "created"; alias: EmailAddress }
   /** The requested name is longer than 32 characters. */
   | { kind: "name_too_long" }
-  /** The requested name has characters outside `[a-z0-9._-]`. */
+  /** The requested name, lowercased, has characters outside `[a-z0-9._-]`. */
   | { kind: "invalid_name" }
   /** Hosted mode: the requested name looks like a brand. */
   | { kind: "impersonation" }
@@ -153,7 +153,9 @@ export async function createAliasForChat(
   input: AliasCreationInput,
   config: AliasDomainConfig,
 ): Promise<AliasCreationResult> {
-  const { createdBy, chatId, threadId, requestedName } = input;
+  const { createdBy, chatId, threadId } = input;
+  // Phone keyboards capitalize the first letter; addresses are lowercase.
+  const requestedName = input.requestedName?.toLowerCase() ?? null;
 
   if (requestedName !== null) {
     if (requestedName.length > 32) return { kind: "name_too_long" };
