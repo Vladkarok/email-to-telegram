@@ -12,6 +12,7 @@ import type { CommandContext, Context } from "grammy";
 import { getDb } from "../../db/client.js";
 import { findChatById } from "../../db/repos/chats.js";
 import { loadConfig } from "../../config.js";
+import { limitReplyUpsell } from "../../billing/selfServe.js";
 import { hasActiveHostedUser, type LimitResult } from "../../billing/limits.js";
 import { afterRejection, clearPromptEnded, setPending, type PendingNewEmail } from "../session.js";
 import { canManageChat } from "../authorization.js";
@@ -298,12 +299,21 @@ async function replyForAliasLimitFailure(ctx: Context, limit: LimitResult): Prom
 
   if (limit.code === "alias_limit") {
     const messages = getMessages(await resolveLocale(ctx, getDb()));
-    const keyboard = new InlineKeyboard().text(
-      messages.newemail.upgradePlanButton,
-      CB_BILLING_UPGRADE,
+    const { upgrade, contactLine } = limitReplyUpsell(loadConfig(), messages);
+    const text = messages.newemail.aliasLimitReached(
+      limit.used,
+      limit.limit ?? 0,
+      upgrade ? messages.newemail.aliasLimitUpgrade : contactLine,
     );
-    const text = messages.newemail.aliasLimitReached(limit.used, limit.limit ?? 0);
-    await ctx.reply(text, { reply_markup: keyboard });
+    await ctx.reply(text, {
+      parse_mode: "HTML",
+      ...(upgrade && {
+        reply_markup: new InlineKeyboard().text(
+          messages.newemail.upgradePlanButton,
+          CB_BILLING_UPGRADE,
+        ),
+      }),
+    });
     return;
   }
 

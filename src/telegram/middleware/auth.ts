@@ -64,5 +64,5 @@ export async function authMiddleware(ctx: Context, next: NextFunction): Promise<
 
 function privateChatTitle(ctx: Context): string {
   const name = [ctx.from?.first_name, ctx.from?.last_name].filter(Boolean).join(" ");
-  return `🏠 ${name || ctx.from?.username || ctx.from?.id} (DM)`;
+  return `${name || ctx.from?.username || ctx.from?.id} (DM)`;
 }

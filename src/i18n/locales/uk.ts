@@ -1,3 +1,12 @@
+/** Ukrainian noun form for a count: 1 аліас, 2 аліаси, 5 аліасів (21 like 1, 12 like 5). */
+function ukPlural(n: number, one: string, few: string, many: string): string {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return one;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few;
+  return many;
+}
+
 export const uk = {
   localeName: "Українська",
   language: {
@@ -29,7 +38,7 @@ export const uk = {
   start: {
     openDmButton: "💬 Відкрити приватний чат",
     privateChatRedirect: "Керуйте email-аліасами в приватному чаті 👇",
-    dmTitle: (name: string) => `🏠 ${name} (приватний чат)`,
+    dmTitle: (name: string) => `${name} (приватний чат)`,
     privacyDisclaimer:
       "ℹ️ Використовуючи бота, ви погоджуєтеся з обробкою даних. /privacy — політика, /delete_me — видалити всі дані.",
   },
@@ -154,8 +163,9 @@ ${safetyNotes}
     created: (fullAddress: string, chatNote: string) =>
       `✅ Email-аліас створено!\n\n📧 <code>${fullAddress}</code>${chatNote}\n\nНа цей аліас доходять листи лише від дозволених відправників. Правило звіряється з адресою в полі From листа.\n\nАвтоматичне пересилання з Gmail зберігає початкового відправника. Спершу дозвольте google.com, щоб дійшов код підтвердження від Gmail, потім дозвольте кожного відправника, чию пошту пересилаєте, наприклад github.com.\n\nНатисніть швидкий варіант або додайте власний домен:`,
     deliveringTo: (chatTitle: string) => `\nДоставка в: <b>${chatTitle}</b>`,
-    aliasLimitReached: (used: number | undefined, limit: number) =>
-      `📦 Досягнуто ліміт плану: використано аліасів ${used ?? limit}/${limit}. Оновіть план, щоб створити більше аліасів.`,
+    aliasLimitReached: (used: number | undefined, limit: number, more: string) =>
+      `📦 Досягнуто ліміт плану: використано аліасів ${used ?? limit}/${limit}. ${more}`,
+    aliasLimitUpgrade: "Оновіть план, щоб створити більше аліасів.",
     upgradePlanButton: "⬆️ Оновити план",
     cancelledToast: "Скасовано.",
     invalidAllowFormat:
@@ -342,8 +352,9 @@ ${safetyNotes}
       `✅ Додано allow rule для <code>${localPart}</code>: ${icon} ${value}`,
     subscriptionInactive: (localPart: string) =>
       `⛔ <code>${localPart}</code> не прив'язаний до активного hosted-акаунта.`,
-    limitReached: (localPart: string, used: number | undefined, limit: number) =>
-      `📦 Досягнуто ліміт плану для <code>${localPart}</code>: ${used ?? limit}/${limit} allow rules. Оновіть план, щоб додати більше.`,
+    limitReached: (localPart: string, used: number | undefined, limit: number, more: string) =>
+      `📦 Досягнуто ліміт плану для <code>${localPart}</code>: ${used ?? limit}/${limit} allow rules. ${more}`,
+    limitUpgrade: "Оновіть план, щоб додати більше.",
     createUnavailable: "❌ Створення allow rules зараз недоступне. Спробуйте пізніше.",
     upgradePlanButton: "⬆️ Оновити план",
     addRulePrompt: (localPart: string) =>
@@ -451,9 +462,9 @@ ${policyUrl ? `Повна політика: ${policyUrl}\n` : ""}${supportContac
       `<b>⚠️ Видалити всі ваші дані?</b>
 
 Буде остаточно видалено:
-• ${aliasCount} email-аліас(ів) і пов'язані правила allow
-• ${deliveryCount} запис(ів) журналу доставки (вкл. тіла листів і вкладення)
-• ${billingCount} запис(ів) білінгу
+• ${aliasCount} email-${ukPlural(aliasCount, "аліас", "аліаси", "аліасів")} і пов'язані правила allow
+• ${deliveryCount} ${ukPlural(deliveryCount, "запис", "записи", "записів")} журналу доставки (вкл. тіла листів і вкладення)
+• ${billingCount} ${ukPlural(billingCount, "запис", "записи", "записів")} білінгу
 • Лічильники використання, кастомні домени, акаунт
 
 Цю дію <b>неможливо скасувати</b>. Підтвердіть, щоб продовжити.`,

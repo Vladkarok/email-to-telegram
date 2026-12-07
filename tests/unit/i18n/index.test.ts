@@ -72,3 +72,22 @@ describe("getMessages", () => {
     }
   });
 });
+
+describe("counts in the /delete_me summary", () => {
+  it("use the right noun form instead of a bracketed one", () => {
+    const prompt = (locale: "en" | "uk" | "fr" | "it", n: number): string =>
+      getMessages(locale).deleteMe.prompt(n, n, n);
+    expect(prompt("en", 1)).toContain("1 email alias and");
+    expect(prompt("en", 2)).toContain("2 delivery log entries");
+    expect(prompt("uk", 1)).toContain("1 email-аліас і");
+    expect(prompt("uk", 3)).toContain("3 email-аліаси і");
+    expect(prompt("uk", 5)).toContain("5 записів білінгу");
+    expect(prompt("uk", 21)).toContain("21 запис журналу");
+    expect(prompt("uk", 12)).toContain("12 записів журналу");
+    expect(prompt("fr", 1)).toContain("1 entrée de journal");
+    expect(prompt("it", 2)).toContain("2 voci di log");
+    for (const locale of ["en", "uk", "fr", "it"] as const) {
+      expect(prompt(locale, 2)).not.toMatch(/\((s|es|ies|ів)\)/);
+    }
+  });
+});

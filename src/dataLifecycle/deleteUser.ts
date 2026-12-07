@@ -62,7 +62,7 @@ export async function deleteHostedUser(db: Db, userId: bigint): Promise<DeleteUs
       .where(eq(aliasMoveEvents.actorId, userId));
     await tx.delete(emailAddresses).where(eq(emailAddresses.createdBy, userId));
     // Telegram DM chat rows share the user's id; their title embeds the user's
-    // name (e.g. "🏠 <first> <last> (DM)"), so it must be wiped too. Group
+    // name (e.g. "<first> <last> (DM)"), so it must be wiped too. Group
     // chats are shared and intentionally left in place.
     await tx.delete(chats).where(and(eq(chats.id, userId), eq(chats.type, "private")));
     await tx.delete(users).where(eq(users.id, userId));
