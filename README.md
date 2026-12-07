@@ -187,9 +187,12 @@ hostname.
 
 ### 7. Start the stack
 
-For a clean first deployment from source, build with the standalone example:
+For a clean first deployment from source, create the database volume once
+(Compose does not create it, so an update can never start on an empty
+database by mistake), then build with the standalone example:
 
 ```bash
+docker volume create email-to-telegram-pgdata18
 docker compose -f docs/examples/docker-compose.standalone.yml up -d --build
 ```
 
@@ -536,7 +539,9 @@ anything else. Each stage has its own time limit, and every other Docker call
    stops if the environment already has a different `HOST_BIND_IP`.
 6. Checks that the target tag still names the pulled image ID, starts
    Postgres if it is not running and waits for it to be healthy
-   (`docker compose up -d --wait --no-recreate postgres`), then runs the
+   (`docker compose up -d --wait --no-recreate postgres`; `--force-recreate`
+   right after a Postgres major move, so the migration runs on the new
+   volume), then runs the
    migrations in a one-off container while the old app keeps serving:
    `docker compose run --rm --no-deps --pull never -T --name etg-migrate app node dist/index.js --migrate-only`.
    The database wait and the migration share the 300-s limit. The job log
@@ -670,6 +675,49 @@ stop using the old one, and drop it in a later release. See
 [CONTRIBUTING.md](./CONTRIBUTING.md#database-migrations). Deploying across a
 skipped release that a contract migration depends on, or rolling back further
 than the previous image, is outside that rule.
+
+### Postgres 18 (v1.14.0)
+
+v1.14.0 moves the database from Postgres 16 to 18. 18 cannot read 16's data
+directory, so the release keeps the data in a new external volume,
+`email-to-telegram-pgdata18` (set `PGDATA_VOLUME` in `.env` for another name;
+several stacks on one Docker host each need their own), and the old `pgdata`
+volume stays as it was. Do not create the new volume by hand on an existing
+install: Postgres would start on an empty database. Compose refuses to start
+without the new volume, so an update that skips the move fails instead of
+starting on an empty database. Move the data once per host, right before
+deploying v1.14.0, with `scripts/pg-major-upgrade.sh` from that release (copy
+it next to the running `docker-compose.yml` if the host has no checkout):
+
+```bash
+cd ~/email-to-telegram                         # the running docker-compose.yml and .env
+bash pg-major-upgrade.sh                       # dry run: what it will do
+bash pg-major-upgrade.sh --yes --check         # optional rehearsal: copies, verifies, discards
+bash pg-major-upgrade.sh --yes                 # the move; the app stays stopped
+```
+
+The move pulls `postgres:18-alpine`, stops the app (the Worker answers a
+transient error, so sending servers retry and no mail is lost), copies the
+roles and the database with the Postgres 18 client into the new volume,
+compares the row count of every table, the roles, the database's grants and
+settings, and the migration head, and marks the copy complete. On any failure
+it starts the app again on the old database if it was running. Then deploy
+v1.14.0 as usual. The deploy script checks that the copy is marked complete
+and that the app has not run since, recreates the database on the new volume
+and migrates there. If the database does not start there or the migration
+fails, it puts the old database back and the app stays stopped: fix the cause
+and deploy again, or start the app to stay on Postgres 16. Without the deploy
+script: `docker compose up -d --force-recreate postgres`, then `docker compose
+up -d`. For an install from `docs/examples/docker-compose.standalone.yml`, run
+the script from the repository root with
+`COMPOSE_FILE=docs/examples/docker-compose.standalone.yml`; that file's header
+lists the steps.
+
+To go back, stop the app (`docker compose stop app`) and deploy the previous
+release: the deploy script checks that the old `pgdata` volume still exists
+and recreates the database on it. Mail that arrived after the move stays only
+in the new volume. If the v1.14.0 deploy itself fails, its automatic rollback
+does the same and says so; keep the new volume until you have checked it.
 
 ### Before deploying over a crash-looping app
 

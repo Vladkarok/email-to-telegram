@@ -79,6 +79,20 @@ if [[ $1 == compose ]]; then
         echo "failed to read .env: line 2: TELEGRAM_BOT_TOKEN=123456:do-not-print-me" >&2
         exit 15
       fi
+      # The images of the release; a Postgres image here turns on the major-upgrade guard.
+      if [[ " $* " == *" --images "* ]]; then
+        for ref in ${"$"}{STUB_IMAGES:-}; do echo "$ref"; done
+      elif [[ " $* " != *" -q "* ]]; then
+        # The database mounts STUB_PGKEY; a decoy pgdata volume sorts first.
+        key=${"$"}{STUB_PGKEY:-pgdata18}
+        printf 'name: etgproj\nservices:\n  postgres:\n    image: postgres\n    volumes:\n'
+        printf '      - type: bind\n        source: /etc/x\n        target: /x\n'
+        printf '      - type: volume\n        source: %s\n        target: /var/lib/postgresql\n' "$key"
+        printf '    environment:\n      POSTGRES_PASSWORD: do-not-print-me\n'
+        printf 'volumes:\n  attachments:\n    name: etgproj_attachments\n'
+        [[ $key == pgdata ]] || printf '  pgdata:\n    name: decoy_pgdata\n'
+        [[ -z ${"$"}{STUB_PGVOL:-} ]] || printf '  %s:\n    name: %s\n' "$key" "$STUB_PGVOL"
+      fi
       exit 0
       ;;
     ps)
@@ -87,6 +101,10 @@ if [[ $1 == compose ]]; then
         all) exec sleep 30 ;;
         after-up) [[ $current != new ]] || exec sleep 30 ;;
       esac
+      if [[ ${"$"}{!#} == postgres ]]; then
+        [[ -z ${"$"}{STUB_PG_MAJOR:-} ]] || printf 'dddddddddddd%052d\n' 0
+        exit 0
+      fi
       if [[ " $* " != *" -a "* && $current == new && -n ${"$"}{STUB_PS_EMPTY:-} ]]; then exit 0; fi
       [[ -z $current ]] || cid_of "$current"
       exit 0
@@ -107,8 +125,11 @@ if [[ $1 == compose ]]; then
       ;;
     up)
       if [[ ${"$"}{!#} == postgres ]]; then
+        n=$(($(cat "$d/db-ups" 2>/dev/null || echo 0) + 1))
+        echo "$n" >"$d/db-ups"
         case ${"$"}{STUB_DB_UP:-ok} in
           fail) echo "dependency failed to start" >&2; exit 1 ;;
+          fail-second) ((n < 2)) || { echo "dependency failed to start" >&2; exit 1; } ;;
           hang) exec sleep 30 ;;
         esac
         exit 0
@@ -142,6 +163,14 @@ fi
 case $1 in
   inspect)
     fmt=$3
+    if [[ $4 == dddddddddddd* ]]; then
+      [[ $fmt == *PG_MAJOR* ]] && echo "$STUB_PG_MAJOR"
+      exit 0
+    fi
+    if [[ $fmt == *StartedAt* ]]; then
+      echo "${"$"}{STUB_OLD_STARTED:-2026-12-06T10:00:00.123456789Z}"
+      exit 0
+    fi
     name=$(name_of "$4")
     if [[ $fmt == *Config.Image* ]]; then
       echo "$REPO:v1.0.0 $STUB_OLD_IMAGE ${"$"}{STUB_OLD_STATE:-running} ${"$"}{STUB_OLD_RESTARTS:-0}"
@@ -189,6 +218,20 @@ case $1 in
     if [[ -n ${"$"}{STUB_MIGRATE_LEFTOVER:-} ]]; then echo "[{}]"; exit 0; fi
     echo "Error: No such container: $3" >&2
     exit 1
+    ;;
+  volume)
+    if [[ $2 == ls ]]; then
+      for v in ${"$"}{STUB_VOLUMES:-}; do echo "$v"; done
+      exit 0
+    fi
+    [[ $2 == inspect && " ${"$"}{STUB_VOLUME:-} " == *" $3 "* ]] && { echo "[{}]"; exit 0; }
+    echo "Error: No such volume: $3" >&2
+    exit 1
+    ;;
+  # Reads pg-major-upgrade.sh's marks in the new volume: complete, partial or none.
+  run)
+    echo "${"$"}{STUB_MARK:-none}"
+    exit 0
     ;;
   tag) ;;
   rm) [[ ${"$"}{STUB_RM:-ok} != hang ]] || exec sleep 30 ;;
@@ -1140,6 +1183,360 @@ describe.skipIf(process.platform !== "linux")(".github/scripts/deploy-app.sh", (
     },
     TEST_TIMEOUT_MS,
   );
+
+  describe("a Postgres major change", () => {
+    const VOLUME = "email-to-telegram-pgdata18";
+    const UPGRADE = {
+      STUB_IMAGES: `${REPO}:v1.1.0 postgres:18-alpine`,
+      STUB_PG_MAJOR: "16",
+      STUB_PGVOL: VOLUME,
+      STUB_OLD_STATE: "exited",
+    };
+    // The copy is in place and marked; the app stopped before it was taken.
+    const MOVED = {
+      ...UPGRADE,
+      STUB_VOLUME: VOLUME,
+      STUB_MARK: "complete 2026-12-06T12:00:00.000000001Z etgproj",
+    };
+    // Back to 16: the older release's Compose-managed volume.
+    const DOWN = {
+      STUB_IMAGES: `${REPO}:v1.1.0 postgres:16-alpine`,
+      STUB_PG_MAJOR: "18",
+      STUB_PGKEY: "pgdata",
+      STUB_PGVOL: "etgproj_pgdata",
+      STUB_VOLUME: "etgproj_pgdata",
+      STUB_OLD_STATE: "exited",
+    };
+    const pulled = (run: Run): boolean => run.calls.some((call) => / pull app$/.test(call));
+    const dbUp = (run: Run): string[] =>
+      run.calls.filter((call) => / up -d --wait --(no|force)-recreate postgres$/.test(call));
+    const ranContainer = (run: Run): boolean => run.calls.some((call) => / docker run /.test(call));
+    const refused = (run: Run, message: string): void => {
+      expectStatus(run, 1);
+      expect(run.out).toContain(message);
+      expect(dbUp(run)).toEqual([]);
+      expect(upCalls(run)).toEqual([]);
+    };
+    const refusedBeforePull = (run: Run, message: string): void => {
+      refused(run, message);
+      expect(pulled(run)).toBe(false);
+      // A docker run -v would have created a missing volume.
+      expect(ranContainer(run)).toBe(false);
+    };
+
+    it(
+      "changes nothing when the new major's volume does not exist",
+      () => {
+        refusedBeforePull(
+          deploy(UPGRADE),
+          `this release moves Postgres from 16 to 18 and volume ${VOLUME} does not exist.`,
+        );
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it(
+      "changes nothing while the app runs on the old database",
+      () => {
+        refusedBeforePull(
+          deploy({ ...MOVED, STUB_OLD_STATE: "running" }),
+          "the app is running on the Postgres 16 database",
+        );
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it.each([
+      ["no completed copy", "none", `volume ${VOLUME} holds no copy marked complete`],
+      ["a partial copy", "partial", `volume ${VOLUME} holds a partial copy`],
+      [
+        "another project's copy",
+        "complete 2026-12-06T12:00:00Z otherproj",
+        `volume ${VOLUME} holds a copy of compose project otherproj, not etgproj`,
+      ],
+      [
+        "an unreadable copy time",
+        "complete garbage etgproj",
+        "cannot read the copy time 'garbage'",
+      ],
+    ])(
+      "replaces nothing when the volume holds %s",
+      (_name, mark, message) => {
+        refused(deploy({ ...MOVED, STUB_MARK: mark }), message);
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it.each([
+      ["after the copy", "2026-12-06T13:00:00.5Z"],
+      ["in the nanosecond of the copy", "2026-12-06T12:00:00.000000001Z"],
+    ])(
+      "replaces nothing when the app started on the old database %s",
+      (_name, started) => {
+        refused(
+          deploy({ ...MOVED, STUB_OLD_STARTED: started }),
+          `the app ran on the older database after the copy in ${VOLUME}`,
+        );
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it(
+      "recreates the database on the copy before migrating",
+      () => {
+        const run = deploy(MOVED);
+
+        expectStatus(run, 0);
+        expect(run.out).toContain(
+          `Postgres 16 -> 18: ${VOLUME} holds the copy taken at 2026-12-06T12:00:00.000000001Z`,
+        );
+        expect(dbUp(run)).toEqual([
+          expect.stringMatching(/ up -d --wait --force-recreate postgres$/),
+        ]);
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it(
+      "says the database went back when the new release is rolled back after the move",
+      () => {
+        const run = deploy({ ...MOVED, STUB_UP: "fail" });
+
+        expect(lastLine(run)).toContain(
+          `Postgres is back on the 16 database; ${VOLUME} keeps what the new release wrote while it ran`,
+        );
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it(
+      "goes back to the older major's own volume",
+      () => {
+        const run = deploy(DOWN);
+
+        expectStatus(run, 0);
+        expect(run.out).toContain(
+          "Postgres 18 -> 16: back to the older release's database etgproj_pgdata",
+        );
+        expect(dbUp(run)).toEqual([
+          expect.stringMatching(/ up -d --wait --force-recreate postgres$/),
+        ]);
+        expect(ranContainer(run)).toBe(false);
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it(
+      "does not go back when the older volume is gone",
+      () => {
+        refusedBeforePull(
+          deploy({ ...DOWN, STUB_VOLUME: "" }),
+          "this release goes back to Postgres 16 and its volume etgproj_pgdata does not exist",
+        );
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it(
+      "does not go back under a running app",
+      () => {
+        refusedBeforePull(
+          deploy({ ...DOWN, STUB_OLD_STATE: "running" }),
+          "this release goes back to Postgres 16 and the app is running on the Postgres 18 database",
+        );
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it(
+      "keeps the running database when the major stays the same",
+      () => {
+        const run = deploy({ ...MOVED, STUB_PG_MAJOR: "18" });
+
+        expectStatus(run, 0);
+        expect(dbUp(run)).toEqual([expect.stringMatching(/ up -d --wait --no-recreate postgres$/)]);
+        expect(ranContainer(run)).toBe(false);
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it.each([
+      ["absent", { ...UPGRADE, STUB_PG_MAJOR: "" }],
+      ["complete", { ...MOVED, STUB_PG_MAJOR: "" }],
+    ])(
+      "leaves a missing database to Compose when its volume is %s",
+      (_name, env) => {
+        const run = deploy(env);
+        expectStatus(run, 0);
+        expect(dbUp(run)).toEqual([expect.stringMatching(/ --no-recreate postgres$/)]);
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it(
+      "refuses a partial copy even with no database container",
+      () => {
+        refused(
+          deploy({ ...MOVED, STUB_PG_MAJOR: "", STUB_MARK: "partial" }),
+          `volume ${VOLUME} holds a partial copy`,
+        );
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it(
+      "accepts the copy when the app container was created but never started",
+      () => {
+        const run = deploy({
+          ...MOVED,
+          STUB_OLD_STATE: "created",
+          STUB_OLD_STARTED: "0001-01-01T00:00:00Z",
+        });
+
+        expectStatus(run, 0);
+        expect(dbUp(run)).toEqual([
+          expect.stringMatching(/ up -d --wait --force-recreate postgres$/),
+        ]);
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it(
+      "refuses a volume made by hand while the older release's database exists",
+      () => {
+        refused(
+          deploy({
+            ...MOVED,
+            STUB_PG_MAJOR: "",
+            STUB_MARK: "none",
+            STUB_VOLUME: `${VOLUME} etgproj_pgdata`,
+          }),
+          `volume ${VOLUME} holds no copy from pg-major-upgrade.sh while the older release's database is in etgproj_pgdata`,
+        );
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it(
+      "keeps the resolved config and the database's environment out of the trace",
+      () => {
+        // Bash turns on xtrace from SHELLOPTS in its environment.
+        const run = deploy({ ...MOVED, STUB_UP: "fail", SHELLOPTS: "xtrace" });
+
+        expect(run.out).toContain("+ read -r project_name pg_volume");
+        expect(run.out).not.toContain("do-not-print-me");
+        expect(run.calls.join("\n")).not.toMatch(/inspect --format '\{\{range \.Config\.Env\}\} /);
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it(
+      "puts the older database back when the migration fails after the move",
+      () => {
+        const run = deploy({ ...MOVED, STUB_MIGRATE: "fail" });
+
+        expectStatus(run, 1);
+        expect(dbUp(run)).toEqual([
+          expect.stringMatching(/ up -d --wait --force-recreate postgres$/),
+          expect.stringMatching(/ up -d --wait --force-recreate postgres$/),
+        ]);
+        expect(lastLine(run)).toContain(
+          `the app stays stopped for the Postgres 16 -> 18 move: once the cause is fixed deploy again, or go back with docker compose --env-file .env start app (and remove ${VOLUME} before copying again); the database is back on the previous release's volume`,
+        );
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it(
+      "says how to put the older database back when that fails too",
+      () => {
+        const run = deploy({ ...MOVED, STUB_MIGRATE: "fail", STUB_DB_UP: "fail-second" });
+
+        expectStatus(run, 1);
+        expect(lastLine(run)).toContain(
+          "the database was recreated for the Postgres 16 -> 18 move: to run the previous release's database again, docker compose --env-file .env up -d --force-recreate postgres",
+        );
+        expect(lastLine(run)).not.toContain("start app");
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it(
+      "marks the copy deployed once the database runs on it",
+      () => {
+        const run = deploy(MOVED);
+
+        expectStatus(run, 0);
+        expect(run.calls.join("\n")).toMatch(
+          / docker run .* -v email-to-telegram-pgdata18:\/v .*touch \/v\/etg-upgrade-deployed/,
+        );
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it(
+      "says the app stays stopped when the move-up deploy fails before the swap",
+      () => {
+        const run = deploy({ ...MOVED, STUB_PULL: "fail" });
+
+        expectStatus(run, 1);
+        expect(lastLine(run)).toContain(
+          `pull failed or timed out; nothing changed Note: the app stays stopped for the Postgres 16 -> 18 move`,
+        );
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it.each([
+      [
+        "a never-deployed copy and no app container",
+        { STUB_MARK: "complete 2026-12-06T12:00:00Z etgproj", absent: true },
+        "holds a copy that was never deployed",
+      ],
+      [
+        "a never-deployed copy and an app started after it",
+        {
+          STUB_MARK: "complete 2026-12-06T12:00:00Z etgproj",
+          STUB_OLD_STARTED: "2026-12-06T13:00:00Z",
+          absent: false,
+        },
+        "the app ran on the older database after the copy",
+      ],
+    ])(
+      "with no database container and the older volume present, refuses %s",
+      (_name, { absent, ...env }, message) => {
+        if (absent) setState({ oldApp: false });
+        refused(
+          deploy({ ...MOVED, STUB_PG_MAJOR: "", STUB_VOLUME: `${VOLUME} etgproj_pgdata`, ...env }),
+          message,
+        );
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it.each([
+      ["a deployed copy", { STUB_MARK: "deployed 2026-12-06T12:00:00Z etgproj", absent: true }],
+      [
+        "a copy the stopped app predates",
+        { STUB_MARK: "complete 2026-12-06T12:00:00Z etgproj", absent: false },
+      ],
+    ])(
+      "with no database container and the older volume present, accepts %s",
+      (_name, { absent, ...env }) => {
+        if (absent) setState({ oldApp: false });
+        const run = deploy({
+          ...MOVED,
+          STUB_PG_MAJOR: "",
+          STUB_VOLUME: `${VOLUME} etgproj_pgdata`,
+          ...env,
+        });
+
+        expectStatus(run, 0);
+        expect(dbUp(run)).toEqual([expect.stringMatching(/ --no-recreate postgres$/)]);
+      },
+      TEST_TIMEOUT_MS,
+    );
+  });
 
   describe("the database before the migration", () => {
     it(

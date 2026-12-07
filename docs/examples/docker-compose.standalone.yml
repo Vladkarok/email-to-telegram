@@ -6,6 +6,16 @@
 #   docker compose -f docs/examples/docker-compose.standalone.yml run --rm --no-deps -T app node dist/index.js --migrate-only
 #   docker compose -f docs/examples/docker-compose.standalone.yml up -d
 #
+# Once, when updating from v1.13 or earlier (Postgres 16) to v1.14 or later,
+# move the database into the Postgres 18 volume before the steps above, and
+# start the database on it before the migration (README, "Postgres 18"):
+#
+#   COMPOSE_FILE=docs/examples/docker-compose.standalone.yml bash scripts/pg-major-upgrade.sh --yes
+#   docker compose -f docs/examples/docker-compose.standalone.yml up -d --force-recreate postgres
+#
+# Do not create that volume by hand on an existing install: Postgres would
+# start on an empty database.
+#
 # If the migration fails, stop there: the old app is unchanged. The app does
 # not answer for a few seconds during `up -d`. Senders retry mail they could
 # not deliver, and Telegram keeps updates until the bot is back. The hosted
@@ -75,14 +85,15 @@ services:
       - ALL
 
   postgres:
-    image: postgres:16-alpine
+    image: postgres:18-alpine
     restart: unless-stopped
     environment:
       POSTGRES_DB: emailtelegram
       POSTGRES_USER: emailtelegram
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # Postgres 18 keeps its data in /var/lib/postgresql/18/docker.
+      - pgdata18:/var/lib/postgresql
     networks:
       - internal
     mem_limit: 256m
@@ -96,7 +107,15 @@ services:
       retries: 5
 
 volumes:
-  pgdata:
+  # External, so Compose refuses to start without it instead of creating an
+  # empty database. On a new install, create it once (`docker volume create
+  # email-to-telegram-pgdata18`). On an install from v1.13 or earlier (the old
+  # `pgdata` volume, Postgres 16), never create it by hand: let
+  # scripts/pg-major-upgrade.sh fill it. PGDATA_VOLUME renames it; give each
+  # stack on one Docker host its own name.
+  pgdata18:
+    external: true
+    name: ${PGDATA_VOLUME:-email-to-telegram-pgdata18}
   attachments:
   rawemails:
   backups:

@@ -17,7 +17,7 @@ may close or hide comments that don't follow this.
 - Node.js 22.19 or newer (`node --version` should print `v22.19.0` or
   higher; `mailauth` and `wrangler` both require it). The Docker image and
   CI run Node 24, so that is the version to develop against.
-- PostgreSQL 16+ for local development (the repo ships a
+- PostgreSQL 18+ for local development (the repo ships a
   `docker-compose.yml` that includes Postgres).
 - Docker Engine + Docker Compose v2 if you want to run the full stack
   locally.
@@ -63,7 +63,7 @@ receives. Locally:
 
 ```sh
 docker run -d --rm --name etg-test-pg -e POSTGRES_USER=app \
-  -e POSTGRES_PASSWORD=test -p 127.0.0.1:55432:5432 postgres:16-alpine
+  -e POSTGRES_PASSWORD=test -p 127.0.0.1:55432:5432 postgres:18-alpine
 TEST_DATABASE_URL=postgres://app:test@127.0.0.1:55432/postgres npm test
 docker stop etg-test-pg
 ```

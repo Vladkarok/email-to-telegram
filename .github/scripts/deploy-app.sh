@@ -46,7 +46,8 @@
 #
 # Needs Compose 2.32 or later (`run --pull never`) and GNU coreutils 8.31 or
 # later (`env --ignore-signal`). Reads no secret: from .env it reads only the
-# HOST_BIND_IP and COMPOSE_FILE lines.
+# HOST_BIND_IP and COMPOSE_FILE lines, and from Compose's resolved config only
+# the project name and the database volume's name.
 
 set -euo pipefail
 # Every file this script creates (logs, work files) is private to this user.
@@ -127,6 +128,11 @@ readonly IMAGE_REPO=ghcr.io/vladkarok/email-to-telegram
 readonly PREVIOUS_TAG=deploy-previous
 readonly MIGRATE_CONTAINER=etg-migrate
 readonly DB_SERVICE=postgres
+# Set by step 1b when the release changes the Postgres major, and db_swapped
+# once the database is being recreated for it (step 5).
+db_recreate=""
+db_swapped=""
+db_swapped_back=""
 readonly CANDIDATE=docker-compose.next.yml
 readonly LOG_KEEP=30
 # Stage bounds in seconds. The ETG_DEPLOY_* overrides exist for the tests.
@@ -609,12 +615,12 @@ rollback() {
   say "deploy failed: $first_reason"
   print_failed_logs
   if [[ -z $previous_image_id ]]; then
-    final_message="deploy failed: $first_reason. No previous image (first deploy): not rolled back; the host is left as is."
+    final_message="deploy failed: $first_reason. No previous image (first deploy): not rolled back; the host is left as is$(db_hint)."
     phase="done"
     return 0
   fi
   if [[ $previous_image_id == "$target_image_id" ]]; then
-    final_message="deploy failed: $first_reason. The previous image is the same image ($previous_image_id): not rolled back; the host is left as is."
+    final_message="deploy failed: $first_reason. The previous image is the same image ($previous_image_id): not rolled back; the host is left as is$(db_hint)."
     phase="done"
     return 0
   fi
@@ -625,6 +631,9 @@ rollback() {
   if replace_and_verify "$PREVIOUS_TAG" rollback "$previous_image_id"; then
     rollback_healthy=$(secs "$healthy_ms")
     final_message="deploy failed: $first_reason. Rolled back to $previous_image_id."
+    if [[ -n $db_swapped ]]; then
+      final_message+=" Postgres is back on the $cur_pg_major database; $pg_volume keeps what the new release wrote while it ran, so keep that volume until it is checked."
+    fi
   else
     [[ -z $healthy_ms ]] || rollback_healthy=$(secs "$healthy_ms")
     print_failed_logs
@@ -650,6 +659,8 @@ previous_image_id=""
 target_image_id=""
 old_cid=""
 old_state=""
+# Step 1b/2b: what the Postgres volume check reads ("copy" on a move up).
+pg_check=""
 old_restarts=""
 # The candidate this run deploys. It is deleted at the end unless it became
 # docker-compose.yml (keep_candidate).
@@ -658,10 +669,39 @@ keep_candidate=""
 
 # serving : what the old app does while nothing is replaced.
 serving() {
+  local msg
   if [[ $old_state == running ]]; then
-    say "the running app keeps serving"
+    msg="the running app keeps serving"
+  elif [[ $pg_check == copy && -z $db_swapped ]]; then
+    msg="the app stays stopped for the Postgres $cur_pg_major -> $next_pg_major move: once the cause is fixed deploy again, or go back with docker compose --env-file .env start app (and remove $pg_volume before copying again)"
   else
-    say "no app was running before this deploy"
+    msg="no app was running before this deploy"
+  fi
+  say "$msg$(db_hint)"
+}
+
+# db_hint : where the database stands after a Postgres major move.
+db_hint() {
+  if [[ -n $db_swapped_back ]]; then
+    printf '; the database is back on the previous release'"'"'s volume'
+  elif [[ -n $db_swapped ]]; then
+    printf '; the database was recreated for the Postgres %s -> %s move: to run the previous release'"'"'s database again, docker compose --env-file .env up -d --force-recreate %s' "$cur_pg_major" "$next_pg_major" "$DB_SERVICE"
+  fi
+}
+
+# swap_back : a failure after the database was recreated for a major move
+# and before the replace: recreate it from the previous release's compose
+# file, so the previous app can run on its own database again.
+swap_back() {
+  [[ -n $db_swapped ]] || return 0
+  local rc=0 files=("${compose_files[@]}")
+  compose_files=("${current_files[@]}")
+  say "putting the previous release's database back: docker compose up -d --wait --force-recreate $DB_SERVICE"
+  dc_stage "$COMPOSE_LOG" "$MIGRATE_TIMEOUT" up -d --wait --force-recreate "$DB_SERVICE" || rc=$?
+  compose_files=("${files[@]}")
+  say "database: compose up exited $rc"
+  if ((rc == 0)); then
+    db_swapped="" db_swapped_back=1
   fi
 }
 
@@ -683,7 +723,7 @@ on_exit() {
     # Stop the probe first: no rollback follows.
     stop_probe
     case $phase in
-      prepare) final_message="interrupted by SIG$interrupted before the migration: nothing was replaced and no migration ran." ;;
+      prepare) final_message="interrupted by SIG$interrupted before the migration: nothing was replaced and no migration ran$(db_hint)." ;;
       migrate)
         # Bash runs a trap once the foreground command has returned, so the
         # migration has ended or hit its bound. A container the bound left
@@ -693,9 +733,9 @@ on_exit() {
         else
           note="removing the migrate container failed or timed out, remove it (docker rm -f $MIGRATE_CONTAINER) before the next deploy"
         fi
-        final_message="interrupted by SIG$interrupted during the migration: nothing was replaced; $note; the migration outcome is unknown (it may have committed)."
+        final_message="interrupted by SIG$interrupted during the migration: nothing was replaced; $note; the migration outcome is unknown (it may have committed)$(db_hint)."
         ;;
-      *) final_message="interrupted by SIG$interrupted during the $phase stage: no automatic rollback. Check the app container; redeploy the previous release if needed." ;;
+      *) final_message="interrupted by SIG$interrupted during the $phase stage: no automatic rollback. Check the app container; redeploy the previous release if needed$(db_hint)." ;;
     esac
   elif [[ $phase == replace ]]; then
     # The probe keeps running: the rollback waits for its 200.
@@ -726,6 +766,9 @@ on_exit() {
 
 fail() {
   final_message="ERROR: $*"
+  if [[ $pg_check == copy && -z $db_swapped && $old_state != running ]]; then
+    final_message+=" Note: $(serving)."
+  fi
   exit 1
 }
 
@@ -859,6 +902,86 @@ else
   say "running app container: none"
 fi
 
+# 1b. A release on another Postgres major. Its compose file names a new,
+# external volume (Compose refuses to start without it, so no empty database
+# by accident). Moving up needs the copy that scripts/pg-major-upgrade.sh
+# makes and marks while the app is stopped (checked in 2b, with the pulled
+# image); moving down (a rollback) goes back to the older release's own
+# volume. Either way the app must be stopped and the database is recreated
+# before the migration, so it never runs on the other major's data.
+pg_major() { [[ $1 =~ (^|/)postgres:([0-9]+) ]] && printf '%s' "${BASH_REMATCH[2]}"; }
+readonly PG_MARK=etg-upgrade-complete
+readonly PG_MARK_STARTED=etg-upgrade-started
+readonly PG_MARK_DEPLOYED=etg-upgrade-deployed
+compose_files=("${target_files[@]}")
+next_images=$(dc "$CALL_TIMEOUT" config --images) ||
+  fail "docker compose config --images failed or timed out; nothing changed"
+next_pg_major=""
+while IFS= read -r ref; do
+  next_pg_major=$(pg_major "$ref") && break
+done <<<"$next_images"
+project_name="" pg_volume=""
+if [[ -n $next_pg_major ]]; then
+  # Piped, never held: the resolved config carries every .env value. Prints
+  # the project name and the name of the volume the database service mounts.
+  pg_target=$(dc "$CALL_TIMEOUT" config | awk -v svc="$DB_SERVICE:" '
+    /^[^ ]/ { top = $1 }
+    /^name:/ { proj = $2 }
+    top == "services:" && /^  [^ ]/ { insvc = ($1 == svc) }
+    top == "services:" && insvc && /^    [^ ]/ { invol = ($1 == "volumes:") }
+    top == "services:" && insvc && invol && $1 == "-" && $2 == "type:" { t = $3 }
+    top == "services:" && insvc && invol && $1 == "source:" && t == "volume" && src == "" { src = $2 }
+    top == "volumes:" && /^  [^ ]/ { key = $1 }
+    top == "volumes:" && $1 == "name:" { names[key] = $2 }
+    END { print proj, names[src ":"] }') ||
+    fail "docker compose config failed or timed out; nothing changed"
+  read -r project_name pg_volume <<<"$pg_target"
+fi
+compose_files=("${current_files[@]}")
+cur_pg_major=""
+if [[ -n $next_pg_major ]]; then
+  pg_ps=$(dc "$CALL_TIMEOUT" ps -a -q "$DB_SERVICE") ||
+    fail "docker compose ps failed or timed out; nothing changed"
+  pg_cid=$(first_id "$pg_ps") || pg_cid=""
+  if [[ -n $pg_cid ]]; then
+    # Only PG_MAJOR: the container's environment also holds its password.
+    pg_env=$(dk "$CALL_TIMEOUT" inspect --format '{{range .Config.Env}}{{if eq (index (split . "=") 0) "PG_MAJOR"}}{{index (split . "=") 1}}{{end}}{{end}}' "$pg_cid") ||
+      fail "docker inspect of the $DB_SERVICE container failed or timed out; nothing changed"
+    [[ ! $pg_env =~ ^[0-9]+$ ]] || cur_pg_major=$pg_env
+  fi
+fi
+# What 2b reads in the volume: "copy" (a move up) or "leftover" (no database
+# container, so no major to compare: a failed copy, another stack's copy, or
+# a volume made by hand while the older release's volume still exists).
+legacy_volume=""
+if [[ -n $cur_pg_major && $cur_pg_major != "$next_pg_major" ]]; then
+  [[ -n $pg_volume ]] ||
+    fail "the release moves Postgres from $cur_pg_major to $next_pg_major but its compose file names no pgdata volume; nothing changed"
+  if ((next_pg_major > cur_pg_major)); then
+    # `docker run -v` would create a missing volume: check first.
+    dk "$CALL_TIMEOUT" volume inspect "$pg_volume" >/dev/null 2>&1 ||
+      fail "this release moves Postgres from $cur_pg_major to $next_pg_major and volume $pg_volume does not exist. Run pg-major-upgrade.sh --yes from this release's scripts/ in this directory first (README, \"Postgres 18\"). Nothing changed."
+    [[ -z $old_cid || $old_state == exited || $old_state == created ]] ||
+      fail "the app is $old_state on the Postgres $cur_pg_major database, so $pg_volume misses what it wrote since the copy. pg-major-upgrade.sh --yes leaves the app stopped: deploy right after it. Nothing changed."
+    pg_check=copy
+  else
+    dk "$CALL_TIMEOUT" volume inspect "$pg_volume" >/dev/null 2>&1 ||
+      fail "this release goes back to Postgres $next_pg_major and its volume $pg_volume does not exist, so it would start on an empty database. Nothing changed."
+    [[ -z $old_cid || $old_state == exited || $old_state == created ]] ||
+      fail "this release goes back to Postgres $next_pg_major and the app is $old_state on the Postgres $cur_pg_major database. What it wrote there since the move stays there only. To go back anyway, stop it (docker compose stop app) and deploy again. Nothing changed."
+    say "Postgres $cur_pg_major -> $next_pg_major: back to the older release's database $pg_volume (data written on $cur_pg_major since the move stays in the $cur_pg_major volume)"
+  fi
+  db_recreate=1
+elif [[ -z $cur_pg_major && -n $pg_volume ]] &&
+  dk "$CALL_TIMEOUT" volume inspect "$pg_volume" >/dev/null 2>&1; then
+  pg_check=leftover
+  # v1.13 and earlier: Compose's own volume for Postgres 16.
+  if [[ $pg_volume != "${project_name}_pgdata" ]] &&
+    dk "$CALL_TIMEOUT" volume inspect "${project_name}_pgdata" >/dev/null 2>&1; then
+    legacy_volume=${project_name}_pgdata
+  fi
+fi
+
 # 2. Pull. Nothing after this pulls the app image again (--pull never), and
 # every container started from it must run the image ID read here. From here
 # on Compose uses the target's files, until a rollback.
@@ -872,6 +995,58 @@ say "pull exited $rc after $(secs "$(($(now_ms) - stage_start))")"
 target_image_id=$(dk "$CALL_TIMEOUT" image inspect --format '{{.Id}}' "$IMAGE_REPO:$IMAGE_TAG") ||
   fail "docker image inspect of the pulled image failed or timed out; nothing changed"
 say "target image $target_image_id"
+
+# 2b. The Postgres volume of a major move (1b), read with the pulled image.
+# pg-major-upgrade.sh writes "<time the app stopped> <compose project>" into
+# $PG_MARK_STARTED when it creates the volume and into $PG_MARK once the copy
+# is verified; step 5 adds $PG_MARK_DEPLOYED once the database runs on it.
+# mark_state: deployed, complete, partial or none.
+if [[ -n $pg_check ]]; then
+  mark=$(dk "$CALL_TIMEOUT" run --rm --network none --user 0:0 -v "$pg_volume:/v:ro" --entrypoint sh "$target_image_id" \
+    -c "if [ -f /v/$PG_MARK ]; then if [ -f /v/$PG_MARK_DEPLOYED ]; then echo deployed \$(cat /v/$PG_MARK); else echo complete \$(cat /v/$PG_MARK); fi; elif [ -f /v/$PG_MARK_STARTED ]; then echo partial; else echo none; fi") ||
+    fail "reading volume $pg_volume failed or timed out; nothing replaced"
+  read -r mark_state mark_time mark_project <<<"$mark"
+  [[ $mark_state != partial ]] ||
+    fail "volume $pg_volume holds a partial copy from a failed pg-major-upgrade.sh run. Remove it (docker volume rm $pg_volume), run the script again, then deploy. Nothing replaced."
+  if [[ ($mark_state == complete || $mark_state == deployed) && $mark_project != "$project_name" ]]; then
+    fail "volume $pg_volume holds a copy of compose project ${mark_project:-?}, not $project_name. Give each stack its own volume (PGDATA_VOLUME in .env). Nothing replaced."
+  fi
+fi
+# check_copy_time : refuses a copy the app may have written past: the app
+# container started after the copy began. A created container never started.
+check_copy_time() {
+  local copy_ns started_ns app_started
+  copy_ns=$(date -d "$mark_time" +%s%N 2>/dev/null) || copy_ns=""
+  [[ $copy_ns =~ ^[0-9]+$ ]] ||
+    fail "cannot read the copy time '$mark_time' in volume $pg_volume; nothing replaced"
+  [[ -n $old_cid && $old_state != created ]] || return 0
+  app_started=$(dk "$CALL_TIMEOUT" inspect --format '{{.State.StartedAt}}' "$old_cid") ||
+    fail "docker inspect of the app container failed or timed out; nothing replaced"
+  started_ns=$(date -d "$app_started" +%s%N 2>/dev/null) || started_ns=""
+  [[ $started_ns =~ ^[0-9]+$ ]] ||
+    fail "cannot read the app's start time '$app_started'; nothing replaced"
+  if ((started_ns >= copy_ns)); then
+    fail "the app ran on the older database after the copy in $pg_volume (started $app_started, copy $mark_time). If an earlier deploy of this release served from $pg_volume and was rolled back, it holds the mail accepted then: dump it before anything else. Otherwise remove the volume, run pg-major-upgrade.sh --yes again, then deploy. Nothing replaced."
+  fi
+}
+if [[ $pg_check == copy ]]; then
+  [[ $mark_state == complete || $mark_state == deployed ]] ||
+    fail "volume $pg_volume holds no copy marked complete by pg-major-upgrade.sh. Remove it (docker volume rm $pg_volume), run the script again, then deploy. Nothing replaced."
+  check_copy_time
+  say "Postgres $cur_pg_major -> $next_pg_major: $pg_volume holds the copy taken at $mark_time"
+elif [[ $pg_check == leftover && -n $legacy_volume ]]; then
+  # No database container, and the older release's volume is still here.
+  case $mark_state in
+    none)
+      fail "volume $pg_volume holds no copy from pg-major-upgrade.sh while the older release's database is in $legacy_volume, so Postgres would start without that data. If $pg_volume was created by hand, remove it, start the older release's database (docker compose up -d $DB_SERVICE with its docker-compose.yml), run pg-major-upgrade.sh --yes, then deploy. Nothing replaced."
+      ;;
+    complete)
+      [[ -n $old_cid && ($old_state == exited || $old_state == created) ]] ||
+        fail "volume $pg_volume holds a copy that was never deployed, and with no stopped app container nothing shows the app stayed stopped since it was taken. Remove the volume, start the older release, run pg-major-upgrade.sh --yes, then deploy. Nothing replaced."
+      check_copy_time
+      ;;
+  esac
+fi
 
 # 3. Keep the running image under a local tag (on staging the pull has
 # already moved :main, so no registry tag names it).
@@ -906,18 +1081,33 @@ set +e
 stage_start=$(now_ms)
 # `run --no-deps` does not start the database; `up --no-recreate` starts it
 # if it is stopped and leaves a running one alone.
-say "starting the database: docker compose up -d --wait --no-recreate $DB_SERVICE (within the ${MIGRATE_TIMEOUT}s migrate bound)"
-dc_stage "$COMPOSE_LOG" "$MIGRATE_TIMEOUT" up -d --wait --no-recreate "$DB_SERVICE"
+# After a Postgres major move (1b) the database is recreated on the new
+# volume, so the migration runs on the copy, never on the old data.
+db_mode=--no-recreate
+if [[ -n $db_recreate ]]; then
+  db_mode=--force-recreate
+  db_swapped=1
+fi
+say "starting the database: docker compose up -d --wait $db_mode $DB_SERVICE (within the ${MIGRATE_TIMEOUT}s migrate bound)"
+dc_stage "$COMPOSE_LOG" "$MIGRATE_TIMEOUT" up -d --wait "$db_mode" "$DB_SERVICE"
 rc=$?
 say "database: compose up exited $rc after $(secs "$(($(now_ms) - stage_start))")"
 if ((rc != 0)); then
   migrate_result="not run: the database did not start"
+  swap_back
   if timed_out "$rc"; then
     final_message="the database was not healthy within ${MIGRATE_TIMEOUT}s. Nothing was replaced; $(serving)."
   else
     final_message="the database did not start (exit $rc). Nothing was replaced; $(serving)."
   fi
   exit 1
+fi
+if [[ -n $db_swapped && $pg_check == copy ]]; then
+  # The copy is live from here: a later deploy without a database container
+  # may trust it (2b).
+  dk "$CALL_TIMEOUT" run --rm --network none --user 0:0 -v "$pg_volume:/v" --entrypoint sh "$target_image_id" \
+    -c "touch /v/$PG_MARK_DEPLOYED" >/dev/null 2>&1 ||
+    say "WARNING: could not mark $pg_volume as deployed; a later deploy with no database container will refuse it"
 fi
 budget=$((MIGRATE_TIMEOUT - ($(now_ms) - stage_start) / 1000))
 ((budget >= 1)) || budget=1
@@ -936,6 +1126,7 @@ if ((rc == 124 || (rc == 137 && migrate_ms >= budget * 1000))); then
   say "migration timed out; removing the migrate container"
   dk "$CALL_TIMEOUT" rm -f "$MIGRATE_CONTAINER" >/dev/null 2>&1 || true
   keep_log "$WORK_DIR/migrate.log" migrate
+  swap_back
   final_message="migration outcome unknown: it may have committed. Nothing was replaced; $(serving)."
   exit 1
 elif ((rc != 0)); then
@@ -944,6 +1135,7 @@ elif ((rc != 0)); then
   error_lines "$WORK_DIR/migrate.log"
   keep_log "$WORK_DIR/migrate.log" migrate
   say "----"
+  swap_back
   final_message="migration failed (exit $rc). Nothing was replaced; $(serving)."
   exit 1
 fi

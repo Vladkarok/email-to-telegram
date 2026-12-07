@@ -18,6 +18,31 @@ that has been running in production.
 
 ## [Unreleased]
 
+Postgres 18. **Self-hosted installs must move their data before upgrading**:
+see "Postgres 18 (v1.14.0)" in the README.
+
+### Changed
+
+- The database runs on Postgres 18 (was 16) in a new external volume,
+  `email-to-telegram-pgdata18` (`PGDATA_VOLUME` renames it), mounted at
+  `/var/lib/postgresql` as the 18 image expects. Compose no longer creates the
+  database volume: a new install runs `docker volume create
+email-to-telegram-pgdata18` once. The app image ships the Postgres 18 client
+  for the nightly backup and is built on Alpine 3.25.
+
+### Added
+
+- `scripts/pg-major-upgrade.sh` moves the database of a running stack into the
+  new volume: it stops the app, copies the roles, the data and the database's
+  own grants and settings, compares them and the migration head, marks the
+  copy complete and never touches the old volume. `--check` rehearses the move
+  without keeping anything.
+- The deploy script handles a Postgres major change: moving up, it requires a
+  complete copy of this stack with no app run since; moving down (a rollback),
+  it requires the older volume. Either way the app must be stopped, and the
+  database is recreated before migrating so the migration never runs on the
+  other major's data. It also refuses a volume left by a failed copy.
+
 ## [1.13.7] — 2026-11-27
 
 A fix to monthly-limit accounting for mail that could not be delivered.
