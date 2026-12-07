@@ -50,7 +50,7 @@ describe("limitReplyUpsell", () => {
     expect(
       limitReplyUpsell({ appMode: "hosted", billingProvider: "stripe" } as never, messages).upgrade,
     ).toBe(true);
-    for (const billingProvider of ["donation", "manual"]) {
+    for (const billingProvider of ["donation", "none"]) {
       expect(
         limitReplyUpsell({ appMode: "hosted", billingProvider } as never, messages).upgrade,
       ).toBe(false);

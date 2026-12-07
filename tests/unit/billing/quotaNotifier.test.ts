@@ -160,6 +160,20 @@ describe("notifyQuotaExhausted", () => {
     expect(text).not.toContain("/upgrade");
     expect(text).not.toContain("/donate");
   });
+
+  it("names the operator contact instead of /upgrade with manual billing", async () => {
+    mockLoadConfig.mockReturnValue({
+      appMode: "hosted",
+      billingProvider: "none",
+      supportContact: "@op",
+    });
+    const { api, sendMessage } = makeApi();
+    await notifyQuotaExhausted(DB, api, 42n, "monthly_email_limit", "2026-07");
+
+    const [, text] = sendMessage.mock.calls[0] as [string, string];
+    expect(text).toContain("Need higher limits? Message @op.");
+    expect(text).not.toContain("/upgrade");
+  });
 });
 
 describe("notifyApproachingMonthlyLimit", () => {
