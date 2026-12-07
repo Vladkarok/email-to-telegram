@@ -7,7 +7,7 @@
  * Without TEST_DATABASE_URL the suites that use this skip.
  *
  *   docker run -d --rm --name etg-test-pg -e POSTGRES_USER=app \
- *     -e POSTGRES_PASSWORD=test -p 127.0.0.1:55432:5432 postgres:16-alpine
+ *     -e POSTGRES_PASSWORD=test -p 127.0.0.1:55432:5432 postgres:18-alpine
  *   TEST_DATABASE_URL=postgres://app:test@127.0.0.1:55432/postgres npm test
  */
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";

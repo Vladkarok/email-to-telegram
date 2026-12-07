@@ -51,14 +51,15 @@ services:
         labels: "com.docker.compose.project,com.docker.compose.service"
 
   postgres:
-    image: postgres:16-alpine
+    image: postgres:18-alpine
     restart: unless-stopped
     environment:
       POSTGRES_DB: emailtelegram
       POSTGRES_USER: emailtelegram
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # Postgres 18 keeps its data in /var/lib/postgresql/18/docker.
+      - pgdata18:/var/lib/postgresql
     networks:
       - internal
     mem_limit: 256m
@@ -77,7 +78,15 @@ services:
         max-file: "3"
 
 volumes:
-  pgdata:
+  # External, so Compose refuses to start without it instead of creating an
+  # empty database. On a new install, create it once (`docker volume create
+  # email-to-telegram-pgdata18`). On an install from v1.13 or earlier (the old
+  # `pgdata` volume, Postgres 16), never create it by hand: let
+  # scripts/pg-major-upgrade.sh fill it. PGDATA_VOLUME renames it; give each
+  # stack on one Docker host its own name.
+  pgdata18:
+    external: true
+    name: ${PGDATA_VOLUME:-email-to-telegram-pgdata18}
   attachments:
   rawemails:
   backups:

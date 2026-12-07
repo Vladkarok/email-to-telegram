@@ -83,8 +83,10 @@ keys. Data since the last weekly copy comes from the nightly database dump
    `~/email-to-telegram/`, copy `docker-compose.yml` from the release tag you
    will run, and restore `.env` from the password manager (`chmod 600 .env`).
    `docker network create monitoring_scrape` (declared external in compose).
-2. **Database only.** `docker compose --env-file .env up -d postgres`. Do not
-   start the app yet: it runs migrations on an empty database.
+2. **Database only.** Create the external database volume
+   (`docker volume create email-to-telegram-pgdata18`, or the `PGDATA_VOLUME`
+   name in `.env`), then `docker compose --env-file .env up -d postgres`. Do
+   not start the app yet: it runs migrations on an empty database.
 3. **Fetch the dump.** Install restic, then:
 
    ```bash
@@ -135,7 +137,7 @@ users):
 
 ```bash
 docker run -d --name etg-drill -e POSTGRES_PASSWORD=drill \
-  -e POSTGRES_USER=emailtelegram -e POSTGRES_DB=emailtelegram postgres:16-alpine
+  -e POSTGRES_USER=emailtelegram -e POSTGRES_DB=emailtelegram postgres:18-alpine
 until docker exec etg-drill pg_isready -U emailtelegram -q; do sleep 1; done
 gunzip -c /root/etg-restore/db.sql.gz | \
   docker exec -i etg-drill psql -v ON_ERROR_STOP=1 -U emailtelegram -d emailtelegram -q
