@@ -18,6 +18,12 @@ that has been running in production.
 
 ## [Unreleased]
 
+## [1.17.0] — 2026-12-08
+
+When an alias that already gets mail rejects a sender, its owner now hears
+about it, with a one-tap allow and a switch to turn these notices off. Each
+rejection is logged per alias, and bare `/settings` answers again.
+
 ### Added
 
 - When an alias that already receives mail rejects a sender, the owner gets
