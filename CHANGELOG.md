@@ -25,6 +25,12 @@ that has been running in production.
   prompt for the DM. Before, it showed the chat list, then the chat's menu,
   then 📧 New Email. Everyone else still gets the chat list.
 
+### Fixed
+
+- `/start`, `/privacy`, `/delete_me` and `/export_me` sent in the chat of an
+  open name or allow-rule prompt now end that prompt and remove its buttons,
+  as every other command already did.
+
 ### Added
 
 - `email_to_telegram_first_run_total{step}`: those welcomes shown and their

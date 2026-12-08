@@ -23,7 +23,9 @@ vi.mock("../../../../src/db/repos/users.js", () => ({
   findUserById: (...args: unknown[]): unknown => mockFindUserById(...args),
 }));
 
-const mockGetAccessibleChats = vi.fn().mockResolvedValue([]);
+/** As in production: /start registers the user's DM before the check. */
+const DM_ONLY = [{ id: 123456789n, type: "private" }];
+const mockGetAccessibleChats = vi.fn().mockResolvedValue(DM_ONLY);
 vi.mock("../../../../src/telegram/authorization.js", () => ({
   getAccessibleChats: (...args: unknown[]): unknown => mockGetAccessibleChats(...args),
 }));
@@ -49,6 +51,15 @@ vi.mock("../../../../src/telegram/menu/chatMenu.js", () => ({
 }));
 
 const { startHandler } = await import("../../../../src/telegram/commands/start.js");
+const { metricsRegistry } = await import("../../../../src/observability/metrics.js");
+
+async function shownCount(): Promise<number> {
+  const text = await metricsRegistry.getSingleMetricAsString("email_to_telegram_first_run_total");
+  const line = text
+    .split("\n")
+    .find((l) => l.includes('step="shown"'));
+  return Number(line?.split(" ").pop() ?? 0);
+}
 
 describe("/start command", () => {
   beforeEach(() => {
@@ -72,8 +83,10 @@ describe("/start command", () => {
   });
 
   it("first run in a DM: one message with the privacy line and one Create button", async () => {
+    const shownBefore = await shownCount();
     const ctx = createMockCtx({ chatType: "private" });
     await startHandler(ctx);
+    expect(await shownCount()).toBe(shownBefore + 1);
     expect(mockUpsertChat).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ id: 123456789n, type: "private" }),
@@ -113,8 +126,10 @@ describe("/start command", () => {
 
   it("returning user with an alias: chat menu, then the privacy line", async () => {
     mockCountActiveAliasesByUser.mockResolvedValueOnce(2);
+    const shownBefore = await shownCount();
     const ctx = createMockCtx({ chatType: "private" });
     await startHandler(ctx);
+    expect(await shownCount()).toBe(shownBefore);
     expect(mockSendChatSelectionMenu).toHaveBeenCalledWith(ctx, expect.anything(), {
       welcome: true,
     });
