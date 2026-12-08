@@ -100,6 +100,8 @@ vi.mock("../../../src/telegram/commands/settings.js", () => ({
   settingsHandler: vi.fn(),
   buildAliasSettingsKeyboard: vi.fn(),
   buildAliasSettingsText: vi.fn(),
+  rejectionNoticesMuteCallback: vi.fn(),
+  rejectionNoticesSetCallback: vi.fn(),
 }));
 const mockSendAliasDetailMenu = vi.fn();
 const mockEditAliasListMenu = vi.fn();

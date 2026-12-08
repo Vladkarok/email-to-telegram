@@ -16,6 +16,9 @@
  *
  * The notice's "Allow rules" button (`rl:`) opens the allow-rules menu as a
  * new message, so the bounce explanation and its one-tap button stay.
+ *
+ * The same button serves the rejected-sender notice of a working alias:
+ * nothing here assumes the alias is not working yet.
  */
 import type { CallbackQueryContext, Context } from "grammy";
 import { InlineKeyboard } from "grammy";
@@ -30,7 +33,8 @@ import { insertAllowRule } from "../aliases/allowRules.js";
 import { assertAliasAccess } from "../telegram/middleware/authorization.js";
 import { sendAllowRulesMenu } from "../telegram/menu/allowRulesMenu.js";
 import { parseAllowValue } from "../telegram/allowValue.js";
-import { CB_ACTIVATION_RULES } from "../telegram/callbacks.js";
+import { CB_ACTIVATION_ALLOW, CB_ACTIVATION_RULES } from "../telegram/callbacks.js";
+import { tappedKeyboardWithout } from "../telegram/keyboardEdit.js";
 import { getMessages, resolveLocale, type Messages } from "../i18n/index.js";
 import { escapeHtml } from "../utils/html.js";
 import { getLogger } from "../utils/logger.js";
@@ -184,11 +188,13 @@ export async function activationAllowCallback(
   );
   log.info({ aliasId, userId: ctx.from?.id, result: outcome.kind }, "activation.allow");
 
-  // 3. Replies. The button is spent in every outcome here, so drop it.
+  // 3. Replies. The button is spent in every outcome here, so drop it and
+  //    keep the notice's other buttons.
   await ctx.answerCallbackQuery().catch(() => {});
-  await ctx
-    .editMessageReplyMarkup({ reply_markup: allowRulesOnlyKeyboard(messages, aliasId) })
-    .catch(() => {});
+  const keyboard =
+    tappedKeyboardWithout(ctx, (data) => CB_ACTIVATION_ALLOW.pattern.test(data)) ??
+    allowRulesOnlyKeyboard(messages, aliasId);
+  await ctx.editMessageReplyMarkup({ reply_markup: keyboard }).catch(() => {});
 
   if (outcome.kind === "expired") {
     await ctx.reply(messages.activationNotice.expired);

@@ -29,6 +29,14 @@ Check what rules are active:
 /allow list <alias>
 ```
 
+The bot tells you in a private message when an alias rejects mail. For a new
+alias that has not received mail yet, that is the bounce notice. Once an
+alias receives mail, a notice names the rejected sender's domain, at most once per alias
+and domain in 7 days and at most 3 times a day. Either notice offers a
+one-tap button that allows the domain when that domain authenticated the
+message. To stop notices about an alias that already receives mail, tap
+**Turn off these notices** or send `/settings notices off`.
+
 **Forwarding from Gmail.** Gmail's automatic forwarding keeps the original
 sender in the `From:` line, so a `gmail.com` rule does not cover forwarded
 mail, and it lets every Gmail user write to the alias. To receive mail you

@@ -30,6 +30,8 @@ export const users = pgTable(
     paidThroughAt: timestamp("paid_through_at", { withTimezone: true }),
     /** When the one "no mail has reached your alias yet" reminder went out. */
     activationNudgedAt: timestamp("activation_nudged_at", { withTimezone: true }),
+    /** Notices to the owner when a working alias rejects a sender (on by default). */
+    rejectionNoticesEnabled: boolean("rejection_notices_enabled").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

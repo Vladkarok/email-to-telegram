@@ -81,6 +81,7 @@ export const fr = {
 /resumeemail &lt;alias&gt; — reprendre un alias en pause
 /deleteemail &lt;alias&gt; — supprimer un alias
 /settings &lt;alias&gt; — changer le mode de rendu, la déduplication ou le mode privé
+/settings notices on|off — notifications sur les expéditeurs rejetés
 
 ${settingsHelp}
 
@@ -343,6 +344,7 @@ ${safetyNotes}
       "Usage : /settings <alias-name> [plaintext|html]",
       "Usage : /settings <alias-name> dedup <on|off>",
       "Usage : /settings <alias-name> privacy <on|off>",
+      "Usage : /settings notices <on|off>",
     ].join("\n"),
     renderModeSet: (address: string, mode: string, guidance: string) =>
       `✅ Mode de rendu pour <code>${address}</code> défini sur <b>${mode}</b>.\n${guidance}`,
@@ -361,6 +363,16 @@ ${safetyNotes}
     modeSetToast: (mode: string) => `✅ Mode défini : ${mode}`,
     bodyDedupToast: (on: boolean) => `Body dedup ${on ? "activé" : "désactivé"}`,
     privacyToast: (on: boolean) => `Privacy mode ${on ? "activé" : "désactivé"}`,
+    accountHeader: "<b>Compte</b>",
+    rejectionNoticesLine: (on: boolean) =>
+      `Notifications sur les expéditeurs rejetés : <b>${on ? "on" : "off"}</b>`,
+    rejectionNoticesGuidance:
+      "Quand un alias qui reçoit déjà du courrier rejette un expéditeur, le bot vous prévient dans ce chat, au plus 3 fois par jour.",
+    rejectionNoticesButton: "Notifications sur les expéditeurs rejetés",
+    rejectionNoticesSet: (on: boolean) =>
+      `✅ Notifications sur les expéditeurs rejetés définies sur <b>${on ? "on" : "off"}</b>.`,
+    rejectionNoticesToast: (on: boolean) =>
+      `Notifications sur les expéditeurs rejetés ${on ? "activées" : "désactivées"}`,
   },
   allowCommand: {
     usage: `Usage :
@@ -597,6 +609,15 @@ Cette action est <b>irréversible</b>. Confirmez pour continuer.`,
       `Impossible d'autoriser <code>${domain}</code> pour <code>${address}</code>.`,
     resendHint: "L'e-mail rejeté n'a pas été conservé. Demandez à l'expéditeur de le renvoyer.",
     tryAgainToast: "Impossible d'ajouter la règle. Réessayez.",
+  },
+  rejectionNotice: {
+    rejectedFromDomain: (address: string, domain: string) =>
+      `Un e-mail de <code>${domain}</code> pour <code>${address}</code> a été rejeté : cet expéditeur n'est pas autorisé. Le message n'a pas été conservé.`,
+    rejectedNoSender: (address: string) =>
+      `Un e-mail pour <code>${address}</code> a été rejeté : son expéditeur n'est pas autorisé. Le message n'a pas été conservé.`,
+    turnOffButton: "Désactiver ces notifications",
+    turnedOffToast:
+      "Les notifications sur les expéditeurs rejetés sont désactivées. Réactivez-les dans /settings.",
   },
   quotaNotice: {
     higherLimitsUpgrade: "Utilisez /upgrade pour des limites plus élevées.",

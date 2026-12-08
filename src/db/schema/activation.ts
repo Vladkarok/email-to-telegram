@@ -10,6 +10,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { emailAddresses } from "./aliases.js";
+import { users } from "./users.js";
 
 // ─── alias_activation ────────────────────────────────────────────────────────
 // One row per alias, written by two independent paths:
@@ -59,3 +60,33 @@ export const aliasActivation = pgTable(
 
 export type AliasActivation = typeof aliasActivation.$inferSelect;
 export type NewAliasActivation = typeof aliasActivation.$inferInsert;
+
+// ─── sender_rejection_notices ────────────────────────────────────────────────
+// One row per notice claimed for a working alias that rejected a sender at
+// the raw stage. The rows only enforce the limits: at most 3 per owner per
+// rolling 24 h, and at most one per (alias, sender domain) per 7 days.
+// `domain_hash` is the hex SHA-256 of the lowercased header From domain (of
+// '' when the mail had no usable one); the domain itself is never stored
+// here. The cleanup loop deletes rows older than 7 days. Deleting the owner
+// or the alias deletes the rows (FK cascade).
+
+export const senderRejectionNotices = pgTable(
+  "sender_rejection_notices",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: bigint("user_id", { mode: "bigint" })
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    aliasId: uuid("alias_id")
+      .notNull()
+      .references(() => emailAddresses.id, { onDelete: "cascade" }),
+    domainHash: varchar("domain_hash", { length: 64 }).notNull(),
+    sentAt: timestamp("sent_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("idx_sender_rejection_notices_user_sent").on(t.userId, t.sentAt),
+    index("idx_sender_rejection_notices_alias_domain_sent").on(t.aliasId, t.domainHash, t.sentAt),
+  ],
+);
+
+export type SenderRejectionNotice = typeof senderRejectionNotices.$inferSelect;

@@ -18,6 +18,20 @@ that has been running in production.
 
 ## [Unreleased]
 
+### Added
+
+- When an alias that already receives mail rejects a sender, the owner gets
+  a private message naming the sender's domain, with a one-tap Allow when
+  that domain authenticated the message, the Allow rules button, and Turn
+  off these notices. At most one per alias and sender domain in 7 days and 3
+  per account a day. On by default; `/settings notices on|off` or the toggle
+  in bare `/settings` (in a DM) changes it. The dedupe key is a SHA-256 hash
+  of the domain, deleted after 7 days. `/export_me` (schema version 7) adds
+  the setting and the notices of the last 7 days. Migration `0014` adds
+  `users.rejection_notices_enabled` and the `sender_rejection_notices` table.
+  New metrics: `email_to_telegram_rejection_notices_total{result}` and
+  `email_to_telegram_rejection_notice_mutes_total{via}`.
+
 ### Changed
 
 - Every mail rejected at the raw stage for a known alias now writes one

@@ -241,6 +241,25 @@ export const CB_ACTIVATION_RULES = {
   build: (aliasId: string): string => `rl:${aliasId}`,
 } as const;
 
+/**
+ * "Turn off these notices" on a rejected-sender notice — rjn:mute
+ *
+ * Turns the account setting off for the user who taps it (the notice goes to
+ * the owner's private chat) and drops only this button from the notice.
+ */
+export const CB_REJECTION_NOTICES_MUTE = "rjn:mute";
+
+/**
+ * Account setting toggle in bare /settings — rjn:{on|off}
+ *
+ * Carries the target state, so a double tap or a stale message sets the same
+ * value again instead of flipping it back.
+ */
+export const CB_REJECTION_NOTICES_SET = {
+  pattern: /^rjn:(on|off)$/,
+  build: (enabled: boolean): string => `rjn:${enabled ? "on" : "off"}`,
+} as const;
+
 /** Set render mode — set_mode:{aliasId}:{mode} */
 export const CB_SET_MODE = {
   pattern: /^set_mode:(.+):(.+)$/,

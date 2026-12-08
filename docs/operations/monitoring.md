@@ -399,6 +399,8 @@ All gauges/counters are prefixed `email_to_telegram_`. Exposed at `GET /metrics`
 | `email_to_telegram_quota_rejections_total{reason}`                 | counter   | Quota rejections by reason                                                                                                                                                                                                                                                  | `sum by (reason)(rate(email_to_telegram_quota_rejections_total[1h]))`                                            |
 | `email_to_telegram_activation_notices_total{stage,result}`         | counter   | Bounce notices to the owner of a not-yet-working alias; `stage` = `raw` or `preflight`, `result` below                                                                                                                                                                      | `sum by (result)(increase(email_to_telegram_activation_notices_total[7d]))`                                      |
 | `email_to_telegram_activation_allows_total{result}`                | counter   | Taps on a notice's one-tap allow: `added`, `expired` (spent, replaced, expired or stale button), `failed` (rule limit or DB error)                                                                                                                                          | `increase(email_to_telegram_activation_allows_total{result="added"}[7d])`                                        |
+| `email_to_telegram_rejection_notices_total{result}`                | counter   | Notices to the owner of a working alias whose raw stage rejected a sender; `result` below                                                                                                                                                                                   | `sum by (result)(increase(email_to_telegram_rejection_notices_total[7d]))`                                       |
+| `email_to_telegram_rejection_notice_mutes_total{via}`              | counter   | Owners who turned those notices off: `via` = `notice` (the Turn off button) or `settings`; only a change from on to off counts                                                                                                                                              | `sum by (via)(increase(email_to_telegram_rejection_notice_mutes_total[7d]))`                                     |
 | `email_to_telegram_alias_name_attempts_total{result,attempt}`      | counter   | Alias creations from the bot: `result` = `created`, `rejected` (a name the user can fix; in a DM the prompt stays open for up to three tries) or `failed`; `attempt` = `first` or `retry` (after a rejection in the same prompt)                                            | `sum by (result,attempt)(increase(email_to_telegram_alias_name_attempts_total[7d]))`                             |
 | `email_to_telegram_first_run_total{step}`                          | counter   | `/start` in a DM by a user with no alias and no group to manage, on every such `/start`: `shown` = the welcome with one Create button was sent, `tapped` = the user tapped it and got the name prompt                                                                       | `sum by (step)(increase(email_to_telegram_first_run_total[7d]))`                                                 |
 | `email_to_telegram_sender_intent_total{choice,step}`               | counter   | Answers to "who will send to it?" on the alias-created message, by `choice` (`own`, `gmail`, `app`): `picked` = the button was tapped and its prompt shown, `saved` = the answer was saved as allow rules                                                                   | `sum by (choice, step)(increase(email_to_telegram_sender_intent_total[7d]))`                                     |
@@ -413,6 +415,14 @@ month of `user_usage_months`. That counter moves when mail is accepted into
 delivery and is refunded on a permanent Telegram failure. It is read from
 `user_usage_months`, not `delivery_logs`, because free-plan delivery logs are
 purged after 7 days.
+
+`rejection_notices_total` results: `sent`, `muted` (the owner turned these
+notices off), `deduped` (one went out for the same alias and sender domain in
+the last 7 days), `capped` (the owner had 3 in the last 24 h), `stale`,
+`failed` and `dropped` as below (`dropped` only counts a job stopped after
+the gate; a job refused at admission is counted in
+`activation_notices_total`). The limits are spent at claim time, before the
+send. Such a job also counts as `gated` in `activation_notices_total`.
 
 `activation_notices_total` results: `sent` (Telegram accepted the notice),
 `gated` (the alias already delivered, is not active, or is older than 7 days

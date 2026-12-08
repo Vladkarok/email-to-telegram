@@ -178,6 +178,25 @@ describe("one-tap allow button", () => {
     expect(await allowCount("added")).toBe(1);
   });
 
+  it("on a rejected-sender notice, drops only the spent button and keeps Turn off", async () => {
+    const c = ctx();
+    const keyboard = [
+      [{ text: "Allow github.com", callback_data: `rn:${ALIAS_ID}:${TOKEN}` }],
+      [{ text: "📋 Allow Rules", callback_data: CB_ACTIVATION_RULES.build(ALIAS_ID) }],
+      [{ text: "Turn off these notices", callback_data: "rjn:mute" }],
+    ];
+    (c as unknown as { callbackQuery: unknown }).callbackQuery = {
+      id: "q",
+      data: `rn:${ALIAS_ID}:${TOKEN}`,
+      message: { message_id: 7, reply_markup: { inline_keyboard: keyboard } },
+    };
+    await tap(c);
+    const markup = c.editMessageReplyMarkup.mock.calls[0][0] as {
+      reply_markup: { inline_keyboard: unknown[][] };
+    };
+    expect(markup.reply_markup.inline_keyboard).toEqual(keyboard.slice(1));
+  });
+
   it("a de-admined user cannot use the button: nothing is read or spent", async () => {
     mockAssertAliasAccess.mockResolvedValue(false);
     const c = await tap();

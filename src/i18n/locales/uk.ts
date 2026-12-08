@@ -87,6 +87,7 @@ export const uk = {
 /resumeemail &lt;alias&gt; — відновити призупинений аліас
 /deleteemail &lt;alias&gt; — видалити аліас
 /settings &lt;alias&gt; — змінити режим відображення, дедуплікацію тіла або privacy mode
+/settings notices on|off — сповіщення про відхилених відправників
 
 ${settingsHelp}
 
@@ -348,6 +349,7 @@ ${safetyNotes}
       "Використання: /settings <alias-name> [plaintext|html]",
       "Використання: /settings <alias-name> dedup <on|off>",
       "Використання: /settings <alias-name> privacy <on|off>",
+      "Використання: /settings notices <on|off>",
     ].join("\n"),
     renderModeSet: (address: string, mode: string, guidance: string) =>
       `✅ Режим відображення для <code>${address}</code> встановлено на <b>${mode}</b>.\n${guidance}`,
@@ -366,6 +368,16 @@ ${safetyNotes}
     modeSetToast: (mode: string) => `✅ Режим встановлено: ${mode}`,
     bodyDedupToast: (on: boolean) => `Дедуплікацію тіла ${on ? "увімкнено" : "вимкнено"}`,
     privacyToast: (on: boolean) => `Privacy mode ${on ? "увімкнено" : "вимкнено"}`,
+    accountHeader: "<b>Обліковий запис</b>",
+    rejectionNoticesLine: (on: boolean) =>
+      `Сповіщення про відхилених відправників: <b>${on ? "on" : "off"}</b>`,
+    rejectionNoticesGuidance:
+      "Коли аліас, який уже отримує пошту, відхиляє відправника, бот повідомляє про це в цьому чаті, не частіше ніж 3 рази на добу.",
+    rejectionNoticesButton: "Сповіщення про відхилених відправників",
+    rejectionNoticesSet: (on: boolean) =>
+      `✅ Сповіщення про відхилених відправників встановлено на <b>${on ? "on" : "off"}</b>.`,
+    rejectionNoticesToast: (on: boolean) =>
+      `Сповіщення про відхилених відправників ${on ? "увімкнено" : "вимкнено"}`,
   },
   allowCommand: {
     usage: `Використання:
@@ -597,6 +609,15 @@ ${policyUrl ? `Повна політика: ${policyUrl}\n` : ""}${supportContac
       `Не вдалося дозволити <code>${domain}</code> для <code>${address}</code>.`,
     resendHint: "Повернутий лист не збережено. Попросіть відправника надіслати його ще раз.",
     tryAgainToast: "Не вдалося додати правило. Спробуйте ще раз.",
+  },
+  rejectionNotice: {
+    rejectedFromDomain: (address: string, domain: string) =>
+      `Лист від <code>${domain}</code> на <code>${address}</code> відхилено: цей відправник не дозволений. Лист не збережено.`,
+    rejectedNoSender: (address: string) =>
+      `Лист на <code>${address}</code> відхилено: його відправник не дозволений. Лист не збережено.`,
+    turnOffButton: "Вимкнути ці сповіщення",
+    turnedOffToast:
+      "Сповіщення про відхилених відправників вимкнено. Увімкнути їх знову можна в /settings.",
   },
   quotaNotice: {
     higherLimitsUpgrade: "Скористайтеся /upgrade, щоб отримати вищі ліміти.",
