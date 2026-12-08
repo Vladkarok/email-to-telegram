@@ -735,24 +735,31 @@ describe.skipIf(!hasTestDatabase)("first-bounce notice on real Postgres", () => 
       const attempted = await seedAlias();
       await seedActivation(attempted, 1);
       await seedDelivery(attempted, "succeeded");
+      const paused = await seedAlias({ status: "paused" });
+      await seedActivation(paused, 1);
 
-      for (const aliasId of [none, unsent, old, delivered, attempted]) {
+      for (const aliasId of [none, unsent, old, delivered, attempted, paused]) {
         expect(await bounceAwaitsResend(t.db, aliasId)).toBe(false);
       }
     });
 
     it("holds for the first rule added since the notice, not the second", async () => {
       const aliasId = await seedAlias();
+      const sibling = await seedAlias();
       await seedActivation(aliasId, 1);
-      const addRule = (value: string) =>
+      const addRule = (alias: string, value: string, daysAgo = 0) =>
         t.pool.query(
-          "insert into allow_rules (email_address_id, match_type, match_value) values ($1, 'domain', $2)",
-          [aliasId, value],
+          `insert into allow_rules (email_address_id, match_type, match_value, created_at)
+           values ($1, 'domain', $2, now() - make_interval(days => $3))`,
+          [alias, value, daysAgo],
         );
+      // Neither counts: one predates the notice, one is on another alias.
+      await addRule(aliasId, "example.org", 2);
+      await addRule(sibling, "example.net");
 
-      await addRule("github.com");
+      await addRule(aliasId, "github.com");
       expect(await bounceAwaitsResend(t.db, aliasId)).toBe(true);
-      await addRule("gitlab.com");
+      await addRule(aliasId, "gitlab.com");
       expect(await bounceAwaitsResend(t.db, aliasId)).toBe(false);
     });
   });

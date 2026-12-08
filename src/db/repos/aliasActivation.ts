@@ -290,13 +290,16 @@ export async function readActivationRevalidation(
 /**
  * True when the resend hint fits a rule just added by hand: a bounce notice
  * for the alias went out within the one-tap token's lifetime, the alias is
- * still not working (no marker, no succeeded attempt), and this is the first
- * allow rule added since that notice. The bounced mail was not kept.
+ * active (a paused one bounces again) and still not working (no marker, no
+ * succeeded attempt), and this is the first allow rule added since that
+ * notice. Call it after the rule is stored. The bounced mail was not kept.
  */
 export async function bounceAwaitsResend(db: Db, aliasId: string): Promise<boolean> {
   const result = await db.execute(sql`
     select 1 from alias_activation a
+    join email_addresses e on e.id = a.alias_id
     where a.alias_id = ${aliasId}
+      and e.status = 'active'
       and a.first_delivered_at is null
       and a.sent_at > now() - make_interval(days => ${ACTIVATION_TOKEN_TTL_DAYS})
       and not ${succeededAttemptExists(sql.raw("a.alias_id"))}

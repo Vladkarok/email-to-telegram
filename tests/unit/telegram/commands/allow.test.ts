@@ -69,6 +69,7 @@ const ALIAS = {
 describe("/allow command", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockBounceAwaitsResend.mockResolvedValue(false);
     mockAddAllowRuleForOwner.mockResolvedValue({ kind: "added" });
     mockHasActiveHostedOrganization.mockResolvedValue(true);
     mockCanManageAlias.mockResolvedValue(true);
@@ -102,6 +103,10 @@ describe("/allow command", () => {
       await allowHandler(ctx);
 
       expect(mockBounceAwaitsResend).toHaveBeenCalledWith(expect.anything(), ALIAS.id);
+      // It counts the rules since the notice, so the new one must be stored first.
+      expect(mockAddAllowRuleForOwner.mock.invocationCallOrder[0]).toBeLessThan(
+        mockBounceAwaitsResend.mock.invocationCallOrder[0],
+      );
       expect((ctx.reply as ReturnType<typeof vi.fn>).mock.calls[0]).toEqual([
         `${en.allowCommand.added("alerts-ab12cd", "🔐", "github.com")}\n\n${en.allowCommand.resendHint}`,
         { parse_mode: "HTML" },
@@ -119,7 +124,7 @@ describe("/allow command", () => {
         en.allowCommand.alreadyExists("alerts-ab12cd", "🔐", "github.com"),
         { parse_mode: "HTML" },
       ]);
-      mockBounceAwaitsResend.mockResolvedValue(false);
+      expect(mockBounceAwaitsResend).not.toHaveBeenCalled();
     });
 
     it("still confirms the rule when the bounce lookup fails", async () => {

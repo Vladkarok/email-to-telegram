@@ -339,7 +339,7 @@ Esempi:
     removed: (alias: string, value: string) =>
       `✅ Allow rule rimossa per <code>${alias}</code>: ${value}`,
     resendHint:
-      "Di recente alcune email per questo alias sono state respinte e non sono state conservate. Se venivano da questo mittente, chiedigli di inviarle di nuovo.",
+      "Di recente un'email per questo alias è stata respinta e non è stata conservata. Se proveniva da questo mittente, chiedigli di inviarla di nuovo.",
     retryHint: "Invia qui il nuovo valore.",
     invalidFormat:
       "❌ Formato non valido. Usa un dominio (es. <code>github.com</code>) o un'email (es. <code>user@example.com</code>).",
