@@ -264,6 +264,10 @@ ${safetyNotes}
       `📦 Sposta <code>${address}</code>\n\nScegli dove deve arrivare la posta d'ora in poi. L'indirizzo non cambia.`,
     moveNoTargets: (address: string) =>
       `📦 Sposta <code>${address}</code>\n\nNessuna altra chat disponibile. Aggiungi il bot a un gruppo o canale che amministri e riprova.`,
+    movePickerSentToDm: (address: string) =>
+      `📦 Sposta <code>${address}</code>\n\nTi ho inviato l'elenco delle chat in privato, così questo gruppo non lo vede.`,
+    movePickerDmBlocked: (address: string, bot: string | null) =>
+      `📦 Sposta <code>${address}</code>\n\nL'elenco delle tue chat è mostrato solo in privato. Apri ${bot ?? "una chat privata con me"}, premi Avvia, poi tocca di nuovo Sposta qui.`,
     moveConfirmHeader: (address: string, target: string) =>
       `📦 Spostare <code>${address}</code> in <b>${target}</b>?\n\nLa posta successiva arriverà lì. Un forum inizia da «Generale»; potrai inviarla a un argomento specifico dopo.`,
     topicHowTo: `💡 <b>Forum con argomenti?</b> La posta arriva in «Generale». Per consegnare in un argomento specifico: apri quell'argomento, invia lì <code>/listemail</code>, tocca l'alias, poi tocca «📌 Consegna in questo argomento».`,

@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { GrammyError } from "grammy";
 import { createMockCtx } from "../../../helpers/mockContext.js";
+
+type SendMessageMock = ReturnType<typeof vi.fn>;
+const sendMessageOf = (ctx: { api: unknown }): SendMessageMock =>
+  (ctx.api as { sendMessage: SendMessageMock }).sendMessage;
 
 const mockFindAliasById = vi.fn();
 vi.mock("../../../../src/db/repos/aliases.js", () => ({
@@ -66,22 +71,35 @@ describe("editMovePickerMenu", () => {
     mockGetAccessibleChats.mockResolvedValue([]);
   });
 
+  function dmCtx(): ReturnType<typeof createMockCtx> {
+    const ctx = createMockCtx({ chatType: "private" });
+    // createMockCtx keys the chat id off the group by default; a real DM has
+    // chat.id === from.id.
+    (ctx.chat as { id: number }).id = ctx.from!.id;
+    return ctx;
+  }
+
+  function pickerTargets(opts: unknown): { text: string; callback_data: string }[] {
+    return (
+      opts as { reply_markup: { inline_keyboard: { text: string; callback_data: string }[][] } }
+    ).reply_markup.inline_keyboard
+      .flat()
+      .filter((b) => b.callback_data.startsWith("mt:"));
+  }
+
   it("lists other manageable chats and carries the routing version", async () => {
     mockGetAccessibleChats.mockResolvedValue([
       { id: -100n, title: "Current", type: "supergroup" },
       { id: -200n, title: "Other Group", type: "supergroup" },
       { id: -300n, title: "News", type: "channel" },
     ]);
-    const ctx = createMockCtx({});
+    const ctx = dmCtx();
 
     await editMovePickerMenu(ctx, db, ALIAS_ID);
 
-    const [, opts] = ctx.editMessageText.mock.calls[0] as [
-      string,
-      { reply_markup: { inline_keyboard: { text: string; callback_data: string }[][] } },
-    ];
-    const buttons = opts.reply_markup.inline_keyboard.flat();
-    const targets = buttons.map((b) => b.callback_data).filter((d) => d.startsWith("mt:"));
+    const [, opts] = ctx.editMessageText.mock.calls[0] as [string, unknown];
+    const buttons = pickerTargets(opts);
+    const targets = buttons.map((b) => b.callback_data);
 
     // The alias's current chat is never offered as a target.
     expect(targets.some((d) => d.includes(":-100:"))).toBe(false);
@@ -91,37 +109,99 @@ describe("editMovePickerMenu", () => {
     expect(buttons.find((b) => b.callback_data === `mt:${ALIAS_ID}:-300:3`)?.text).toContain("📢");
   });
 
-  it("offers the actor's own DM as an escape hatch when browsing FROM that DM", async () => {
-    const ctx = createMockCtx({ chatType: "private" });
-    const actorId = ctx.from!.id;
-    // createMockCtx keys the chat id off the group by default; a real DM has
-    // chat.id === from.id, which is exactly the condition being tested.
-    (ctx.chat as { id: number }).id = actorId;
+  it("offers the actor's own DM when browsing FROM that DM", async () => {
+    const ctx = dmCtx();
 
     await editMovePickerMenu(ctx, db, ALIAS_ID);
 
-    const [, opts] = ctx.editMessageText.mock.calls[0] as [
-      string,
-      { reply_markup: { inline_keyboard: { callback_data: string }[][] } },
-    ];
-    const targets = opts.reply_markup.inline_keyboard.flat().map((b) => b.callback_data);
-    expect(targets).toContain(`mt:${ALIAS_ID}:${actorId}:3`);
+    const [, opts] = ctx.editMessageText.mock.calls[0] as [string, unknown];
+    const targets = pickerTargets(opts).map((b) => b.callback_data);
+    expect(targets).toContain(`mt:${ALIAS_ID}:${ctx.from!.id}:3`);
   });
 
-  it("hides the own-DM option when browsing from a group", async () => {
-    // The confirm step would reject it (the DM cannot be proven live from
-    // here), so offering it would only produce a denial two taps later.
+  it("from a group, sends the chat list to the DM and keeps it out of the group", async () => {
+    mockGetAccessibleChats.mockResolvedValue([
+      { id: -200n, title: "Secret Family Chat", type: "supergroup" },
+    ]);
     const ctx = createMockCtx({});
     const actorId = ctx.from!.id;
 
     await editMovePickerMenu(ctx, db, ALIAS_ID);
 
-    const [, opts] = ctx.editMessageText.mock.calls[0] as [
+    const [dmChatId, dmText, dmOpts] = sendMessageOf(ctx).mock.calls[0] as [
+      number,
       string,
-      { reply_markup: { inline_keyboard: { callback_data: string }[][] } },
+      unknown,
     ];
-    const targets = opts.reply_markup.inline_keyboard.flat().map((b) => b.callback_data);
-    expect(targets).not.toContain(`mt:${ALIAS_ID}:${actorId}:3`);
+    expect(dmChatId).toBe(actorId);
+    expect(dmText).toContain("alerts@example.com");
+    const dmTargets = pickerTargets(dmOpts);
+    expect(dmTargets.some((b) => b.text.includes("Secret Family Chat"))).toBe(true);
+    // The DM can prove itself live once the user taps there.
+    expect(dmTargets.map((b) => b.callback_data)).toContain(`mt:${ALIAS_ID}:${actorId}:3`);
+
+    const [groupText, groupOpts] = ctx.editMessageText.mock.calls[0] as [string, unknown];
+    expect(groupText).not.toContain("Secret Family Chat");
+    expect(groupText).toContain("private chat");
+    expect(pickerTargets(groupOpts)).toEqual([]);
+  });
+
+  it("from a group, explains how to move when the DM cannot be reached", async () => {
+    mockGetAccessibleChats.mockResolvedValue([
+      { id: -200n, title: "Secret Family Chat", type: "supergroup" },
+    ]);
+    const ctx = createMockCtx({});
+    sendMessageOf(ctx).mockRejectedValueOnce(
+      new GrammyError(
+        "Forbidden",
+        { ok: false, error_code: 403, description: "Forbidden: bot can't initiate conversation" },
+        "sendMessage",
+        {},
+      ),
+    );
+    (ctx as unknown as { me: { username: string } }).me = { username: "etg_bot" };
+
+    await editMovePickerMenu(ctx, db, ALIAS_ID);
+
+    const [groupText, groupOpts] = ctx.editMessageText.mock.calls[0] as [string, unknown];
+    expect(groupText).not.toContain("Secret Family Chat");
+    expect(groupText).toContain("@etg_bot");
+    expect(groupText).toContain("Move");
+    expect(pickerTargets(groupOpts)).toEqual([]);
+  });
+
+  it("from a group, lets other send errors surface instead of blaming the user", async () => {
+    const ctx = createMockCtx({});
+    sendMessageOf(ctx).mockRejectedValueOnce(new Error("socket hang up"));
+
+    await expect(editMovePickerMenu(ctx, db, ALIAS_ID)).rejects.toThrow("socket hang up");
+    expect(ctx.editMessageText).not.toHaveBeenCalled();
+  });
+
+  it("offers one own-DM button when the DM is already an accessible chat", async () => {
+    const ctx = dmCtx();
+    const actorId = BigInt(ctx.from!.id);
+    mockGetAccessibleChats.mockResolvedValue([{ id: actorId, title: "Arv", type: "private" }]);
+
+    await editMovePickerMenu(ctx, db, ALIAS_ID);
+
+    const [text, opts] = ctx.editMessageText.mock.calls[0] as [string, unknown];
+    const dmButtons = pickerTargets(opts).filter((b) => b.callback_data.includes(`:${actorId}:`));
+    expect(dmButtons).toHaveLength(1);
+    expect(text).toContain("Pick where");
+  });
+
+  it("says there is nowhere to move when the alias already lives in the only chat, the DM", async () => {
+    const ctx = dmCtx();
+    const actorId = BigInt(ctx.from!.id);
+    mockFindAliasById.mockResolvedValue({ ...alias, chatId: actorId });
+    mockGetAccessibleChats.mockResolvedValue([{ id: actorId, title: "Arv", type: "private" }]);
+
+    await editMovePickerMenu(ctx, db, ALIAS_ID);
+
+    const [text, opts] = ctx.editMessageText.mock.calls[0] as [string, unknown];
+    expect(pickerTargets(opts)).toEqual([]);
+    expect(text).toContain("No other chats");
   });
 });
 

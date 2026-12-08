@@ -20,6 +20,10 @@ that has been running in production.
 
 ### Fixed
 
+- Move in a group no longer shows the list of your other chats to the whole
+  group. The bot sends the list to your private chat, where your own private
+  chat is also offered as a target. If it cannot write to you there, the group
+  message says how to open the private chat.
 - `/resumeemail` no longer says mail will be delivered again when the alias
   allows no sender. It says the address rejects all mail until a sender is
   allowed and asks who will send to it.
