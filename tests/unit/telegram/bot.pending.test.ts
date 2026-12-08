@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { Context, InlineKeyboard } from "grammy";
+import { Context, GrammyError, InlineKeyboard } from "grammy";
 import { createMockCtx } from "../../helpers/mockContext.js";
 import { getMessages } from "../../../src/i18n/index.js";
 
@@ -1395,6 +1395,74 @@ describe("pending text flow", () => {
       },
     );
 
+    it("a tap that left before the prompt on that message was answered opens nothing", async () => {
+      markPromptEnded(123, 1);
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate(`si:${ALIAS}:o`) as never);
+
+      expect(mockSetPending).not.toHaveBeenCalled();
+      expect(mockEditMessageText).not.toHaveBeenCalled();
+    });
+
+    it("a double tap shows and counts the prompt once", async () => {
+      mockGetPending.mockReturnValue({
+        action: "allowrule",
+        aliasId: ALIAS,
+        intent: "own",
+        promptChatId: 123,
+        promptMessageId: 1,
+      });
+      const pickedBefore = await senderIntentCount("own", "picked");
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate(`si:${ALIAS}:o`) as never);
+
+      expect(mockEditMessageText).not.toHaveBeenCalled();
+      expect(mockSetPending).not.toHaveBeenCalled();
+      expect(await senderIntentCount("own", "picked")).toBe(pickedBefore);
+    });
+
+    it("opens no prompt when the message could not be edited", async () => {
+      mockEditMessageText.mockRejectedValueOnce(new Error("message to edit not found"));
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate(`si:${ALIAS}:a`) as never);
+
+      expect(mockSetPending).not.toHaveBeenCalled();
+    });
+
+    it("an edit refused as not modified still opens the prompt", async () => {
+      mockEditMessageText.mockRejectedValueOnce(
+        new GrammyError(
+          "edit failed",
+          {
+            ok: false,
+            error_code: 400,
+            description: "Bad Request: message is not modified",
+          },
+          "editMessageText",
+          {},
+        ),
+      );
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate(`si:${ALIAS}:a`) as never);
+
+      expect(mockSetPending).toHaveBeenCalledWith(123, expect.objectContaining({ intent: "app" }));
+    });
+
+    it("ends another member's open answer on the same message", async () => {
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate(`si:${ALIAS}:g`) as never);
+
+      expect(mockClearPendingOnMessage).toHaveBeenCalledWith(123, 1);
+      expect(mockClearPendingOnMessage.mock.invocationCallOrder[0]).toBeLessThan(
+        mockSetPending.mock.invocationCallOrder[0] ?? 0,
+      );
+    });
+
     it("checks the hosted account before opening a prompt", async () => {
       mockHasActiveHostedOrganization.mockResolvedValueOnce(false);
       const bot = createInitializedBot();
@@ -1507,6 +1575,23 @@ describe("pending text flow", () => {
       );
       expect(mockAddAllowRuleForAlias).not.toHaveBeenCalled();
       expect(mockSendAllowRulesMenu).not.toHaveBeenCalled();
+    });
+
+    it("an answer stopped by the rule limit puts the question back", async () => {
+      useSessionStore(intentPrompt("gmail"));
+      mockSaveSenderIntent.mockResolvedValueOnce(false);
+      const ctx = createMockCtx({ chatType: "private", text: "me@gmail.com" });
+      const editText = vi.fn().mockResolvedValue({});
+      (ctx.api as unknown as { editMessageText: typeof editText }).editMessageText = editText;
+
+      await handlePendingTextMessage(ctx, next);
+
+      expect(editText).toHaveBeenCalledWith(
+        DM_CHAT,
+        42,
+        en.senderIntent.question("alerts@mail.example"),
+        expect.objectContaining({ parse_mode: "HTML" }),
+      );
     });
 
     it("app: a domain is a valid answer", async () => {

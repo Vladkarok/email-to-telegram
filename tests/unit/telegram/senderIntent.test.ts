@@ -81,6 +81,7 @@ describe("saveSenderIntent", () => {
     vi.clearAllMocks();
     mockAddAllowRuleForOwner.mockResolvedValue({ kind: "added" });
     mockBounceAwaitsResend.mockResolvedValue(false);
+    mockFindChatById.mockResolvedValue({ id: ALIAS.chatId, title: "Test (DM)" });
   });
 
   it("own: allows that one address and asks for a test from it", async () => {
@@ -96,6 +97,8 @@ describe("saveSenderIntent", () => {
       en.senderIntent.ownSaved("alerts@mail.example", "me@proton.me", "this chat"),
     );
     expect(reply.callbacks).toEqual([`aa:${ALIAS.id}`, `am:${ALIAS.id}`]);
+    // The answer came from the delivery chat: no lookup, "this chat".
+    expect(mockFindChatById).not.toHaveBeenCalled();
     expect(await savedCount("own")).toBe(before + 1);
   });
 

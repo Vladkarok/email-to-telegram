@@ -1,4 +1,4 @@
-import { Bot, type ApiClientOptions, type Context, type NextFunction } from "grammy";
+import { Bot, GrammyError, type ApiClientOptions, type Context, type NextFunction } from "grammy";
 import { getDb } from "../db/client.js";
 import { authMiddleware } from "./middleware/auth.js";
 import {
@@ -733,28 +733,47 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     const promptMessage = ctx.callbackQuery.message;
     if (!alias || !promptMessage) return;
     const intent = SENDER_INTENT_BY_CODE[ctx.match[2] as keyof typeof SENDER_INTENT_BY_CODE];
+    const chatId = promptMessage.chat.id;
+    const messageId = promptMessage.message_id;
+    // A tap that left before the prompt on this message was answered: its
+    // buttons are gone, and it must not open a new prompt.
+    if (promptEnded(chatId, messageId)) return;
+    const open = getPending(ctx.from.id);
+    if (
+      open?.action === "allowrule" &&
+      open.intent === intent &&
+      open.promptChatId === chatId &&
+      open.promptMessageId === messageId
+    ) {
+      return; // a double tap
+    }
 
+    const messages = getMessages(await resolveLocale(ctx, getDb()));
+    try {
+      await ctx.editMessageText(
+        senderIntentPrompt(messages, intent, escapeHtml(alias.fullAddress)),
+        {
+          parse_mode: "HTML",
+          reply_markup: new InlineKeyboard().text(
+            messages.senderIntent.backButton,
+            CB_SENDER_INTENT_BACK.build(aliasId),
+          ),
+        },
+      );
+    } catch (error) {
+      // No prompt on screen, so no prompt listening for the next message.
+      if (!isMessageNotModified(error)) return;
+    }
+    // One prompt per message: another member's open answer on it ends here.
+    clearPendingOnMessage(chatId, messageId);
     setPending(ctx.from.id, {
       action: "allowrule",
       aliasId,
       aliasLocalPart: alias.localPart,
       intent,
-      promptChatId: promptMessage.chat.id,
-      promptMessageId: promptMessage.message_id,
+      promptChatId: chatId,
+      promptMessageId: messageId,
     });
-    clearPromptEnded(promptMessage.chat.id, promptMessage.message_id);
-
-    const messages = getMessages(await resolveLocale(ctx, getDb()));
-    // A double tap edits to the same text, which Telegram refuses; the prompt shows either way.
-    await ctx
-      .editMessageText(senderIntentPrompt(messages, intent, escapeHtml(alias.fullAddress)), {
-        parse_mode: "HTML",
-        reply_markup: new InlineKeyboard().text(
-          messages.senderIntent.backButton,
-          CB_SENDER_INTENT_BACK.build(aliasId),
-        ),
-      })
-      .catch(() => {});
     recordSenderIntent(intent, "picked");
   });
 
@@ -1150,7 +1169,11 @@ export async function handlePendingTextMessage(ctx: Context, next: NextFunction)
   clearPending(ctx.from.id);
   await clearPromptKeyboard(ctx, pending);
   if (pending.intent) {
-    await saveSenderIntent(ctx, getDb(), alias, pending.intent, answer);
+    // Stopped by the plan's rule limit: the question comes back, as a
+    // one-rule answer may still fit.
+    if (!(await saveSenderIntent(ctx, getDb(), alias, pending.intent, answer))) {
+      await restoreSenderQuestion(ctx, pending, alias.fullAddress);
+    }
     return;
   }
   if (!(await addAllowRuleForAlias(ctx, getDb(), alias, text))) {
@@ -1221,6 +1244,10 @@ async function closeMenuMessage(ctx: Context): Promise<void> {
   }
 }
 
+function isMessageNotModified(error: unknown): boolean {
+  return error instanceof GrammyError && error.description.includes("message is not modified");
+}
+
 /** Puts "who will send to this address?" back on a closed sender-intent prompt. */
 async function restoreSenderQuestion(
   ctx: Context,
@@ -1228,6 +1255,8 @@ async function restoreSenderQuestion(
   fullAddress: string,
 ): Promise<void> {
   if (!pending.promptMessageId) return;
+  // Its buttons work again, even if the prompt was marked ended a moment ago.
+  clearPromptEnded(pending.promptChatId, pending.promptMessageId);
   const locale = await resolveLocale(ctx, getDb());
   await ctx.api
     .editMessageText(

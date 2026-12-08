@@ -44,7 +44,7 @@ vi.mock("../../../../src/aliases/creation.js", () => ({
   createAliasForChat: (...args: unknown[]): unknown => mockCreateAliasForChat(...args),
 }));
 
-const { newemailHandler, createEmailAlias, replyForAliasCreation } =
+const { newemailHandler, createEmailAlias, replyForAliasCreation, buildQuickAllowKeyboard } =
   await import("../../../../src/telegram/commands/newemail.js");
 const { metricsRegistry, resetMetricsForTests } =
   await import("../../../../src/observability/metrics.js");
@@ -347,6 +347,16 @@ describe("creation result replies", () => {
     ]);
     // No quick pick that would let every Gmail user in.
     expect(JSON.stringify(keyboard)).not.toContain("gmail.com");
+  });
+
+  it("the add-rule quick picks have no gmail.com", () => {
+    const keyboard = buildQuickAllowKeyboard(ALIAS_ID, "en").inline_keyboard;
+
+    expect(keyboard.flat().map((b) => ("callback_data" in b ? b.callback_data : ""))).toEqual([
+      `qr:${ALIAS_ID}:google.com`,
+      `qr:${ALIAS_ID}:github.com`,
+      `aa:${ALIAS_ID}`,
+    ]);
   });
 
   it("created without a chat title has no delivery note", async () => {

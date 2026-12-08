@@ -195,7 +195,7 @@ ${safetyNotes}
     gmailSaved: (address: string, sender: string, where: string) =>
       `✅ Дозволено: <b>${sender}</b> і google.com.\n\n1. У Gmail відкрийте Налаштування → Пересилання та POP/IMAP і додайте <code>${address}</code>. Код підтвердження прийде в ${where}.\n2. Пересланий лист зберігає початкового відправника. Дозвольте кожного відправника, чию пошту пересилаєте, наприклад github.com, кнопкою ➕ Додати відправника.\n\nЩоб перевірити зараз, надішліть лист з ${sender} на <code>${address}</code>.`,
     appSaved: (address: string, sender: string, where: string) =>
-      `✅ Листи від <b>${sender}</b> тепер доходять на <code>${address}</code> і прийдуть в ${where}.`,
+      `✅ Листи від <b>${sender}</b> тепер доходять на <code>${address}</code> і надходитимуть в ${where}.`,
   },
   listemail: {
     noAliasesForChat: "📭 У цьому чаті немає аліасів.\n\nСтворіть один командою /newemail <name>",
