@@ -1,4 +1,4 @@
-import { Bot, type ApiClientOptions, type Context, type NextFunction } from "grammy";
+import { Bot, GrammyError, type ApiClientOptions, type Context, type NextFunction } from "grammy";
 import { getDb } from "../db/client.js";
 import { authMiddleware } from "./middleware/auth.js";
 import {
@@ -8,7 +8,7 @@ import {
   assertHostedAliasReady,
 } from "./middleware/authorization.js";
 import { isFirstRun, startHandler } from "./commands/start.js";
-import { recordFirstRun } from "../observability/metrics.js";
+import { recordFirstRun, recordSenderIntent } from "../observability/metrics.js";
 import {
   newemailHandler,
   createEmailAlias,
@@ -27,6 +27,13 @@ import {
   buildAliasSettingsText,
 } from "./commands/settings.js";
 import { addAllowRuleForAlias, allowHandler } from "./commands/allow.js";
+import {
+  SENDER_INTENT_BY_CODE,
+  buildSenderIntentKeyboard,
+  parseSenderIntentAnswer,
+  saveSenderIntent,
+  senderIntentPrompt,
+} from "./senderIntent.js";
 import { helpHandler } from "./commands/help.js";
 import {
   languageCallbackHandler,
@@ -85,6 +92,8 @@ import {
   CB_UPGRADE_PLAN,
   CB_QUICK_ALLOW,
   CB_QUICK_ALLOW_RULES,
+  CB_SENDER_INTENT,
+  CB_SENDER_INTENT_BACK,
   CB_ACTIVATION_ALLOW,
   CB_ACTIVATION_RULES,
   CB_ALIAS_LABEL_EDIT,
@@ -133,6 +142,7 @@ import {
   clearPendingOnMessage,
   markPromptEnded,
   promptEnded,
+  clearPromptEnded,
   getPending,
   retryWindowClosed,
   setPending,
@@ -694,7 +704,7 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
 
     const locale = await resolveLocale(ctx, getDb());
     const messages = getMessages(locale);
-    const keyboard = buildQuickAllowKeyboard(alias.id, "rules", locale)
+    const keyboard = buildQuickAllowKeyboard(alias.id, locale)
       .row()
       .text(messages.newemail.cancelButton, CB_CANCEL_ADD_RULE.build(alias.id));
     await ctx.editMessageText(messages.allowCommand.addRulePrompt(escapeHtml(alias.localPart)), {
@@ -710,6 +720,81 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     await ctx.answerCallbackQuery(messages.aliasActions.cancelledToast);
     if (ctx.from) clearPending(ctx.from.id);
     await editAllowRulesMenu(ctx, getDb(), ctx.match[1]);
+  });
+
+  // si:{aliasId}:{o|g|a} — "who will send to this address?" on the alias-created message
+  bot.callbackQuery(CB_SENDER_INTENT.pattern, async (ctx) => {
+    const aliasId = ctx.match[1];
+    if (!(await assertHostedAliasReady(ctx, aliasId))) return;
+    if (!(await assertAliasAccess(ctx, aliasId, { fresh: true }))) return;
+    await ctx.answerCallbackQuery();
+    if (!ctx.from) return;
+    const alias = await findAliasById(getDb(), aliasId);
+    const promptMessage = ctx.callbackQuery.message;
+    if (!alias || !promptMessage) return;
+    const intent = SENDER_INTENT_BY_CODE[ctx.match[2] as keyof typeof SENDER_INTENT_BY_CODE];
+    const chatId = promptMessage.chat.id;
+    const messageId = promptMessage.message_id;
+    // A tap that left before the prompt on this message was answered: its
+    // buttons are gone, and it must not open a new prompt.
+    if (promptEnded(chatId, messageId)) return;
+    const open = getPending(ctx.from.id);
+    if (
+      open?.action === "allowrule" &&
+      open.intent === intent &&
+      open.promptChatId === chatId &&
+      open.promptMessageId === messageId
+    ) {
+      return; // a double tap
+    }
+
+    const messages = getMessages(await resolveLocale(ctx, getDb()));
+    try {
+      await ctx.editMessageText(
+        senderIntentPrompt(messages, intent, escapeHtml(alias.fullAddress)),
+        {
+          parse_mode: "HTML",
+          reply_markup: new InlineKeyboard().text(
+            messages.senderIntent.backButton,
+            CB_SENDER_INTENT_BACK.build(aliasId),
+          ),
+        },
+      );
+    } catch (error) {
+      // No prompt on screen, so no prompt listening for the next message.
+      if (!isMessageNotModified(error)) return;
+    }
+    // One prompt per message: another member's open answer on it ends here.
+    clearPendingOnMessage(chatId, messageId);
+    setPending(ctx.from.id, {
+      action: "allowrule",
+      aliasId,
+      aliasLocalPart: alias.localPart,
+      intent,
+      promptChatId: chatId,
+      promptMessageId: messageId,
+    });
+    recordSenderIntent(intent, "picked");
+  });
+
+  // sb:{aliasId} — back from a sender-intent prompt to the question
+  bot.callbackQuery(CB_SENDER_INTENT_BACK.pattern, async (ctx) => {
+    const aliasId = ctx.match[1];
+    if (!(await assertAliasAccess(ctx, aliasId))) return;
+    await ctx.answerCallbackQuery();
+    const tapped = ctx.callbackQuery.message;
+    // Answered already: the buttons were on their way out when this was tapped.
+    if (!tapped || promptEnded(tapped.chat.id, tapped.message_id)) return;
+    forgetPromptOnTappedMessage(ctx);
+    const alias = await findAliasById(getDb(), aliasId);
+    if (!alias) return;
+    const locale = await resolveLocale(ctx, getDb());
+    await ctx
+      .editMessageText(getMessages(locale).senderIntent.question(escapeHtml(alias.fullAddress)), {
+        parse_mode: "HTML",
+        reply_markup: buildSenderIntentKeyboard(aliasId, locale),
+      })
+      .catch(() => {});
   });
 
   // qa:{aliasId}:{domain} — quick-add allow domain
@@ -1055,26 +1140,42 @@ export async function handlePendingTextMessage(ctx: Context, next: NextFunction)
     await ctx.reply(messages.common.accessDenied);
     return;
   }
-  if (!parseAllowValue(text)) {
+  const answer = pending.intent
+    ? parseSenderIntentAnswer(pending.intent, text)
+    : parseAllowValue(text);
+  if (!answer) {
     // The reply shows the format; in a DM the next text is another try,
     // within the retry window and limit.
     const reopened = ctx.chat?.type === "private" ? afterRejection(pending) : undefined;
     if (reopened) {
       setPending(ctx.from.id, reopened);
+    } else if (pending.intent) {
+      // The question comes back, so the alias-created message keeps a way on.
+      clearPending(ctx.from.id);
+      await restoreSenderQuestion(ctx, pending, alias.fullAddress);
     } else {
       clearPending(ctx.from.id);
       await clearPromptKeyboard(ctx, pending);
     }
-    await ctx.reply(
-      reopened
-        ? `${messages.allowCommand.invalidFormat}\n\n${messages.allowCommand.retryHint}`
-        : messages.allowCommand.invalidFormat,
-      { parse_mode: "HTML" },
-    );
+    const invalid =
+      pending.intent === "own" || pending.intent === "gmail"
+        ? messages.senderIntent.invalidEmail
+        : messages.allowCommand.invalidFormat;
+    await ctx.reply(reopened ? `${invalid}\n\n${messages.allowCommand.retryHint}` : invalid, {
+      parse_mode: "HTML",
+    });
     return;
   }
   clearPending(ctx.from.id);
   await clearPromptKeyboard(ctx, pending);
+  if (pending.intent) {
+    // Stopped by the plan's rule limit: the question comes back, as a
+    // one-rule answer may still fit.
+    if (!(await saveSenderIntent(ctx, getDb(), alias, pending.intent, answer))) {
+      await restoreSenderQuestion(ctx, pending, alias.fullAddress);
+    }
+    return;
+  }
   if (!(await addAllowRuleForAlias(ctx, getDb(), alias, text))) {
     return;
   }
@@ -1141,6 +1242,30 @@ async function closeMenuMessage(ctx: Context): Promise<void> {
   } catch {
     await ctx.editMessageReplyMarkup().catch(() => {});
   }
+}
+
+function isMessageNotModified(error: unknown): boolean {
+  return error instanceof GrammyError && error.description.includes("message is not modified");
+}
+
+/** Puts "who will send to this address?" back on a closed sender-intent prompt. */
+async function restoreSenderQuestion(
+  ctx: Context,
+  pending: { aliasId: string; promptChatId: number; promptMessageId?: number },
+  fullAddress: string,
+): Promise<void> {
+  if (!pending.promptMessageId) return;
+  // Its buttons work again, even if the prompt was marked ended a moment ago.
+  clearPromptEnded(pending.promptChatId, pending.promptMessageId);
+  const locale = await resolveLocale(ctx, getDb());
+  await ctx.api
+    .editMessageText(
+      pending.promptChatId,
+      pending.promptMessageId,
+      getMessages(locale).senderIntent.question(escapeHtml(fullAddress)),
+      { parse_mode: "HTML", reply_markup: buildSenderIntentKeyboard(pending.aliasId, locale) },
+    )
+    .catch(() => {});
 }
 
 async function clearPromptKeyboard(

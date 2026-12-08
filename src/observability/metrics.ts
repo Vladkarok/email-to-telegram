@@ -206,6 +206,13 @@ const firstRunTotal = new Counter({
   registers: [metricsRegistry],
 });
 
+const senderIntentTotal = new Counter({
+  name: "email_to_telegram_sender_intent_total",
+  help: 'Answers to "who will send to this address?" on the alias-created message, by choice (own = my own address, gmail = Gmail forwarding, app = a service or app) and step: picked = the button was tapped and its prompt shown, saved = the answer was saved as allow rules.',
+  labelNames: ["choice", "step"] as const,
+  registers: [metricsRegistry],
+});
+
 const botUpdatesSkippedTotal = new Counter({
   name: "email_to_telegram_bot_updates_skipped_total",
   help: "Telegram updates the bot received but did not handle, by reason: stale = a text message older than STALE_TEXT_UPDATE_MAX_AGE_S (a backlog after an outage); the user has to send it again.",
@@ -380,6 +387,10 @@ const ALIAS_NAME_ATTEMPTS = ["first", "retry"] as const;
 export type AliasNameAttempt = (typeof ALIAS_NAME_ATTEMPTS)[number];
 const FIRST_RUN_STEPS = ["shown", "tapped"] as const;
 export type FirstRunStep = (typeof FIRST_RUN_STEPS)[number];
+const SENDER_INTENTS = ["own", "gmail", "app"] as const;
+export type SenderIntent = (typeof SENDER_INTENTS)[number];
+const SENDER_INTENT_STEPS = ["picked", "saved"] as const;
+export type SenderIntentStep = (typeof SENDER_INTENT_STEPS)[number];
 const DELIVERY_LOST_STAGES: readonly DeliveryLostStage[] = ["initial", "retry", "cleanup"];
 const BOT_UPDATE_SKIP_REASONS: readonly BotUpdateSkipReason[] = ["stale"];
 
@@ -414,6 +425,9 @@ function initializeSeries(): void {
     for (const attempt of ALIAS_NAME_ATTEMPTS) aliasNameAttemptsTotal.inc({ result, attempt }, 0);
   }
   for (const step of FIRST_RUN_STEPS) firstRunTotal.inc({ step }, 0);
+  for (const choice of SENDER_INTENTS) {
+    for (const step of SENDER_INTENT_STEPS) senderIntentTotal.inc({ choice, step }, 0);
+  }
 }
 
 initializeSeries();
@@ -514,6 +528,10 @@ export function recordAliasNameAttempt(result: AliasNameResult, attempt: AliasNa
 
 export function recordFirstRun(step: FirstRunStep): void {
   firstRunTotal.inc({ step });
+}
+
+export function recordSenderIntent(choice: SenderIntent, step: SenderIntentStep): void {
+  senderIntentTotal.inc({ choice, step });
 }
 
 export function recordBotUpdateSkipped(reason: BotUpdateSkipReason): void {

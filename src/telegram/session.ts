@@ -25,6 +25,11 @@ export interface PendingAllowRule extends PromptLocation {
   action: "allowrule";
   aliasId: string;
   aliasLocalPart: string;
+  /**
+   * Set when the prompt answers "who will send to this address?" on the
+   * alias-created message: own and gmail take one exact address.
+   */
+  intent?: "own" | "gmail" | "app";
 }
 
 export interface PendingAliasLabel extends PromptLocation {

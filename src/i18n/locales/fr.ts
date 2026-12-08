@@ -159,7 +159,7 @@ ${safetyNotes}
     nameCooldown:
       "❌ Ce nom a été supprimé récemment par un autre utilisateur et est temporairement indisponible. Réessayez plus tard ou choisissez-en un autre.",
     created: (fullAddress: string, chatNote: string) =>
-      `✅ Alias e-mail créé !\n\n📧 <code>${fullAddress}</code>${chatNote}\n\nSeuls les expéditeurs que vous autorisez peuvent écrire à cet alias. Une règle porte sur l'adresse de la ligne From (De) de l'e-mail.\n\nLe transfert automatique de Gmail conserve l'expéditeur d'origine. Autorisez d'abord google.com pour recevoir le code de confirmation de Gmail, puis chaque expéditeur que vous transférez, par exemple github.com.\n\nTapez un choix rapide ou ajoutez un domaine personnalisé :`,
+      `✅ Alias e-mail créé !\n\n📧 <code>${fullAddress}</code>${chatNote}\n\nSeuls les expéditeurs que vous autorisez peuvent y écrire. Qui écrira à cette adresse ?`,
     deliveringTo: (chatTitle: string) => `\nLivraison vers : <b>${chatTitle}</b>`,
     aliasLimitReached: (used: number | undefined, limit: number, more: string) =>
       `📦 Limite du plan atteinte : ${used ?? limit}/${limit} alias utilisés. ${more}`,
@@ -168,6 +168,29 @@ ${safetyNotes}
     cancelledToast: "Annulé.",
     invalidAllowFormat:
       "❌ Format invalide. Utilisez un domaine (ex. <code>github.com</code>) ou un e-mail (ex. <code>user@example.com</code>).",
+  },
+  senderIntent: {
+    question: (fullAddress: string) =>
+      `📧 <code>${fullAddress}</code>\n\nSeuls les expéditeurs que vous autorisez peuvent y écrire. Qui écrira à cette adresse ?`,
+    ownButton: "✉️ Ma propre adresse",
+    gmailButton: "↪️ Transfert Gmail",
+    appButton: "🌐 Un service ou une appli",
+    backButton: "‹ Retour",
+    addSenderButton: "➕ Ajouter un expéditeur",
+    ownPrompt: (fullAddress: string) =>
+      `📧 <code>${fullAddress}</code>\n\nEnvoyez l'adresse depuis laquelle vous écrirez, par exemple <code>name@proton.me</code>.`,
+    gmailPrompt: (fullAddress: string) =>
+      `📧 <code>${fullAddress}</code>\n\nEnvoyez votre adresse Gmail. Je l'autoriserai, ainsi que google.com, d'où Gmail envoie le code de confirmation du transfert.`,
+    appPrompt: (fullAddress: string) =>
+      `📧 <code>${fullAddress}</code>\n\nEnvoyez le domaine d'où vient le courrier, par exemple <code>github.com</code>, ou une adresse exacte. Une règle porte sur l'adresse de la ligne From (De) de l'e-mail.`,
+    thisChat: "ce chat",
+    invalidEmail: "❌ Envoyez une seule adresse e-mail, par exemple <code>name@example.com</code>.",
+    ownSaved: (address: string, sender: string, where: string) =>
+      `✅ Le courrier de <b>${sender}</b> peut maintenant atteindre <code>${address}</code>.\n\nEnvoyez un test depuis ${sender} à cette adresse. Il arrivera dans ${where}.`,
+    gmailSaved: (address: string, sender: string, where: string) =>
+      `✅ Autorisés : <b>${sender}</b> et google.com.\n\n1. Dans Gmail, ouvrez Paramètres → Transfert et POP/IMAP et ajoutez <code>${address}</code>. Le code de confirmation arrivera dans ${where}.\n2. Un e-mail transféré garde son expéditeur d'origine. Autorisez chaque expéditeur que vous transférez, par exemple github.com, avec ➕ Ajouter un expéditeur.\n\nPour vérifier maintenant, envoyez un e-mail depuis ${sender} à <code>${address}</code>.`,
+    appSaved: (address: string, sender: string, where: string) =>
+      `✅ Le courrier de <b>${sender}</b> peut maintenant atteindre <code>${address}</code>. Il arrivera dans ${where}.`,
   },
   listemail: {
     noAliasesForChat: "📭 Aucun alias pour ce chat.\n\nCréez-en un avec /newemail <name>",

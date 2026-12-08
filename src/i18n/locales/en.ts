@@ -153,7 +153,7 @@ ${safetyNotes}
     nameCooldown:
       "❌ That name was recently deleted by another user and is cooling down. Try again later or pick a different name.",
     created: (fullAddress: string, chatNote: string) =>
-      `✅ Email alias created!\n\n📧 <code>${fullAddress}</code>${chatNote}\n\nOnly senders you allow can reach this alias. A rule matches the address in the email's From line.\n\nGmail's automatic forwarding keeps the original sender. Allow google.com first so Gmail's confirmation code gets through, then allow each sender you forward, such as github.com.\n\nTap a quick pick or add a custom domain:`,
+      `✅ Email alias created!\n\n📧 <code>${fullAddress}</code>${chatNote}\n\nOnly senders you allow can reach it. Who will send to it?`,
     deliveringTo: (chatTitle: string) => `\nDelivering to: <b>${chatTitle}</b>`,
     aliasLimitReached: (used: number | undefined, limit: number, more: string) =>
       `📦 Plan limit reached: ${used ?? limit}/${limit} aliases used. ${more}`,
@@ -162,6 +162,29 @@ ${safetyNotes}
     cancelledToast: "Cancelled.",
     invalidAllowFormat:
       "❌ Invalid format. Use a domain (e.g. <code>github.com</code>) or email (e.g. <code>user@example.com</code>).",
+  },
+  senderIntent: {
+    question: (fullAddress: string) =>
+      `📧 <code>${fullAddress}</code>\n\nOnly senders you allow can reach it. Who will send to it?`,
+    ownButton: "✉️ My own address",
+    gmailButton: "↪️ Gmail forwarding",
+    appButton: "🌐 A service or app",
+    backButton: "‹ Back",
+    addSenderButton: "➕ Add a sender",
+    ownPrompt: (fullAddress: string) =>
+      `📧 <code>${fullAddress}</code>\n\nSend the email address you will write from, such as <code>name@proton.me</code>.`,
+    gmailPrompt: (fullAddress: string) =>
+      `📧 <code>${fullAddress}</code>\n\nSend your Gmail address. I will allow it and google.com, which sends Gmail's forwarding confirmation code.`,
+    appPrompt: (fullAddress: string) =>
+      `📧 <code>${fullAddress}</code>\n\nSend the domain the mail comes from, such as <code>github.com</code>, or one exact address. A rule matches the address in the email's From line.`,
+    thisChat: "this chat",
+    invalidEmail: "❌ Send one email address, such as <code>name@example.com</code>.",
+    ownSaved: (address: string, sender: string, where: string) =>
+      `✅ Mail from <b>${sender}</b> can now reach <code>${address}</code>.\n\nSend a test from ${sender} to that address. It will arrive in ${where}.`,
+    gmailSaved: (address: string, sender: string, where: string) =>
+      `✅ Allowed: <b>${sender}</b> and google.com.\n\n1. In Gmail, open Settings → Forwarding and POP/IMAP and add <code>${address}</code>. The confirmation code will arrive in ${where}.\n2. Forwarded mail keeps its original sender. Allow each sender you forward, such as github.com, with ➕ Add a sender.\n\nTo check now, send a mail from ${sender} to <code>${address}</code>.`,
+    appSaved: (address: string, sender: string, where: string) =>
+      `✅ Mail from <b>${sender}</b> can now reach <code>${address}</code>. It will arrive in ${where}.`,
   },
   listemail: {
     noAliasesForChat: "📭 No aliases for this chat.\n\nCreate one with /newemail <name>",
