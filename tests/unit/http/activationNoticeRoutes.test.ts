@@ -20,8 +20,9 @@ import {
   shutdownActivationNotices,
 } from "../../../src/activation/notice.js";
 
+const mockLogInfo = vi.fn();
 vi.mock("../../../src/utils/logger.js", () => ({
-  getLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), child: vi.fn() }),
+  getLogger: () => ({ info: mockLogInfo, warn: vi.fn(), error: vi.fn(), child: vi.fn() }),
 }));
 vi.mock("../../../src/db/client.js", () => ({ getDb: vi.fn(() => ({})) }));
 vi.mock("../../../src/telegram/api.js", () => ({ getApi: vi.fn(() => null) }));
@@ -274,6 +275,18 @@ describe("inbound wire responses with the first-bounce notice path", () => {
       envelopeFrom: null,
     });
     expect(jobs[0].mime?.toString()).toContain("From: noreply@github.com");
+  });
+
+  it("logs a raw rejection with ids and the reason, not the sender", async () => {
+    await installQueue("on");
+    mockLogInfo.mockClear();
+    await rawBounce(await buildApp());
+    // Let the after-response notice finish inside this test.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const call = mockLogInfo.mock.calls.find(([, msg]) => msg === "inbound.raw.rejected");
+    expect(call?.[0]).toEqual({ aliasId: ALIAS_ID, userId: "1", reason: "sender_not_allowed" });
+    expect(JSON.stringify(call?.[0])).not.toMatch(/github|noreply/);
   });
 
   it("admits the preflight job after the response", async () => {

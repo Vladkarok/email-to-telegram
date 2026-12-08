@@ -128,6 +128,7 @@ vi.mock("../../../src/telegram/middleware/auth.js", () => ({
 
 const {
   createBot,
+  logBotError,
   endPromptOnCommand,
   handlePendingTextMessage,
   assertHostedAliasReady,
@@ -1647,5 +1648,30 @@ describe("pending text flow", () => {
         { normalized: "github.com", matchType: "domain" },
       );
     });
+  });
+});
+
+describe("logBotError", () => {
+  const notModified = new GrammyError(
+    "edit failed",
+    { ok: false, error_code: 400, description: "Bad Request: message is not modified" },
+    "editMessageText",
+    {},
+  );
+
+  it("keeps a not-modified edit out of the error level", () => {
+    const log = { debug: vi.fn(), error: vi.fn() };
+    logBotError(log as never, { error: notModified, ctx: { update: {} } });
+    expect(log.error).not.toHaveBeenCalled();
+    expect(log.debug).toHaveBeenCalledTimes(1);
+  });
+
+  it("logs any other failure as an error", () => {
+    const log = { debug: vi.fn(), error: vi.fn() };
+    logBotError(log as never, { error: new Error("boom"), ctx: { update: { update_id: 1 } } });
+    expect(log.error).toHaveBeenCalledWith(
+      expect.objectContaining({ update: { update_id: 1 } }),
+      "Bot error",
+    );
   });
 });

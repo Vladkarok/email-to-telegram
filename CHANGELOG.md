@@ -18,6 +18,16 @@ that has been running in production.
 
 ## [Unreleased]
 
+### Changed
+
+- Every mail rejected at the raw stage for a known alias now writes one
+  `inbound.raw.rejected` log line with the alias id, the owner id and the
+  reason (no sender, no subject). A sender rejected on an alias that already works was silent
+  before, so a question like "why did this alias stop getting mail" had no
+  answer in the logs.
+- A double tap that Telegram refuses as "message is not modified" is now
+  logged at debug instead of error.
+
 ## [1.16.0] — 2026-12-08
 
 A first alias that gets no mail in 48 hours brings one reminder. In a group,

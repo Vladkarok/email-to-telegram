@@ -184,9 +184,7 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
   preAuthLimiter.startSweep();
 
   // Global error handler
-  bot.catch((err) => {
-    logger.error({ err: err.error, update: err.ctx.update }, "Bot error");
-  });
+  bot.catch((err) => logBotError(logger, err));
 
   // ── Update gates, before every handler ─────────────────────────────────────
   bot.use(admissionGate(isShuttingDown));
@@ -1252,6 +1250,22 @@ async function closeMenuMessage(ctx: Context): Promise<void> {
   } catch {
     await ctx.editMessageReplyMarkup().catch(() => {});
   }
+}
+
+/**
+ * The bot's last-resort error log. A second tap that would redraw the same
+ * message is refused by Telegram with "message is not modified"; nothing is
+ * wrong, so it stays out of the error level.
+ */
+export function logBotError(
+  logger: Pick<ReturnType<typeof getLogger>, "debug" | "error">,
+  err: { error: unknown; ctx: { update: unknown } },
+): void {
+  if (isMessageNotModified(err.error)) {
+    logger.debug({ err: err.error }, "Bot edit skipped: message not modified");
+    return;
+  }
+  logger.error({ err: err.error, update: err.ctx.update }, "Bot error");
 }
 
 function isMessageNotModified(error: unknown): boolean {
