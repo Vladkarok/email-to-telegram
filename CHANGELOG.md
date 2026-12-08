@@ -42,6 +42,12 @@ that has been running in production.
 - A double tap that Telegram refuses as "message is not modified" is now
   logged at debug instead of error.
 
+### Fixed
+
+- `/settings` with no alias, and its reply to a wrong command, now answer.
+  The usage lines were sent as HTML with an unescaped `<alias-name>`, so
+  Telegram refused the whole message and the bot said nothing.
+
 ## [1.16.0] — 2026-12-08
 
 A first alias that gets no mail in 48 hours brings one reminder. In a group,

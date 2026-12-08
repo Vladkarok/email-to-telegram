@@ -273,5 +273,6 @@ export async function rejectionNoticesMuteCallback(
 
 function settingsUsageText(locale: Locale = DEFAULT_LOCALE): string {
   const messages = getMessages(locale);
-  return [messages.settingsCommand.usage, "", settingsHelpText(locale)].join("\n");
+  // The usage lines are plain text with <placeholders>; the help is HTML.
+  return [escapeHtml(messages.settingsCommand.usage), "", settingsHelpText(locale)].join("\n");
 }
