@@ -55,7 +55,7 @@ export async function allowHandler(ctx: CommandContext<Context>): Promise<void> 
   const alias = resolved.alias;
 
   if (!(await hasActiveHostedUser(db, alias.createdBy))) {
-    await replyForAllowRuleLimitFailure(ctx, alias.localPart, {
+    await replyForAllowRuleLimitFailure(ctx, alias.fullAddress, {
       ok: false,
       code: "subscription_inactive",
     });
@@ -65,13 +65,13 @@ export async function allowHandler(ctx: CommandContext<Context>): Promise<void> 
   if (subcommand === "list") {
     const rules = await listAllowRules(db, alias.id);
     if (rules.length === 0) {
-      await ctx.reply(messages.allowCommand.listEmpty(escapeHtml(aliasName)), {
+      await ctx.reply(messages.allowCommand.listEmpty(escapeHtml(alias.fullAddress)), {
         parse_mode: "HTML",
       });
       return;
     }
     const lines = rules.map((r) => `• ${allowRuleIcon()} ${escapeHtml(r.matchValue)}`).join("\n");
-    await ctx.reply(messages.allowCommand.listHeader(escapeHtml(aliasName), lines), {
+    await ctx.reply(messages.allowCommand.listHeader(escapeHtml(alias.fullAddress), lines), {
       parse_mode: "HTML",
     });
     return;
@@ -94,16 +94,19 @@ export async function allowHandler(ctx: CommandContext<Context>): Promise<void> 
       emailAddressId: alias.id,
       matchValue: value.toLowerCase(),
     });
-    await ctx.reply(messages.allowCommand.removed(escapeHtml(aliasName), escapeHtml(value)), {
-      parse_mode: "HTML",
-    });
+    await ctx.reply(
+      messages.allowCommand.removed(escapeHtml(alias.fullAddress), escapeHtml(value)),
+      {
+        parse_mode: "HTML",
+      },
+    );
   }
 }
 
 export async function addAllowRuleForAlias(
   ctx: Context,
   db: ReturnType<typeof getDb>,
-  alias: Pick<EmailAddress, "id" | "localPart" | "createdBy">,
+  alias: Pick<EmailAddress, "id" | "localPart" | "fullAddress" | "createdBy">,
   value: string,
 ): Promise<boolean> {
   const locale = await resolveLocale(ctx, db);
@@ -115,22 +118,22 @@ export async function addAllowRuleForAlias(
   }
   const outcome = await addAllowRuleForOwner(db, alias, parsedValue);
   if (outcome.kind === "limit") {
-    await replyForAllowRuleLimitFailure(ctx, alias.localPart, outcome.limit);
+    await replyForAllowRuleLimitFailure(ctx, alias.fullAddress, outcome.limit);
     return false;
   }
 
   const icon = allowRuleIcon();
   const value_escaped = escapeHtml(parsedValue.normalized);
-  const localPart_escaped = escapeHtml(alias.localPart);
+  const address_escaped = escapeHtml(alias.fullAddress);
 
   if (outcome.kind === "duplicate") {
-    await ctx.reply(messages.allowCommand.alreadyExists(localPart_escaped, icon, value_escaped), {
+    await ctx.reply(messages.allowCommand.alreadyExists(address_escaped, icon, value_escaped), {
       parse_mode: "HTML",
     });
     return true;
   }
 
-  const added = messages.allowCommand.added(localPart_escaped, icon, value_escaped);
+  const added = messages.allowCommand.added(address_escaped, icon, value_escaped);
   // Mail this new rule would have let through may have bounced already. The
   // hint is optional: the rule is stored, so a failed lookup must not stop the
   // reply.
@@ -143,7 +146,7 @@ export async function addAllowRuleForAlias(
 
 export async function replyForAllowRuleLimitFailure(
   ctx: Context,
-  localPart: string,
+  address: string,
   limit: LimitResult,
 ): Promise<void> {
   if (limit.ok) return;
@@ -151,7 +154,7 @@ export async function replyForAllowRuleLimitFailure(
   const messages = getMessages(await resolveLocale(ctx, getDb()));
 
   if (limit.code === "subscription_inactive") {
-    await ctx.reply(messages.allowCommand.subscriptionInactive(escapeHtml(localPart)), {
+    await ctx.reply(messages.allowCommand.subscriptionInactive(escapeHtml(address)), {
       parse_mode: "HTML",
     });
     return;
@@ -161,7 +164,7 @@ export async function replyForAllowRuleLimitFailure(
     const { upgrade, contactLine } = limitReplyUpsell(loadConfig(), messages);
     const limitValue = limit.limit ?? 0;
     const text = messages.allowCommand.limitReached(
-      escapeHtml(localPart),
+      escapeHtml(address),
       limit.used ?? limitValue,
       limitValue,
       upgrade ? messages.allowCommand.limitUpgrade : contactLine,

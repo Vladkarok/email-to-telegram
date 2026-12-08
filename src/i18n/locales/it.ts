@@ -146,7 +146,7 @@ ${safetyNotes}
     manageAliasButton: "⚙️ Gestisci alias",
     prompt: (chatTitle: string) =>
       `📧 Creazione alias per <b>${chatTitle}</b>\n\n` +
-      "Invia un nome per l'alias (es. <code>alerts</code>), oppure tocca Nome automatico per usarne uno predefinito come <code>inbox</code>.",
+      "Invia un nome per l'alias (es. <code>alerts</code>), oppure tocca Nome automatico e ne sceglierò uno io.",
     nameTooLong: "❌ Nome troppo lungo. Massimo 32 caratteri.",
     invalidName:
       "❌ Nome non valido. Usa solo lettere latine, cifre, punti, trattini e underscore.",
@@ -298,10 +298,10 @@ ${safetyNotes}
   allowRulesMenu: {
     addRuleButton: "➕ Aggiungi regola",
     backButton: "⬅️ Indietro",
-    headerEmpty: (localPart: string) =>
-      `📋 <b>${localPart}</b> — Allow Rules\n\n⚠️ Nessuna regola — tutta la posta è rifiutata.\n\nAggiungi il dominio o l'email della riga From (Da) della posta che aspetti. Inoltri da Gmail? Autorizza prima google.com per il codice di conferma.`,
-    headerWithRules: (localPart: string, count: number) =>
-      `📋 <b>${localPart}</b> — ${count} allow rule\n\nTocca ❌ per rimuovere una regola.`,
+    headerEmpty: (address: string) =>
+      `📋 <b>${address}</b> — Allow Rules\n\n⚠️ Nessuna regola — tutta la posta è rifiutata.\n\nAggiungi il dominio o l'email della riga From (Da) della posta che aspetti. Inoltri da Gmail? Autorizza prima google.com per il codice di conferma.`,
+    headerWithRules: (address: string, count: number) =>
+      `📋 <b>${address}</b> — ${count} allow rule\n\nTocca ❌ per rimuovere una regola.`,
   },
   aliasResolver: {
     ambiguous: (input: string) =>
@@ -378,20 +378,20 @@ Esempi:
     retryHint: "Invia qui il nuovo valore.",
     invalidFormat:
       "❌ Formato non valido. Usa un dominio (es. <code>github.com</code>) o un'email (es. <code>user@example.com</code>).",
-    alreadyExists: (localPart: string, icon: string, value: string) =>
-      `ℹ️ L'allow rule esiste già per <code>${localPart}</code>: ${icon} ${value}`,
-    added: (localPart: string, icon: string, value: string) =>
-      `✅ Allow rule aggiunta per <code>${localPart}</code>: ${icon} ${value}`,
-    subscriptionInactive: (localPart: string) =>
-      `⛔ <code>${localPart}</code> non è collegato a un account hosted attivo.`,
-    limitReached: (localPart: string, used: number | undefined, limit: number, more: string) =>
-      `📦 Limite del piano raggiunto per <code>${localPart}</code>: ${used ?? limit}/${limit} allow rule usate. ${more}`,
+    alreadyExists: (address: string, icon: string, value: string) =>
+      `ℹ️ L'allow rule esiste già per <code>${address}</code>: ${icon} ${value}`,
+    added: (address: string, icon: string, value: string) =>
+      `✅ Allow rule aggiunta per <code>${address}</code>: ${icon} ${value}`,
+    subscriptionInactive: (address: string) =>
+      `⛔ <code>${address}</code> non è collegato a un account hosted attivo.`,
+    limitReached: (address: string, used: number | undefined, limit: number, more: string) =>
+      `📦 Limite del piano raggiunto per <code>${address}</code>: ${used ?? limit}/${limit} allow rule usate. ${more}`,
     limitUpgrade: "Effettua l'upgrade per aggiungerne altre.",
     createUnavailable:
       "❌ La creazione di allow rule non è disponibile al momento. Riprova più tardi.",
     upgradePlanButton: "⬆️ Effettua upgrade",
-    addRulePrompt: (localPart: string) =>
-      `📋 Aggiungi allow rule per <code>${localPart}</code>\n\nUna regola confronta l'indirizzo nella riga From (Da) dell'email. Tocca una scelta rapida, oppure invia un dominio (es. <code>github.com</code>) o un'email (es. <code>user@example.com</code>).`,
+    addRulePrompt: (fullAddress: string) =>
+      `📋 Aggiungi allow rule per <code>${fullAddress}</code>\n\nUna regola confronta l'indirizzo nella riga From (Da) dell'email. Una regola di dominio copre solo quel dominio esatto: <code>github.com</code> non copre <code>mail.github.com</code>. Tocca una scelta rapida, oppure invia un dominio (es. <code>github.com</code>) o un'email (es. <code>user@example.com</code>).`,
     addingToast: "Aggiungo…",
     removedToast: "Regola rimossa.",
   },
@@ -557,13 +557,13 @@ L'azione <b>non è reversibile</b>. Conferma per procedere.`,
     usageTitle: (month: string) => `<b>📊 Utilizzo — ${month}</b>`,
     plan: "Piano",
     inboundThisMonth: "<b>Posta in entrata questo mese</b>",
-    acceptedBillable: "Accettate (fatturabili)",
+    acceptedBillable: "Accettate (contano nel limite mensile)",
     rejected: "Rifiutate",
     deliveredTelegram: "Consegnate a Telegram",
     telegramFailures: "Errori di consegna Telegram",
     pendingRetrying: "In attesa / retrying",
     billableNote:
-      "<i>Nota: errori di consegna Telegram e messaggi in attesa contano comunque nel totale fatturabile mensile perché l'email è stata accettata in elaborazione.</i>",
+      "<i>Nota: errori di consegna Telegram e messaggi in attesa contano comunque nel limite mensile perché l'email è stata accettata in elaborazione.</i>",
     bandwidthStorage: "<b>Banda e storage</b>",
     egress: "Egress",
     account: "<b>Account</b>",
@@ -602,7 +602,7 @@ L'azione <b>non è reversibile</b>. Conferma per procedere.`,
     storageLimit: (planName: string, higherLimits: string) =>
       `⚠️ <b>Il tuo spazio di archiviazione sul piano ${planName} è pieno.</b>\n` +
       `Le nuove email in arrivo vengono respinte ai mittenti.\n` +
-      `Libera spazio eliminando email o allegati salvati.\n` +
+      `Le email e gli allegati salvati vengono eliminati automaticamente alla fine del periodo di conservazione.\n` +
       higherLimits,
     subscriptionInactive: () =>
       `⚠️ <b>Il tuo abbonamento non è attivo, quindi le email in arrivo vengono respinte.</b>\n` +

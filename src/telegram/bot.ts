@@ -708,7 +708,7 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     const keyboard = buildQuickAllowKeyboard(alias.id, locale)
       .row()
       .text(messages.newemail.cancelButton, CB_CANCEL_ADD_RULE.build(alias.id));
-    const prompt = messages.allowCommand.addRulePrompt(escapeHtml(alias.localPart));
+    const prompt = messages.allowCommand.addRulePrompt(escapeHtml(alias.fullAddress));
     await ctx.editMessageText(promptText(prompt, promptMessage.chat.type, messages), {
       parse_mode: "HTML",
       reply_markup: keyboard,

@@ -146,7 +146,7 @@ ${safetyNotes}
     manageAliasButton: "⚙️ Gérer l'alias",
     prompt: (chatTitle: string) =>
       `📧 Création d'un alias pour <b>${chatTitle}</b>\n\n` +
-      "Envoyez un nom d'alias (ex. <code>alerts</code>), ou tapez Auto-nom pour utiliser un nom convivial comme <code>inbox</code>.",
+      "Envoyez un nom d'alias (ex. <code>alerts</code>), ou tapez Auto-nom et j'en choisirai un pour vous.",
     nameTooLong: "❌ Nom trop long. Maximum 32 caractères.",
     invalidName:
       "❌ Nom invalide. Utilisez uniquement des lettres latines, chiffres, points, tirets et soulignés.",
@@ -298,10 +298,10 @@ ${safetyNotes}
   allowRulesMenu: {
     addRuleButton: "➕ Ajouter une règle",
     backButton: "⬅️ Retour",
-    headerEmpty: (localPart: string) =>
-      `📋 <b>${localPart}</b> — Allow Rules\n\n⚠️ Aucune règle — tout le courrier est rejeté.\n\nAjoutez le domaine ou l'e-mail de la ligne From (De) du courrier attendu. Transfert depuis Gmail ? Autorisez d'abord google.com pour le code de confirmation.`,
-    headerWithRules: (localPart: string, count: number) =>
-      `📋 <b>${localPart}</b> — ${count} ${count <= 1 ? "allow rule" : "allow rules"}\n\nTapez ❌ pour supprimer une règle.`,
+    headerEmpty: (address: string) =>
+      `📋 <b>${address}</b> — Allow Rules\n\n⚠️ Aucune règle — tout le courrier est rejeté.\n\nAjoutez le domaine ou l'e-mail de la ligne From (De) du courrier attendu. Transfert depuis Gmail ? Autorisez d'abord google.com pour le code de confirmation.`,
+    headerWithRules: (address: string, count: number) =>
+      `📋 <b>${address}</b> — ${count} ${count <= 1 ? "allow rule" : "allow rules"}\n\nTapez ❌ pour supprimer une règle.`,
   },
   aliasResolver: {
     ambiguous: (input: string) =>
@@ -378,20 +378,20 @@ Exemples :
     retryHint: "Envoyez la nouvelle valeur ici.",
     invalidFormat:
       "❌ Format invalide. Utilisez un domaine (ex. <code>github.com</code>) ou un e-mail (ex. <code>user@example.com</code>).",
-    alreadyExists: (localPart: string, icon: string, value: string) =>
-      `ℹ️ L'allow rule existe déjà pour <code>${localPart}</code> : ${icon} ${value}`,
-    added: (localPart: string, icon: string, value: string) =>
-      `✅ Allow rule ajoutée pour <code>${localPart}</code> : ${icon} ${value}`,
-    subscriptionInactive: (localPart: string) =>
-      `⛔ <code>${localPart}</code> n'est pas attaché à un compte hosted actif.`,
-    limitReached: (localPart: string, used: number | undefined, limit: number, more: string) =>
-      `📦 Limite du plan atteinte pour <code>${localPart}</code> : ${used ?? limit}/${limit} allow rules utilisées. ${more}`,
+    alreadyExists: (address: string, icon: string, value: string) =>
+      `ℹ️ L'allow rule existe déjà pour <code>${address}</code> : ${icon} ${value}`,
+    added: (address: string, icon: string, value: string) =>
+      `✅ Allow rule ajoutée pour <code>${address}</code> : ${icon} ${value}`,
+    subscriptionInactive: (address: string) =>
+      `⛔ <code>${address}</code> n'est pas attaché à un compte hosted actif.`,
+    limitReached: (address: string, used: number | undefined, limit: number, more: string) =>
+      `📦 Limite du plan atteinte pour <code>${address}</code> : ${used ?? limit}/${limit} allow rules utilisées. ${more}`,
     limitUpgrade: "Mettez à niveau pour en ajouter davantage.",
     createUnavailable:
       "❌ La création d'allow rules n'est pas disponible pour le moment. Réessayez plus tard.",
     upgradePlanButton: "⬆️ Mettre à niveau",
-    addRulePrompt: (localPart: string) =>
-      `📋 Ajouter une allow rule pour <code>${localPart}</code>\n\nUne règle porte sur l'adresse de la ligne From (De) de l'e-mail. Tapez un choix rapide, ou envoyez un domaine (ex. <code>github.com</code>) ou e-mail (ex. <code>user@example.com</code>).`,
+    addRulePrompt: (fullAddress: string) =>
+      `📋 Ajouter une allow rule pour <code>${fullAddress}</code>\n\nUne règle porte sur l'adresse de la ligne From (De) de l'e-mail. Une règle de domaine couvre uniquement ce domaine exact : <code>github.com</code> ne couvre pas <code>mail.github.com</code>. Tapez un choix rapide, ou envoyez un domaine (ex. <code>github.com</code>) ou e-mail (ex. <code>user@example.com</code>).`,
     addingToast: "Ajout en cours…",
     removedToast: "Règle retirée.",
   },
@@ -558,13 +558,13 @@ Cette action est <b>irréversible</b>. Confirmez pour continuer.`,
     usageTitle: (month: string) => `<b>📊 Usage — ${month}</b>`,
     plan: "Plan",
     inboundThisMonth: "<b>Courrier entrant ce mois-ci</b>",
-    acceptedBillable: "Accepté (facturable)",
+    acceptedBillable: "Accepté (compte dans la limite mensuelle)",
     rejected: "Rejeté",
     deliveredTelegram: "Livré à Telegram",
     telegramFailures: "Échecs de livraison Telegram",
     pendingRetrying: "En attente / retrying",
     billableNote:
-      "<i>Note : les échecs de livraison Telegram et les messages en attente comptent dans votre total facturable mensuel car l'e-mail a été accepté en traitement.</i>",
+      "<i>Note : les échecs de livraison Telegram et les messages en attente comptent quand même dans votre limite mensuelle car l'e-mail a été accepté en traitement.</i>",
     bandwidthStorage: "<b>Bande passante et stockage</b>",
     egress: "Egress",
     account: "<b>Compte</b>",
@@ -604,7 +604,7 @@ Cette action est <b>irréversible</b>. Confirmez pour continuer.`,
     storageLimit: (planName: string, higherLimits: string) =>
       `⚠️ <b>Votre stockage sur le plan ${planName} est plein.</b>\n` +
       `Les nouveaux e-mails entrants sont renvoyés aux expéditeurs.\n` +
-      `Libérez de l'espace en supprimant des e-mails ou pièces jointes stockés.\n` +
+      `Les e-mails et pièces jointes stockés sont supprimés automatiquement à la fin de leur durée de conservation.\n` +
       higherLimits,
     subscriptionInactive: () =>
       `⚠️ <b>Votre abonnement est inactif, les e-mails entrants sont donc renvoyés.</b>\n` +

@@ -149,7 +149,7 @@ describe("saveSenderIntent", () => {
       emailAddressId: ALIAS.id,
       matchValue: "me@gmail.com",
     });
-    expect(mockReplyForLimit).toHaveBeenCalledWith(ctx, "alerts", limit);
+    expect(mockReplyForLimit).toHaveBeenCalledWith(ctx, "alerts@mail.example", limit);
     expect(ctx.reply).not.toHaveBeenCalled();
     expect(await savedCount("gmail")).toBe(before);
   });

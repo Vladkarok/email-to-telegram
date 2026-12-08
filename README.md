@@ -12,7 +12,9 @@ Read this in: [Українська](README.uk.md) · [中文](README.zh-CN.md) 
 ## Two ways to use it
 
 **Use the hosted bot.** Open [@tgemails_Bot](https://t.me/tgemails_Bot), send
-`/start`, then `/newemail`. The address works a few seconds later. You need no
+`/start`, then `/newemail`. The bot asks who will send to the address and adds
+allow rules from your answer. Until it has one, the address rejects all mail.
+You need no
 domain, no server and no Cloudflare account. There is a free tier; `/plan` in
 the bot shows its current limits. If your workflow needs more, message
 [@yolovlad](https://t.me/yolovlad). Before you rely on it, read the

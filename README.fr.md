@@ -12,8 +12,10 @@ Français · [Italiano](README.it.md)
 ## Deux façons de l'utiliser
 
 **Le bot hébergé.** Ouvrez [@tgemails_Bot](https://t.me/tgemails_Bot),
-envoyez `/start`, puis `/newemail`. L'adresse fonctionne quelques secondes
-plus tard. Pas besoin de domaine, de serveur ni de compte Cloudflare. Il
+envoyez `/start`, puis `/newemail`. Le bot demande qui écrira à l'adresse et
+ajoute des règles d'autorisation d'après votre réponse. Sans règle, l'adresse
+rejette tout le courrier. Pas besoin de domaine, de serveur ni de compte
+Cloudflare. Il
 existe une offre gratuite ; `/plan` dans le bot en affiche les limites
 actuelles. Si vos besoins dépassent ces limites, écrivez à
 [@yolovlad](https://t.me/yolovlad). Avant d'en dépendre, lisez
