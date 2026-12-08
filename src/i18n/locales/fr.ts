@@ -183,6 +183,7 @@ ${safetyNotes}
       `📧 <code>${fullAddress}</code>\n\nEnvoyez votre adresse Gmail. Je l'autoriserai, ainsi que google.com, d'où Gmail envoie le code de confirmation du transfert.`,
     appPrompt: (fullAddress: string) =>
       `📧 <code>${fullAddress}</code>\n\nEnvoyez le domaine d'où vient le courrier, par exemple <code>github.com</code>, ou une adresse exacte. Une règle porte sur l'adresse de la ligne From (De) de l'e-mail.`,
+    aliasChat: "le chat de cet alias",
     thisChat: "ce chat",
     invalidEmail: "❌ Envoyez une seule adresse e-mail, par exemple <code>name@example.com</code>.",
     ownSaved: (address: string, sender: string, where: string) =>
@@ -191,6 +192,12 @@ ${safetyNotes}
       `✅ Autorisés : <b>${sender}</b> et google.com.\n\n1. Dans Gmail, ouvrez Paramètres → Transfert et POP/IMAP et ajoutez <code>${address}</code>. Le code de confirmation arrivera dans ${where}.\n2. Un e-mail transféré garde son expéditeur d'origine. Autorisez chaque expéditeur que vous transférez, par exemple github.com, avec ➕ Ajouter un expéditeur.\n\nPour vérifier maintenant, envoyez un e-mail depuis ${sender} à <code>${address}</code>.`,
     appSaved: (address: string, sender: string, where: string) =>
       `✅ Le courrier de <b>${sender}</b> peut maintenant atteindre <code>${address}</code>. Il arrivera dans ${where}.`,
+  },
+  activationNudge: {
+    noRules: (address: string) =>
+      `Aucun e-mail n'est encore arrivé à <code>${address}</code>. Cette adresse rejette tout le courrier tant que vous n'autorisez pas d'expéditeur. Qui écrira à cette adresse ?`,
+    withRules: (address: string, where: string) =>
+      `Aucun e-mail n'est encore arrivé à <code>${address}</code>. Pour vérifier que tout fonctionne, envoyez un test depuis une adresse autorisée. Il arrivera dans ${where}.`,
   },
   listemail: {
     noAliasesForChat: "📭 Aucun alias pour ce chat.\n\nCréez-en un avec /newemail <name>",
@@ -475,6 +482,7 @@ Ce bot ne stocke que les données nécessaires pour livrer vos e-mails sur Teleg
 • <b>Journaux de livraison :</b> métadonnées des e-mails (expéditeur, sujet, horodatages, taille) pour quotas et rétention
 • <b>Facturation :</b> plan, statut d'abonnement, références de paiement (le cas échéant)
 • <b>Avis de rejet :</b> quand un e-mail est renvoyé faute d'allow rule correspondante, le domaine de l'expéditeur est conservé jusqu'à 7 jours pour proposer une autorisation en un geste
+• <b>Rappel :</b> quand le rappel unique indiquant qu'aucun e-mail n'est encore arrivé à votre premier alias a été envoyé
 
 Les corps d'e-mails et pièces jointes sont conservés selon la durée de votre plan, puis purgés.
 

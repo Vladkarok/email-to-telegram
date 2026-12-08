@@ -1,0 +1,1 @@
+ALTER TABLE "users" ADD COLUMN "activation_nudged_at" timestamp with time zone;

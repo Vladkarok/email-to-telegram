@@ -108,7 +108,7 @@ export async function saveSenderIntent(
   const messages = getMessages(locale);
   const address = escapeHtml(alias.fullAddress);
   const sender = escapeHtml(answer.normalized);
-  const where = await deliveryChatName(ctx, db, alias.chatId, messages);
+  const where = await deliveryChatName(ctx.chat?.id, db, alias.chatId, messages);
   const text =
     intent === "own"
       ? messages.senderIntent.ownSaved(address, sender, where)
@@ -130,17 +130,20 @@ export async function saveSenderIntent(
 }
 
 /**
- * Where the alias delivers, as the saved reply names it: "this chat" when
- * the answer was sent there, else the chat's title (an alias made in a DM
+ * Where the alias delivers, as a message sent in `currentChatId` names it:
+ * "this chat" when that is the delivery chat, else the chat's title (an alias made in a DM
  * for a group delivers to the group).
  */
-async function deliveryChatName(
-  ctx: Context,
+export async function deliveryChatName(
+  currentChatId: number | undefined,
   db: ReturnType<typeof getDb>,
   chatId: bigint,
   messages: Messages,
 ): Promise<string> {
-  if (ctx.chat && BigInt(ctx.chat.id) === chatId) return messages.senderIntent.thisChat;
+  if (currentChatId !== undefined && BigInt(currentChatId) === chatId) {
+    return messages.senderIntent.thisChat;
+  }
   const chat = await findChatById(db, chatId).catch(() => null);
-  return chat?.title ? `<b>${escapeHtml(chat.title)}</b>` : messages.senderIntent.thisChat;
+  // Unknown title: never "this chat", which here is not where mail goes.
+  return chat?.title ? `<b>${escapeHtml(chat.title)}</b>` : messages.senderIntent.aliasChat;
 }

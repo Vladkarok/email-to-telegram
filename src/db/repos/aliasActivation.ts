@@ -380,3 +380,112 @@ export async function listAliasActivationForOwner(db: Db, userId: bigint) {
     .where(eq(emailAddresses.createdBy, userId))
     .orderBy(asc(aliasActivation.aliasId));
 }
+
+/** The reminder goes out this long after a user's first alias was created… */
+export const ACTIVATION_NUDGE_AFTER_HOURS = 48;
+/** …and never for a first alias older than this (no reminders for old accounts). */
+export const ACTIVATION_NUDGE_MAX_AGE_DAYS = 7;
+
+/**
+ * SQL fragment: true while no mail from any of the user's aliases reached
+ * the bot (a delivery log of any outcome, the working marker, or accepted
+ * mail in the usage counters, which outlive deleted aliases) and no bounce
+ * notice went out for any of them.
+ */
+function noMailOrNoticeFor(userId: ReturnType<typeof sql>) {
+  return sql`not exists (
+      select 1 from email_addresses e2
+      left join alias_activation a on a.alias_id = e2.id
+      where e2.created_by = ${userId}
+        and (a.first_delivered_at is not null or a.sent_at is not null
+             or exists (select 1 from delivery_logs dl where dl.email_address_id = e2.id))
+    )
+    and not exists (
+      select 1 from user_usage_months um
+      where um.user_id = ${userId} and um.delivered_count > 0
+    )`;
+}
+
+export interface ActivationNudgeCandidate {
+  userId: bigint;
+  locale: string | null;
+  aliasId: string;
+  fullAddress: string;
+  chatId: bigint;
+  ruleCount: number;
+}
+
+/**
+ * Users due the one reminder: never reminded, with a DM open with the bot,
+ * whose first alias (of any status) is still active and between 48 h and
+ * 7 days old, and none of whose aliases has had mail reach the bot (a
+ * delivery log of any outcome) or a bounce notice (that notice already said
+ * what to do).
+ */
+export async function findActivationNudgeCandidates(
+  db: Db,
+  limit: number,
+): Promise<ActivationNudgeCandidate[]> {
+  const result = await db.execute(sql`
+    with first_alias as (
+      select distinct on (e.created_by)
+        e.created_by as user_id, e.id, e.full_address, e.chat_id, e.created_at, e.status
+      from email_addresses e
+      where e.created_by in (
+        select created_by from email_addresses
+        where created_at > now() - make_interval(days => ${ACTIVATION_NUDGE_MAX_AGE_DAYS})
+      )
+      order by e.created_by, e.created_at, e.id
+    )
+    select f.user_id::text as user_id, u.locale, f.id as alias_id, f.full_address,
+      f.chat_id::text as chat_id,
+      (select count(*) from allow_rules r where r.email_address_id = f.id)::int as rule_count
+    from first_alias f
+    join users u on u.id = f.user_id
+    where f.status = 'active'
+      and u.activation_nudged_at is null
+      and f.created_at <= now() - make_interval(hours => ${ACTIVATION_NUDGE_AFTER_HOURS})
+      and f.created_at > now() - make_interval(days => ${ACTIVATION_NUDGE_MAX_AGE_DAYS})
+      and exists (
+        select 1 from chats c where c.id = f.user_id and c.type = 'private' and c.is_active
+      )
+      and ${noMailOrNoticeFor(sql.raw("f.user_id"))}
+    order by f.created_at
+    limit ${limit}
+  `);
+  return rowsOf<{
+    user_id: string;
+    locale: string | null;
+    alias_id: string;
+    full_address: string;
+    chat_id: string;
+    rule_count: number;
+  }>(result).map((row) => ({
+    userId: BigInt(row.user_id),
+    locale: row.locale,
+    aliasId: row.alias_id,
+    fullAddress: row.full_address,
+    chatId: BigInt(row.chat_id),
+    ruleCount: Number(row.rule_count),
+  }));
+}
+
+/**
+ * Marks the user reminded, if the alias is still active and still nothing
+ * reached the bot (mail or a notice may have come since the candidates were
+ * read). True for the one caller that set it; the mark is made before the
+ * send, so a crash or a failed send never leads to a second reminder.
+ */
+export async function claimActivationNudge(
+  db: Db,
+  userId: bigint,
+  aliasId: string,
+): Promise<boolean> {
+  const result = await db.execute(sql`
+    update users set activation_nudged_at = now()
+    where id = ${userId} and activation_nudged_at is null
+      and exists (select 1 from email_addresses e where e.id = ${aliasId} and e.status = 'active')
+      and ${noMailOrNoticeFor(sql`${userId}`)}
+  `);
+  return rowCountOf(result) === 1;
+}

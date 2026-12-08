@@ -177,6 +177,7 @@ ${safetyNotes}
       `📧 <code>${fullAddress}</code>\n\nSend your Gmail address. I will allow it and google.com, which sends Gmail's forwarding confirmation code.`,
     appPrompt: (fullAddress: string) =>
       `📧 <code>${fullAddress}</code>\n\nSend the domain the mail comes from, such as <code>github.com</code>, or one exact address. A rule matches the address in the email's From line.`,
+    aliasChat: "the alias's chat",
     thisChat: "this chat",
     invalidEmail: "❌ Send one email address, such as <code>name@example.com</code>.",
     ownSaved: (address: string, sender: string, where: string) =>
@@ -185,6 +186,12 @@ ${safetyNotes}
       `✅ Allowed: <b>${sender}</b> and google.com.\n\n1. In Gmail, open Settings → Forwarding and POP/IMAP and add <code>${address}</code>. The confirmation code will arrive in ${where}.\n2. Forwarded mail keeps its original sender. Allow each sender you forward, such as github.com, with ➕ Add a sender.\n\nTo check now, send a mail from ${sender} to <code>${address}</code>.`,
     appSaved: (address: string, sender: string, where: string) =>
       `✅ Mail from <b>${sender}</b> can now reach <code>${address}</code>. It will arrive in ${where}.`,
+  },
+  activationNudge: {
+    noRules: (address: string) =>
+      `No mail has reached <code>${address}</code> yet. The address rejects all mail until you allow a sender. Who will send to it?`,
+    withRules: (address: string, where: string) =>
+      `No mail has reached <code>${address}</code> yet. To check that it works, send a test from an address you allowed. It will arrive in ${where}.`,
   },
   listemail: {
     noAliasesForChat: "📭 No aliases for this chat.\n\nCreate one with /newemail <name>",
@@ -467,6 +474,7 @@ This bot stores only what's needed to deliver email to your Telegram chats:
 • <b>Delivery logs:</b> per-email metadata (sender, subject, timestamps, byte counts) for retention/quota enforcement
 • <b>Billing records:</b> plan, subscription status, payment references (if applicable)
 • <b>Bounce notices:</b> when mail bounces because no allow rule matches, the sender's domain is kept up to 7 days to offer a one-tap allow
+• <b>Reminder:</b> when the one reminder that no mail has reached your first alias yet was sent
 
 Email bodies and attachments are stored only as long as your plan's retention allows, then purged.
 

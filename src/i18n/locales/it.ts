@@ -183,6 +183,7 @@ ${safetyNotes}
       `📧 <code>${fullAddress}</code>\n\nInvia il tuo indirizzo Gmail. Autorizzerò quello e google.com, da cui Gmail invia il codice di conferma dell'inoltro.`,
     appPrompt: (fullAddress: string) =>
       `📧 <code>${fullAddress}</code>\n\nInvia il dominio da cui arriva la posta, per esempio <code>github.com</code>, oppure un indirizzo esatto. Una regola confronta l'indirizzo nella riga From (Da) dell'email.`,
+    aliasChat: "chat dell'alias",
     thisChat: "questa chat",
     invalidEmail: "❌ Invia un solo indirizzo email, per esempio <code>name@example.com</code>.",
     ownSaved: (address: string, sender: string, where: string) =>
@@ -191,6 +192,12 @@ ${safetyNotes}
       `✅ Autorizzati: <b>${sender}</b> e google.com.\n\n1. In Gmail apri Impostazioni → Inoltro e POP/IMAP e aggiungi <code>${address}</code>. Il codice di conferma arriverà in ${where}.\n2. L'email inoltrata mantiene il mittente originale. Autorizza ogni mittente che inoltri, per esempio github.com, con ➕ Aggiungi un mittente.\n\nPer una prova subito, invia un'email da ${sender} a <code>${address}</code>.`,
     appSaved: (address: string, sender: string, where: string) =>
       `✅ La posta da <b>${sender}</b> ora può raggiungere <code>${address}</code>. Arriverà in ${where}.`,
+  },
+  activationNudge: {
+    noRules: (address: string) =>
+      `Nessuna email è ancora arrivata a <code>${address}</code>. Questo indirizzo rifiuta tutta la posta finché non autorizzi un mittente. Chi scriverà a questo indirizzo?`,
+    withRules: (address: string, where: string) =>
+      `Nessuna email è ancora arrivata a <code>${address}</code>. Per verificare che funzioni, invia una prova da un indirizzo autorizzato. Arriverà in ${where}.`,
   },
   listemail: {
     noAliasesForChat: "📭 Nessun alias per questa chat.\n\nCreane uno con /newemail <name>",
@@ -474,6 +481,7 @@ Questo bot memorizza solo i dati necessari per consegnare email alle tue chat Te
 • <b>Log di consegna:</b> metadati delle email (mittente, oggetto, timestamp, byte) per quote e retention
 • <b>Fatturazione:</b> piano, stato dell'abbonamento, riferimenti di pagamento (se applicabile)
 • <b>Avvisi di rifiuto:</b> quando un'email viene respinta perché nessuna allow rule corrisponde, il dominio del mittente viene conservato fino a 7 giorni per offrire l'autorizzazione con un tocco
+• <b>Promemoria:</b> quando è stato inviato l'unico promemoria che nessuna email è ancora arrivata al tuo primo alias
 
 I corpi delle email e gli allegati vengono conservati solo per la durata prevista dal tuo piano, poi eliminati.
 

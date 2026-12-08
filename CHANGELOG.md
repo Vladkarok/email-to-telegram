@@ -18,6 +18,20 @@ that has been running in production.
 
 ## [Unreleased]
 
+### Added
+
+- One reminder per user, 48 hours after their first alias was created, when
+  no mail has reached any of their aliases and no bounce notice went out. It
+  comes in the user's DM, so only users with a DM open with the bot get
+  it, and only while they can still manage the alias. With no allow rule yet it asks who will send to
+  the alias; with a rule it asks for a test from an allowed address and says
+  which chat the mail will arrive in. It is sent at most once per account,
+  only for a first alias up to 7 days old, and only on the hosted service.
+  Migration `0013` adds `users.activation_nudged_at`; `/export_me` includes
+  it (export schema version 6).
+- `email_to_telegram_activation_nudges_total{result,rules}`: reminders sent,
+  blocked by the user, or failed, by whether the alias had an allow rule.
+
 ## [1.15.0] — 2026-12-08
 
 A new alias asks who will send to it and sets its allow rules, a first

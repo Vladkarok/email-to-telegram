@@ -213,6 +213,13 @@ const senderIntentTotal = new Counter({
   registers: [metricsRegistry],
 });
 
+const activationNudgesTotal = new Counter({
+  name: "email_to_telegram_activation_nudges_total",
+  help: "The one DM per user sent 48 h after their first alias when no mail has reached it and no bounce notice went out, by result (sent, blocked = Telegram refused with 403, the user blocked the bot, failed = another send error; a failed reminder is not retried, so no user ever gets two) and rules (none = the alias has no allow rule yet, some = it has one or more).",
+  labelNames: ["result", "rules"] as const,
+  registers: [metricsRegistry],
+});
+
 const botUpdatesSkippedTotal = new Counter({
   name: "email_to_telegram_bot_updates_skipped_total",
   help: "Telegram updates the bot received but did not handle, by reason: stale = a text message older than STALE_TEXT_UPDATE_MAX_AGE_S (a backlog after an outage); the user has to send it again.",
@@ -389,6 +396,10 @@ const FIRST_RUN_STEPS = ["shown", "tapped"] as const;
 export type FirstRunStep = (typeof FIRST_RUN_STEPS)[number];
 const SENDER_INTENTS = ["own", "gmail", "app"] as const;
 export type SenderIntent = (typeof SENDER_INTENTS)[number];
+const ACTIVATION_NUDGE_RESULTS = ["sent", "blocked", "failed"] as const;
+export type ActivationNudgeResult = (typeof ACTIVATION_NUDGE_RESULTS)[number];
+const ACTIVATION_NUDGE_RULES = ["none", "some"] as const;
+export type ActivationNudgeRules = (typeof ACTIVATION_NUDGE_RULES)[number];
 const SENDER_INTENT_STEPS = ["picked", "saved"] as const;
 export type SenderIntentStep = (typeof SENDER_INTENT_STEPS)[number];
 const DELIVERY_LOST_STAGES: readonly DeliveryLostStage[] = ["initial", "retry", "cleanup"];
@@ -425,6 +436,9 @@ function initializeSeries(): void {
     for (const attempt of ALIAS_NAME_ATTEMPTS) aliasNameAttemptsTotal.inc({ result, attempt }, 0);
   }
   for (const step of FIRST_RUN_STEPS) firstRunTotal.inc({ step }, 0);
+  for (const result of ACTIVATION_NUDGE_RESULTS) {
+    for (const rules of ACTIVATION_NUDGE_RULES) activationNudgesTotal.inc({ result, rules }, 0);
+  }
   for (const choice of SENDER_INTENTS) {
     for (const step of SENDER_INTENT_STEPS) senderIntentTotal.inc({ choice, step }, 0);
   }
@@ -528,6 +542,13 @@ export function recordAliasNameAttempt(result: AliasNameResult, attempt: AliasNa
 
 export function recordFirstRun(step: FirstRunStep): void {
   firstRunTotal.inc({ step });
+}
+
+export function recordActivationNudge(
+  result: ActivationNudgeResult,
+  rules: ActivationNudgeRules,
+): void {
+  activationNudgesTotal.inc({ result, rules });
 }
 
 export function recordSenderIntent(choice: SenderIntent, step: SenderIntentStep): void {

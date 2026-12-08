@@ -25,6 +25,8 @@ import {
   ACTIVATION_TOKEN_TTL_DAYS,
   bounceAwaitsResend,
   claimActivationNotice,
+  claimActivationNudge,
+  findActivationNudgeCandidates,
   clearExpiredActivationTokens,
   consumeActivationToken,
   readActivationGate,
@@ -761,6 +763,130 @@ describe.skipIf(!hasTestDatabase)("first-bounce notice on real Postgres", () => 
       expect(await bounceAwaitsResend(t.db, aliasId)).toBe(true);
       await addRule(aliasId, "gitlab.com");
       expect(await bounceAwaitsResend(t.db, aliasId)).toBe(false);
+    });
+  });
+
+  describe("activation nudge", () => {
+    const due = async () =>
+      (await findActivationNudgeCandidates(t.db, 50)).map((c) => [c.userId, c.aliasId]);
+
+    beforeEach(async () => {
+      // The owners' DMs, as /start registers them.
+      await t.pool.query(
+        `insert into chats (id, title, type) values ($1, 'Owner (DM)', 'private'), ($2, 'Other (DM)', 'private')
+         on conflict (id) do update set type = 'private', is_active = true`,
+        [OWNER.toString(), OTHER_OWNER.toString()],
+      );
+    });
+
+    const addRule = (alias: string, value: string) =>
+      t.pool.query(
+        `insert into allow_rules (email_address_id, match_type, match_value) values ($1, 'domain', $2)`,
+        [alias, value],
+      );
+
+    it("picks a user whose first alias is 2 to 7 days old with no mail and no notice", async () => {
+      const first = await seedAlias({ ageDays: 3 });
+      const later = await seedAlias({ ageDays: 2 });
+      await addRule(first, "github.com");
+      await addRule(later, "gitlab.com"); // another alias's rules are not counted
+      await addRule(later, "gitea.com");
+
+      const [candidate] = await findActivationNudgeCandidates(t.db, 50);
+
+      expect(candidate).toMatchObject({
+        userId: OWNER,
+        aliasId: first,
+        locale: "en",
+        chatId: DM_CHAT,
+        ruleCount: 1,
+      });
+      expect(await due()).toHaveLength(1);
+    });
+
+    it("skips a first alias too young, too old, paused or deleted", async () => {
+      await seedAlias({ ageDays: 1 });
+      await seedAlias({ owner: OTHER_OWNER, ageDays: 8 });
+      expect(await due()).toEqual([]);
+
+      await t.pool.query("delete from email_addresses");
+      await seedAlias({ ageDays: 3, status: "paused" });
+      expect(await due()).toEqual([]);
+
+      // An older deleted alias is the first one: not a new account.
+      await t.pool.query("delete from email_addresses");
+      await seedAlias({ ageDays: 20, status: "deleted" });
+      await seedAlias({ ageDays: 3 });
+      expect(await due()).toEqual([]);
+    });
+
+    it("skips a user with no open DM with the bot", async () => {
+      await seedAlias({ ageDays: 3 });
+      await t.pool.query("update chats set is_active = false where id = $1", [OWNER.toString()]);
+      expect(await due()).toEqual([]);
+    });
+
+    it("skips a user whose mail reached the bot, or who had a bounce notice", async () => {
+      await seedAlias({ ageDays: 3 });
+      const marked = await seedAlias({ ageDays: 1 });
+      await t.pool.query(
+        "insert into alias_activation (alias_id, first_delivered_at) values ($1, now())",
+        [marked],
+      );
+      expect(await due()).toEqual([]);
+
+      await t.pool.query("delete from alias_activation");
+      await t.pool.query("insert into alias_activation (alias_id, sent_at) values ($1, now())", [
+        marked,
+      ]);
+      expect(await due()).toEqual([]);
+
+      // Mail that reached the bot counts even when its delivery failed.
+      await t.pool.query("delete from alias_activation");
+      await seedDelivery(marked, "failed");
+      expect(await due()).toEqual([]);
+
+      // Accepted mail in the usage counters outlives a deleted alias.
+      await t.pool.query("delete from delivery_attempts");
+      await t.pool.query("delete from delivery_logs");
+      expect(await due()).toHaveLength(1);
+      await t.pool.query(
+        "insert into user_usage_months (user_id, month, delivered_count) values ($1, '2026-11', 3)",
+        [OWNER.toString()],
+      );
+      expect(await due()).toEqual([]);
+    });
+
+    it("is claimed once per user, and a claimed user is not picked again", async () => {
+      const aliasId = await seedAlias({ ageDays: 3 });
+
+      expect(await claimActivationNudge(t.db, OWNER, aliasId)).toBe(true);
+      expect(await claimActivationNudge(t.db, OWNER, aliasId)).toBe(false);
+      expect(await due()).toEqual([]);
+    });
+
+    it("is not claimed once mail arrived or the alias was paused after the read", async () => {
+      const aliasId = await seedAlias({ ageDays: 3 });
+      expect(await due()).toHaveLength(1);
+
+      await seedDelivery(aliasId, "succeeded");
+      expect(await claimActivationNudge(t.db, OWNER, aliasId)).toBe(false);
+
+      await t.pool.query("delete from delivery_attempts");
+      await t.pool.query("delete from delivery_logs");
+      await t.pool.query("update email_addresses set status = 'paused' where id = $1", [aliasId]);
+      expect(await claimActivationNudge(t.db, OWNER, aliasId)).toBe(false);
+    });
+
+    it("/export_me includes when the reminder went out", async () => {
+      const aliasId = await seedAlias({ ageDays: 3 });
+      expect((await exportHostedUserData(t.db, OWNER))?.user.activationNudgedAt).toBeNull();
+
+      await claimActivationNudge(t.db, OWNER, aliasId);
+
+      expect((await exportHostedUserData(t.db, OWNER))?.user.activationNudgedAt).toMatch(
+        /^\d{4}-\d{2}-\d{2}T/,
+      );
     });
   });
 
