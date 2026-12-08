@@ -338,6 +338,8 @@ Exemples :
       `📋 Allow rules pour <code>${alias}</code> :\n\n${lines}`,
     removed: (alias: string, value: string) =>
       `✅ Allow rule retirée pour <code>${alias}</code> : ${value}`,
+    resendHint:
+      "Des e-mails pour cet alias ont été renvoyés récemment et n'ont pas été conservés. S'ils venaient de cet expéditeur, demandez-lui de les renvoyer.",
     retryHint: "Envoyez la nouvelle valeur ici.",
     invalidFormat:
       "❌ Format invalide. Utilisez un domaine (ex. <code>github.com</code>) ou un e-mail (ex. <code>user@example.com</code>).",
@@ -551,6 +553,7 @@ Cette action est <b>irréversible</b>. Confirmez pour continuer.`,
       `Impossible d'autoriser <code>${domain}</code> pour <code>${address}</code> : la limite de ${limit} allow rules est atteinte.`,
     addFailed: (address: string, domain: string) =>
       `Impossible d'autoriser <code>${domain}</code> pour <code>${address}</code>.`,
+    resendHint: "L'e-mail renvoyé n'a pas été conservé. Demandez à l'expéditeur de le renvoyer.",
     tryAgainToast: "Impossible d'ajouter la règle. Réessayez.",
   },
   quotaNotice: {

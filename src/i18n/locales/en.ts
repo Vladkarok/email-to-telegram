@@ -335,6 +335,8 @@ Examples:
       `📋 Allow rules for <code>${alias}</code>:\n\n${lines}`,
     removed: (alias: string, value: string) =>
       `✅ Removed allow rule for <code>${alias}</code>: ${value}`,
+    resendHint:
+      "Mail to this alias bounced recently and was not kept. If it came from this sender, ask them to send it again.",
     retryHint: "Send the new value here.",
     invalidFormat:
       "❌ Invalid format. Use a domain (e.g. <code>github.com</code>) or email (e.g. <code>user@example.com</code>).",
@@ -543,6 +545,7 @@ This action <b>cannot be undone</b>. Confirm to proceed.`,
       `Could not allow <code>${domain}</code> for <code>${address}</code>: the limit of ${limit} allow rules is reached.`,
     addFailed: (address: string, domain: string) =>
       `Could not allow <code>${domain}</code> for <code>${address}</code>.`,
+    resendHint: "The bounced mail was not kept. Ask the sender to send it again.",
     tryAgainToast: "Could not add the rule. Try again.",
   },
   quotaNotice: {

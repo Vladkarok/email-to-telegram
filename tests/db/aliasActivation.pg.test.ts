@@ -22,6 +22,8 @@ import { NOTICE_BOUNDS, type NoticeBounds } from "../../src/activation/bounds.js
 import { sql } from "drizzle-orm";
 import { runCleanup } from "../../src/storage/cleanup.js";
 import {
+  ACTIVATION_TOKEN_TTL_DAYS,
+  bounceAwaitsResend,
   claimActivationNotice,
   clearExpiredActivationTokens,
   consumeActivationToken,
@@ -701,6 +703,57 @@ describe.skipIf(!hasTestDatabase)("first-bounce notice on real Postgres", () => 
         kind: "added",
       });
       expect(await rules(aliasId)).toEqual(["github.com"]);
+    });
+  });
+
+  describe("bounced recently", () => {
+    async function seedActivation(aliasId: string, sentDaysAgo: number | null, delivered = false) {
+      await t.pool.query(
+        `insert into alias_activation (alias_id, sent_at, first_delivered_at)
+         values ($1,
+           case when $2::int is null then null else now() - make_interval(days => $2::int) end,
+           case when $3 then now() else null end)`,
+        [aliasId, sentDaysAgo, delivered],
+      );
+    }
+
+    it("is true while the last notice is within the token lifetime and nothing was delivered", async () => {
+      const aliasId = await seedAlias();
+      await seedActivation(aliasId, 1);
+      expect(await bounceAwaitsResend(t.db, aliasId)).toBe(true);
+    });
+
+    it("is false with no notice, an old notice, or a delivery", async () => {
+      const none = await seedAlias();
+      const unsent = await seedAlias();
+      await seedActivation(unsent, null);
+      const old = await seedAlias();
+      await seedActivation(old, ACTIVATION_TOKEN_TTL_DAYS + 1);
+      const delivered = await seedAlias();
+      await seedActivation(delivered, 1, true);
+
+      const attempted = await seedAlias();
+      await seedActivation(attempted, 1);
+      await seedDelivery(attempted, "succeeded");
+
+      for (const aliasId of [none, unsent, old, delivered, attempted]) {
+        expect(await bounceAwaitsResend(t.db, aliasId)).toBe(false);
+      }
+    });
+
+    it("holds for the first rule added since the notice, not the second", async () => {
+      const aliasId = await seedAlias();
+      await seedActivation(aliasId, 1);
+      const addRule = (value: string) =>
+        t.pool.query(
+          "insert into allow_rules (email_address_id, match_type, match_value) values ($1, 'domain', $2)",
+          [aliasId, value],
+        );
+
+      await addRule("github.com");
+      expect(await bounceAwaitsResend(t.db, aliasId)).toBe(true);
+      await addRule("gitlab.com");
+      expect(await bounceAwaitsResend(t.db, aliasId)).toBe(false);
     });
   });
 

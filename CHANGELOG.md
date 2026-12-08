@@ -18,6 +18,14 @@ that has been running in production.
 
 ## [Unreleased]
 
+### Changed
+
+- After a new allow rule is added with the one-tap button on a bounce notice,
+  or by hand (`/allow`, the add-rule prompt, a quick pick) as the first rule
+  since a bounce notice for that alias went out in the last 7 days, with
+  nothing delivered, the reply adds that the bounced mail was not kept and
+  the sender has to send it again.
+
 ## [1.14.0] — 2026-12-08
 
 Postgres 18, and fixes to the bot's name prompts and chat menus.

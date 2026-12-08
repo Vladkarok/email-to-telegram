@@ -163,7 +163,7 @@ describe("one-tap allow button", () => {
       expected: { chatId: OWNER, routingVersion: 2 },
     });
     expect(c.reply).toHaveBeenCalledWith(
-      "Added an allow rule for <code>inbox@mail.example.com</code>: <code>github.com</code>. It allows every address at <code>github.com</code>.",
+      "Added an allow rule for <code>inbox@mail.example.com</code>: <code>github.com</code>. It allows every address at <code>github.com</code>.\n\nThe bounced mail was not kept. Ask the sender to send it again.",
       { parse_mode: "HTML" },
     );
     // The spent one-tap button leaves the notice; "Allow rules" stays, and
