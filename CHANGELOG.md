@@ -20,6 +20,9 @@ that has been running in production.
 
 ### Fixed
 
+- `/resumeemail` no longer says mail will be delivered again when the alias
+  allows no sender. It says the address rejects all mail until a sender is
+  allowed and asks who will send to it.
 - In a group, the name, allow-rule, label and "who will send to it?"
   prompts now say to send the answer as a reply to the prompt. A bot in
   Telegram's privacy mode (the default) never receives a plain message in a
