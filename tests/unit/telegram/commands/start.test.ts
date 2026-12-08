@@ -1,4 +1,5 @@
 import { beforeEach, describe, it, expect, vi } from "vitest";
+import type { InlineKeyboard } from "grammy";
 import { helpHandler } from "../../../../src/telegram/commands/help.js";
 import { createMockCtx } from "../../../helpers/mockContext.js";
 
@@ -16,9 +17,15 @@ vi.mock("../../../../src/db/repos/chats.js", () => ({
 }));
 
 const mockUpsertUser = vi.fn();
+const mockFindUserById = vi.fn().mockResolvedValue(null);
 vi.mock("../../../../src/db/repos/users.js", () => ({
   upsertUser: (...args: unknown[]): unknown => mockUpsertUser(...args),
-  findUserById: vi.fn().mockResolvedValue(null),
+  findUserById: (...args: unknown[]): unknown => mockFindUserById(...args),
+}));
+
+const mockGetAccessibleChats = vi.fn().mockResolvedValue([]);
+vi.mock("../../../../src/telegram/authorization.js", () => ({
+  getAccessibleChats: (...args: unknown[]): unknown => mockGetAccessibleChats(...args),
 }));
 
 const mockEnsurePersonalOrganizationForUserWithOnboardingLimit = vi.fn();
@@ -29,6 +36,16 @@ vi.mock("../../../../src/abuse/hostedOnboarding.js", () => ({
   HostedOnboardingRateLimitError: MockHostedOnboardingRateLimitError,
   ensureUserWithOnboardingLimit: (...args: unknown[]): unknown =>
     mockEnsurePersonalOrganizationForUserWithOnboardingLimit(...args),
+}));
+
+const mockCountActiveAliasesByUser = vi.fn().mockResolvedValue(0);
+vi.mock("../../../../src/db/repos/aliases.js", () => ({
+  countActiveAliasesByUser: (...args: unknown[]): unknown => mockCountActiveAliasesByUser(...args),
+}));
+
+const mockSendChatSelectionMenu = vi.fn().mockResolvedValue(undefined);
+vi.mock("../../../../src/telegram/menu/chatMenu.js", () => ({
+  sendChatSelectionMenu: (...args: unknown[]): unknown => mockSendChatSelectionMenu(...args),
 }));
 
 const { startHandler } = await import("../../../../src/telegram/commands/start.js");
@@ -54,16 +71,56 @@ describe("/start command", () => {
     });
   });
 
-  it("in private chat: registers DM and shows chat selection", async () => {
+  it("first run in a DM: one message with the privacy line and one Create button", async () => {
     const ctx = createMockCtx({ chatType: "private" });
     await startHandler(ctx);
     expect(mockUpsertChat).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ id: 123456789n, type: "private" }),
     );
-    expect(ctx.reply).toHaveBeenCalled();
-    const firstCall = (ctx.reply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as unknown;
-    expect(String(firstCall)).toMatch(/Welcome|manage/i);
+    expect(mockCountActiveAliasesByUser).toHaveBeenCalledWith(expect.anything(), 123456789n);
+    expect(mockSendChatSelectionMenu).not.toHaveBeenCalled();
+    const calls = (ctx.reply as ReturnType<typeof vi.fn>).mock.calls;
+    expect(calls).toHaveLength(1);
+    const [text, options] = calls[0] as [string, { reply_markup: InlineKeyboard }];
+    expect(text).toMatch(/^Welcome!/);
+    expect(text).toContain("/privacy");
+    expect(options.reply_markup.inline_keyboard).toEqual([
+      [{ text: "📧 Create my first address", callback_data: "fa" }],
+    ]);
+  });
+
+  it("first run uses the language picked with /language", async () => {
+    mockFindUserById.mockResolvedValueOnce({ id: 123456789n, locale: "fr" });
+    const ctx = createMockCtx({ chatType: "private", languageCode: "en" });
+    await startHandler(ctx);
+    const [text] = (ctx.reply as ReturnType<typeof vi.fn>).mock.calls[0] as [string];
+    expect(text).toMatch(/^Bienvenue/);
+  });
+
+  it("no alias but a group to manage: chat menu, not the first-run welcome", async () => {
+    mockGetAccessibleChats.mockResolvedValueOnce([
+      { id: 123456789n, type: "private" },
+      { id: -100123n, type: "supergroup" },
+    ]);
+    const ctx = createMockCtx({ chatType: "private" });
+    await startHandler(ctx);
+    expect(mockSendChatSelectionMenu).toHaveBeenCalled();
+    expect(String((ctx.reply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0])).not.toMatch(
+      /^Welcome!/,
+    );
+  });
+
+  it("returning user with an alias: chat menu, then the privacy line", async () => {
+    mockCountActiveAliasesByUser.mockResolvedValueOnce(2);
+    const ctx = createMockCtx({ chatType: "private" });
+    await startHandler(ctx);
+    expect(mockSendChatSelectionMenu).toHaveBeenCalledWith(ctx, expect.anything(), {
+      welcome: true,
+    });
+    const calls = (ctx.reply as ReturnType<typeof vi.fn>).mock.calls;
+    expect(calls).toHaveLength(1);
+    expect(String(calls[0]?.[0])).toContain("/privacy");
   });
 
   it("in hosted mode: onboards user and registers DM chat", async () => {

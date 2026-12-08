@@ -18,6 +18,18 @@ that has been running in production.
 
 ## [Unreleased]
 
+### Changed
+
+- `/start` in a DM by a user with no alias and no group to manage is one
+  message with one button, 📧 Create my first address, which opens the name
+  prompt for the DM. Before, it showed the chat list, then the chat's menu,
+  then 📧 New Email. Everyone else still gets the chat list.
+
+### Added
+
+- `email_to_telegram_first_run_total{step}`: those welcomes shown and their
+  Create button tapped.
+
 ## [1.14.0] — 2026-12-08
 
 Postgres 18, and fixes to the bot's name prompts and chat menus.

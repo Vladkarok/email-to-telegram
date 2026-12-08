@@ -7,7 +7,8 @@ import {
   assertHostedChatReady,
   assertHostedAliasReady,
 } from "./middleware/authorization.js";
-import { startHandler } from "./commands/start.js";
+import { isFirstRun, startHandler } from "./commands/start.js";
+import { recordFirstRun } from "../observability/metrics.js";
 import {
   newemailHandler,
   createEmailAlias,
@@ -52,6 +53,7 @@ import {
   CB_CHAT_SELECTION,
   CB_NEW_CANCEL,
   CB_NEW_CANCEL_LEGACY,
+  CB_FIRST_ALIAS,
   CB_BILLING_UPGRADE,
   CB_BILLING_PORTAL,
   CB_CHAT_MENU,
@@ -96,7 +98,11 @@ import {
 import { portalHandler, portalCallbackHandler } from "./commands/portal.js";
 import { chatMemberHandler } from "./handlers/chatMember.js";
 import { migrateToChatIdHandler, migrateFromChatIdHandler } from "./chatMigration.js";
-import { editChatSelectionMenu, editChatManagementMenu } from "./menu/chatMenu.js";
+import {
+  editChatSelectionMenu,
+  editChatManagementMenu,
+  sendChatSelectionMenu,
+} from "./menu/chatMenu.js";
 import {
   editAliasListMenu,
   editAliasDetailMenu,
@@ -304,6 +310,33 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
       topicInTargetChat(ctx.callbackQuery.message, chatId),
       "edit",
     );
+  });
+
+  // fa — first-run /start: the name prompt for this DM
+  bot.callbackQuery(CB_FIRST_ALIAS, async (ctx) => {
+    if (!ctx.from || ctx.chat?.type !== "private") {
+      await ctx.answerCallbackQuery();
+      return;
+    }
+    const chatId = BigInt(ctx.chat.id);
+    if (!(await assertHostedChatReady(ctx, chatId))) return;
+    if (!(await assertChatAccess(ctx, chatId, { fresh: true }))) return;
+    await ctx.answerCallbackQuery();
+    const pending = getPending(ctx.from.id);
+    // A second tap on the same welcome: its name prompt is already open.
+    if (pending?.action === "newemail" && pending.chatId === chatId) return;
+    // The welcome keeps its text (with the privacy line); only the button goes.
+    await ctx.editMessageReplyMarkup().catch(() => {});
+    const db = getDb();
+    // An older welcome tapped after the user made an alias or joined a group.
+    if (!(await isFirstRun(db, ctx.api, ctx.from.id))) {
+      await sendChatSelectionMenu(ctx, db);
+      return;
+    }
+    recordFirstRun("tapped");
+    const chat = await findChatById(db, chatId);
+    const chatTitle = chat?.title ?? `Chat ${chatId}`;
+    await promptForEmailAliasName(ctx, chatId, chatTitle, null, "reply");
   });
 
   // ns:{chatId} — skip (random alias)

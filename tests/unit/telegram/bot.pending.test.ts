@@ -19,9 +19,11 @@ vi.mock("../../../src/telegram/session.js", async (importOriginal) => ({
 
 const mockCanManageAlias = vi.fn().mockResolvedValue(true);
 const mockCanManageChat = vi.fn().mockResolvedValue(true);
+const mockGetAccessibleChats = vi.fn().mockResolvedValue([]);
 vi.mock("../../../src/telegram/authorization.js", () => ({
   canManageAlias: (...args: unknown[]): unknown => mockCanManageAlias(...args),
   canManageChat: (...args: unknown[]): unknown => mockCanManageChat(...args),
+  getAccessibleChats: (...args: unknown[]): unknown => mockGetAccessibleChats(...args),
 }));
 
 const mockHasActiveHostedOrganization = vi.fn().mockResolvedValue(true);
@@ -33,7 +35,9 @@ const mockFindAliasById = vi.fn();
 const mockFindChatById = vi.fn();
 const mockUpdateAliasStatus = vi.fn();
 const mockUpdateAliasLabel = vi.fn();
+const mockCountActiveAliasesByUser = vi.fn().mockResolvedValue(0);
 vi.mock("../../../src/db/repos/aliases.js", () => ({
+  countActiveAliasesByUser: (...args: unknown[]): unknown => mockCountActiveAliasesByUser(...args),
   findAliasById: (...args: unknown[]): unknown => mockFindAliasById(...args),
   updateAliasStatus: (...args: unknown[]): unknown => mockUpdateAliasStatus(...args),
   updateAliasLabel: (...args: unknown[]): unknown => mockUpdateAliasLabel(...args),
@@ -121,6 +125,9 @@ const mockEditMessageText = vi
 const mockReply = vi.spyOn(Context.prototype, "reply").mockResolvedValue({} as never);
 const mockDeleteMessage = vi
   .spyOn(Context.prototype, "deleteMessage")
+  .mockResolvedValue(true as never);
+const mockEditReplyMarkup = vi
+  .spyOn(Context.prototype, "editMessageReplyMarkup")
   .mockResolvedValue(true as never);
 
 function buildCallbackUpdate(
@@ -535,6 +542,79 @@ describe("pending text flow", () => {
       mockGetPending.mockReturnValue({ ...laterPrompt, promptMessageId: 1 });
       await bot.handleUpdate(buildCallbackUpdate("nc:123", group) as never);
       expect(mockClearPending).toHaveBeenCalledWith(123);
+    });
+  });
+
+  describe("fa: first-run Create button", () => {
+    it("in a DM drops the button and sends the name prompt for that DM", async () => {
+      mockFindChatById.mockResolvedValueOnce({ id: 123n, title: "Test (DM)" });
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate("fa") as never);
+
+      expect(mockCanManageChat).toHaveBeenCalled();
+      expect(mockAnswerCallbackQuery).toHaveBeenCalled();
+      expect(mockEditReplyMarkup).toHaveBeenCalledWith();
+      expect(mockPromptForEmailAliasName).toHaveBeenCalledWith(
+        expect.anything(),
+        123n,
+        "Test (DM)",
+        null,
+        "reply",
+      );
+    });
+
+    it("ignores a second tap while that DM's prompt is open", async () => {
+      mockGetPending.mockReturnValueOnce({ action: "newemail", chatId: 123n, promptChatId: 123 });
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate("fa") as never);
+
+      expect(mockAnswerCallbackQuery).toHaveBeenCalled();
+      expect(mockPromptForEmailAliasName).not.toHaveBeenCalled();
+    });
+
+    it("still prompts when another kind of prompt is pending in the DM", async () => {
+      mockGetPending.mockReturnValueOnce({ action: "allowrule", aliasId: "a-1", promptChatId: 123 });
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate("fa") as never);
+
+      expect(mockPromptForEmailAliasName).toHaveBeenCalled();
+    });
+
+    it("an old welcome tapped after the user made an alias opens the chat list", async () => {
+      mockCountActiveAliasesByUser.mockResolvedValueOnce(1);
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate("fa") as never);
+
+      expect(mockPromptForEmailAliasName).not.toHaveBeenCalled();
+      expect(mockReply).toHaveBeenCalled();
+    });
+
+    it("in a group only answers the tap", async () => {
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(
+        buildCallbackUpdate("fa", { id: GROUP_CHAT, type: "supergroup" }) as never,
+      );
+
+      expect(mockAnswerCallbackQuery).toHaveBeenCalledWith();
+      expect(mockCanManageChat).not.toHaveBeenCalled();
+      expect(mockPromptForEmailAliasName).not.toHaveBeenCalled();
+    });
+
+    it("goes through the hosted account guard", async () => {
+      mockHasActiveHostedOrganization.mockResolvedValueOnce(false);
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate("fa") as never);
+
+      expect(mockAnswerCallbackQuery).toHaveBeenCalledWith(
+        expect.stringMatching(/hosted account inactive/i),
+      );
+      expect(mockPromptForEmailAliasName).not.toHaveBeenCalled();
     });
   });
 

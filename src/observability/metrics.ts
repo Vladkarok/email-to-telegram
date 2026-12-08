@@ -199,6 +199,13 @@ const aliasNameAttemptsTotal = new Counter({
   registers: [metricsRegistry],
 });
 
+const firstRunTotal = new Counter({
+  name: "email_to_telegram_first_run_total",
+  help: "/start in a DM by a user with no alias and no group to manage, counted on every such /start: shown = the welcome with one Create button was sent, tapped = the user tapped it and got the name prompt. Aliases created from that prompt count in email_to_telegram_alias_name_attempts_total.",
+  labelNames: ["step"] as const,
+  registers: [metricsRegistry],
+});
+
 const botUpdatesSkippedTotal = new Counter({
   name: "email_to_telegram_bot_updates_skipped_total",
   help: "Telegram updates the bot received but did not handle, by reason: stale = a text message older than STALE_TEXT_UPDATE_MAX_AGE_S (a backlog after an outage); the user has to send it again.",
@@ -371,6 +378,8 @@ const ALIAS_NAME_RESULTS = ["created", "rejected", "failed"] as const;
 export type AliasNameResult = (typeof ALIAS_NAME_RESULTS)[number];
 const ALIAS_NAME_ATTEMPTS = ["first", "retry"] as const;
 export type AliasNameAttempt = (typeof ALIAS_NAME_ATTEMPTS)[number];
+const FIRST_RUN_STEPS = ["shown", "tapped"] as const;
+export type FirstRunStep = (typeof FIRST_RUN_STEPS)[number];
 const DELIVERY_LOST_STAGES: readonly DeliveryLostStage[] = ["initial", "retry", "cleanup"];
 const BOT_UPDATE_SKIP_REASONS: readonly BotUpdateSkipReason[] = ["stale"];
 
@@ -404,6 +413,7 @@ function initializeSeries(): void {
   for (const result of ALIAS_NAME_RESULTS) {
     for (const attempt of ALIAS_NAME_ATTEMPTS) aliasNameAttemptsTotal.inc({ result, attempt }, 0);
   }
+  for (const step of FIRST_RUN_STEPS) firstRunTotal.inc({ step }, 0);
 }
 
 initializeSeries();
@@ -500,6 +510,10 @@ export function recordActivationAllow(result: ActivationAllowResult): void {
 
 export function recordAliasNameAttempt(result: AliasNameResult, attempt: AliasNameAttempt): void {
   aliasNameAttemptsTotal.inc({ result, attempt });
+}
+
+export function recordFirstRun(step: FirstRunStep): void {
+  firstRunTotal.inc({ step });
 }
 
 export function recordBotUpdateSkipped(reason: BotUpdateSkipReason): void {
