@@ -19,7 +19,7 @@ import { listAliasActivationForOwner } from "../db/repos/aliasActivation.js";
 
 type Db = NodePgDatabase<typeof schema>;
 
-export const EXPORT_SCHEMA_VERSION = 5;
+export const EXPORT_SCHEMA_VERSION = 6;
 
 export interface UserExport {
   schemaVersion: number;
@@ -29,6 +29,8 @@ export interface UserExport {
     username: string | null;
     planCode: string;
     subscriptionStatus: string;
+    /** When the one "no mail has reached your alias yet" reminder went out. */
+    activationNudgedAt: string | null;
     createdAt: string;
     updatedAt: string;
   };
@@ -177,6 +179,7 @@ export async function exportHostedUserData(
       username: users.username,
       planCode: users.planCode,
       subscriptionStatus: users.subscriptionStatus,
+      activationNudgedAt: users.activationNudgedAt,
       createdAt: users.createdAt,
       updatedAt: users.updatedAt,
     })
@@ -225,6 +228,7 @@ export async function exportHostedUserData(
       username: user.username,
       planCode: user.planCode,
       subscriptionStatus: user.subscriptionStatus,
+      activationNudgedAt: user.activationNudgedAt ? user.activationNudgedAt.toISOString() : null,
       createdAt: user.createdAt.toISOString(),
       updatedAt: user.updatedAt.toISOString(),
     },

@@ -28,6 +28,8 @@ export const users = pgTable(
     currentPeriodStart: timestamp("current_period_start", { withTimezone: true }),
     currentPeriodEnd: timestamp("current_period_end", { withTimezone: true }),
     paidThroughAt: timestamp("paid_through_at", { withTimezone: true }),
+    /** When the one "no mail has reached your alias yet" reminder went out. */
+    activationNudgedAt: timestamp("activation_nudged_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

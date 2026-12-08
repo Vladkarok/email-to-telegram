@@ -31,6 +31,7 @@ import {
   hasHostedManualBillingOperation,
 } from "./startup/hostedManualBilling.js";
 import { dispatchOperatorCommand } from "./cli/dispatcher.js";
+import { runActivationNudges } from "./activation/nudge.js";
 import { createShutdown } from "./startup/shutdown.js";
 
 async function main() {
@@ -162,6 +163,13 @@ async function main() {
         probeDirs: [config.attachmentDir, config.rawEmailDir],
       }).catch((err: unknown) => {
         logger.error({ err }, "uptime check error");
+      });
+    }),
+
+    // Remind users whose first alias got no mail in 48 h, hourly
+    schedule("23 * * * *", () => {
+      runActivationNudges(getDb(), getApi()).catch((err: unknown) => {
+        logger.error({ err }, "activation nudge error");
       });
     }),
   ];

@@ -292,7 +292,7 @@ describe("exportHostedUserData", () => {
 
     const result = await exportHostedUserData(db, 1n, new Date("2026-10-02T00:00:00.000Z"));
 
-    expect(result!.schemaVersion).toBe(5);
+    expect(result!.schemaVersion).toBe(6);
     expect(result!.aliasActivation).toEqual([
       {
         aliasId: "alias-live",

@@ -37,6 +37,8 @@ Depending on your settings and message content, the hosted service may process:
   sender domain of the bounced message, kept up to 7 days to offer the
   one-tap allow in the bounce notice, plus when notices were sent and when the
   alias first delivered mail (no sender addresses, subjects or bodies)
+- when the one reminder was sent that no mail has reached your first alias
+  yet (sent at most once per account, 48 hours after that alias was created)
 - billing identifiers from the chosen payment provider, once managed billing
   is implemented (to be implemented)
 - manual payment references and operator billing notes when a hosted plan is
@@ -170,7 +172,8 @@ pages.
 Hosted account owners can self-serve a basic export of account metadata,
 aliases, allow rules, custom domains, per-row delivery metadata, delivery
 attempts, attachment manifest, usage counters, storage usage, manual billing
-events, and bounce-notice state per alias (the one-tap token is redacted) by
+events, bounce-notice state per alias (the one-tap token is redacted), and
+when the no-mail-yet reminder was sent, by
 running `/export_me` in a DM with the bot. The bot replies
 with a JSON file built from your live data. There is a 60-second cooldown
 per user.
