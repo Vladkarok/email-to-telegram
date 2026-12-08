@@ -164,7 +164,7 @@ ${safetyNotes}
     nameCooldown:
       "❌ Цю назву нещодавно видалив інший користувач, вона тимчасово недоступна. Спробуйте пізніше або оберіть іншу назву.",
     created: (fullAddress: string, chatNote: string) =>
-      `✅ Email-аліас створено!\n\n📧 <code>${fullAddress}</code>${chatNote}\n\nНа цей аліас доходять листи лише від дозволених відправників. Правило звіряється з адресою в полі From листа.\n\nАвтоматичне пересилання з Gmail зберігає початкового відправника. Спершу дозвольте google.com, щоб дійшов код підтвердження від Gmail, потім дозвольте кожного відправника, чию пошту пересилаєте, наприклад github.com.\n\nНатисніть швидкий варіант або додайте власний домен:`,
+      `✅ Email-аліас створено!\n\n📧 <code>${fullAddress}</code>${chatNote}\n\nНа цю адресу доходять листи лише від дозволених відправників. Хто писатиме на неї?`,
     deliveringTo: (chatTitle: string) => `\nДоставка в: <b>${chatTitle}</b>`,
     aliasLimitReached: (used: number | undefined, limit: number, more: string) =>
       `📦 Досягнуто ліміт плану: використано аліасів ${used ?? limit}/${limit}. ${more}`,
@@ -173,6 +173,29 @@ ${safetyNotes}
     cancelledToast: "Скасовано.",
     invalidAllowFormat:
       "❌ Невірний формат. Введіть домен (наприклад <code>github.com</code>) або email (наприклад <code>user@example.com</code>).",
+  },
+  senderIntent: {
+    question: (fullAddress: string) =>
+      `📧 <code>${fullAddress}</code>\n\nНа цю адресу доходять листи лише від дозволених відправників. Хто писатиме на неї?`,
+    ownButton: "✉️ Моя власна адреса",
+    gmailButton: "↪️ Пересилання з Gmail",
+    appButton: "🌐 Сервіс або застосунок",
+    backButton: "‹ Назад",
+    addSenderButton: "➕ Додати відправника",
+    ownPrompt: (fullAddress: string) =>
+      `📧 <code>${fullAddress}</code>\n\nНадішліть адресу, з якої писатимете, наприклад <code>name@proton.me</code>.`,
+    gmailPrompt: (fullAddress: string) =>
+      `📧 <code>${fullAddress}</code>\n\nНадішліть свою адресу Gmail. Я дозволю її та google.com, звідки Gmail надсилає код підтвердження пересилання.`,
+    appPrompt: (fullAddress: string) =>
+      `📧 <code>${fullAddress}</code>\n\nНадішліть домен, з якого приходить пошта, наприклад <code>github.com</code>, або одну точну адресу. Правило звіряється з адресою в полі From листа.`,
+    thisChat: "цей чат",
+    invalidEmail: "❌ Надішліть одну адресу, наприклад <code>name@example.com</code>.",
+    ownSaved: (address: string, sender: string, where: string) =>
+      `✅ Листи від <b>${sender}</b> тепер доходять на <code>${address}</code>.\n\nНадішліть тестовий лист з ${sender} на цю адресу. Він прийде в ${where}.`,
+    gmailSaved: (address: string, sender: string, where: string) =>
+      `✅ Дозволено: <b>${sender}</b> і google.com.\n\n1. У Gmail відкрийте Налаштування → Пересилання та POP/IMAP і додайте <code>${address}</code>. Код підтвердження прийде в ${where}.\n2. Пересланий лист зберігає початкового відправника. Дозвольте кожного відправника, чию пошту пересилаєте, наприклад github.com, кнопкою ➕ Додати відправника.\n\nЩоб перевірити зараз, надішліть лист з ${sender} на <code>${address}</code>.`,
+    appSaved: (address: string, sender: string, where: string) =>
+      `✅ Листи від <b>${sender}</b> тепер доходять на <code>${address}</code> і прийдуть в ${where}.`,
   },
   listemail: {
     noAliasesForChat: "📭 У цьому чаті немає аліасів.\n\nСтворіть один командою /newemail <name>",

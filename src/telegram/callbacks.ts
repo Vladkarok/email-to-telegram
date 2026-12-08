@@ -189,6 +189,21 @@ export const CB_ALIAS_LABEL_CANCEL = {
   build: (aliasId: string): string => `alx:${aliasId}`,
 } as const;
 
+/**
+ * Answer to "who will send to this address?" on the alias-created message —
+ * si:{aliasId}:{o|g|a} (my own address, Gmail forwarding, a service or app)
+ */
+export const CB_SENDER_INTENT = {
+  pattern: /^si:([0-9a-f-]{36}):([oga])$/,
+  build: (aliasId: string, choice: "o" | "g" | "a"): string => `si:${aliasId}:${choice}`,
+} as const;
+
+/** Back from a sender-intent prompt to the question — sb:{aliasId} */
+export const CB_SENDER_INTENT_BACK = {
+  pattern: /^sb:([0-9a-f-]{36})$/,
+  build: (aliasId: string): string => `sb:${aliasId}`,
+} as const;
+
 /** Quick-add allow domain — qa:{aliasId}:{domain} */
 export const CB_QUICK_ALLOW = {
   pattern: /^qa:([0-9a-f-]{36}):(.+)$/,

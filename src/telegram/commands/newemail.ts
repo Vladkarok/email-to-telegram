@@ -1,8 +1,6 @@
 import { InlineKeyboard } from "grammy";
 import {
   CB_BILLING_UPGRADE,
-  CB_ALIAS_DETAIL,
-  CB_QUICK_ALLOW,
   CB_ADD_RULE,
   CB_SKIP_ALIAS,
   CB_NEW_CANCEL,
@@ -22,40 +20,27 @@ import { ALIAS_IMPERSONATION_MESSAGE } from "../../abuse/aliasImpersonationGuard
 import { createAliasForChat, type AliasCreationResult } from "../../aliases/creation.js";
 import { DEFAULT_LOCALE, getMessages, resolveLocale, type Locale } from "../../i18n/index.js";
 import { recordAliasNameAttempt, type AliasNameAttempt } from "../../observability/metrics.js";
+import { buildSenderIntentKeyboard } from "../senderIntent.js";
 
 /**
- * Quick-pick allow-rule domains shown right after alias creation. google.com
- * comes first: Gmail's forwarding confirmation is sent from it, and the
- * creation message tells users to allow it before turning forwarding on.
+ * Quick-pick allow-rule domains on the add-rule prompt. google.com comes
+ * first: Gmail's forwarding confirmation is sent from it. No gmail.com: it
+ * would let every Gmail user write to the alias, and forwarded mail keeps
+ * its original sender, so it does not help forwarding either.
  */
-const QUICK_ALLOW_DOMAINS = ["google.com", "github.com", "gmail.com"] as const;
+const QUICK_ALLOW_DOMAINS = ["google.com", "github.com"] as const;
 
 export function buildQuickAllowKeyboard(
   aliasId: string,
-  returnTo: "detail" | "rules" = "detail",
   locale: Locale = DEFAULT_LOCALE,
 ): InlineKeyboard {
   const messages = getMessages(locale);
   const keyboard = new InlineKeyboard();
   for (const domain of QUICK_ALLOW_DOMAINS) {
-    const callback =
-      returnTo === "rules"
-        ? CB_QUICK_ALLOW_RULES.build(aliasId, domain)
-        : CB_QUICK_ALLOW.build(aliasId, domain);
-    keyboard.text(`🔐 ${domain}`, callback);
+    keyboard.text(`🔐 ${domain}`, CB_QUICK_ALLOW_RULES.build(aliasId, domain));
   }
   keyboard.row().text(messages.newemail.customDomainButton, CB_ADD_RULE.build(aliasId));
   return keyboard;
-}
-
-export function appendAliasManageButton(
-  keyboard: InlineKeyboard,
-  aliasId: string,
-  locale: Locale = DEFAULT_LOCALE,
-): InlineKeyboard {
-  return keyboard
-    .row()
-    .text(getMessages(locale).newemail.manageAliasButton, CB_ALIAS_DETAIL.build(aliasId));
 }
 
 export async function promptForEmailAliasName(
@@ -277,15 +262,9 @@ export async function replyForAliasCreation(
   const chatNote = chatTitle ? messages.newemail.deliveringTo(escapeHtml(chatTitle)) : "";
   const fullAddress = alias.fullAddress;
 
-  const keyboard = appendAliasManageButton(
-    buildQuickAllowKeyboard(alias.id, "detail", locale),
-    alias.id,
-    locale,
-  );
-
   await ctx.reply(messages.newemail.created(fullAddress, chatNote), {
     parse_mode: "HTML",
-    reply_markup: keyboard,
+    reply_markup: buildSenderIntentKeyboard(alias.id, locale),
   });
 }
 

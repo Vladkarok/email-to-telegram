@@ -324,21 +324,29 @@ describe("creation result replies", () => {
     ).toEqual([[en.common.aliasCreationUnavailable]]);
   });
 
-  it("created shows the address, the chat and the quick allow-rule picks", async () => {
+  it("created shows the address, the chat and asks who will send to it", async () => {
     const [[text, opts]] = await replyFor(CREATED);
 
     expect(text).toBe(
       en.newemail.created("alerts@tgmail.example.com", en.newemail.deliveringTo("Test Chat")),
     );
-    expect(text).toContain("Allow google.com first");
+    expect(text).toContain("Who will send to it?");
     const keyboard = opts?.reply_markup?.inline_keyboard ?? [];
-    expect(keyboard[0]?.map((b) => b.text)).toEqual([
-      "🔐 google.com",
-      "🔐 github.com",
-      "🔐 gmail.com",
+    expect(keyboard.map((row) => row.map((b) => b.text))).toEqual([
+      [en.senderIntent.ownButton],
+      [en.senderIntent.gmailButton],
+      [en.senderIntent.appButton],
+      [en.newemail.manageAliasButton],
     ]);
-    // The manage button carries the alias UUID, never the local part.
-    expect(keyboard.flat().map((b) => b.callback_data)).toContain(`am:${ALIAS_ID}`);
+    // Callbacks carry the alias UUID, never the local part.
+    expect(keyboard.flat().map((b) => b.callback_data)).toEqual([
+      `si:${ALIAS_ID}:o`,
+      `si:${ALIAS_ID}:g`,
+      `si:${ALIAS_ID}:a`,
+      `am:${ALIAS_ID}`,
+    ]);
+    // No quick pick that would let every Gmail user in.
+    expect(JSON.stringify(keyboard)).not.toContain("gmail.com");
   });
 
   it("created without a chat title has no delivery note", async () => {

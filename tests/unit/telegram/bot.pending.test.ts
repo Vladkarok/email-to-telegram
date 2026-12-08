@@ -57,6 +57,12 @@ vi.mock("../../../src/telegram/commands/allow.js", () => ({
   addAllowRuleForAlias: (...args: unknown[]): unknown => mockAddAllowRuleForAlias(...args),
 }));
 
+const mockSaveSenderIntent = vi.fn().mockResolvedValue(true);
+vi.mock("../../../src/telegram/senderIntent.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../src/telegram/senderIntent.js")>()),
+  saveSenderIntent: (...args: unknown[]): unknown => mockSaveSenderIntent(...args),
+}));
+
 // The mutation rules run on Postgres in tests/db/aliasOperations.pg.test.ts;
 // the callbacks below pin only the toast and menu for each outcome.
 const mockDeleteAliasAtVersion = vi.fn();
@@ -127,12 +133,22 @@ const {
   assertHostedAliasReady,
   assertHostedChatReady,
 } = await import("../../../src/telegram/bot.js");
-const { destroySessionStore } = await import("../../../src/telegram/session.js");
+const { destroySessionStore, markPromptEnded } = await import("../../../src/telegram/session.js");
 const { metricsRegistry } = await import("../../../src/observability/metrics.js");
 
 async function firstRunCount(step: "shown" | "tapped"): Promise<number> {
   const text = await metricsRegistry.getSingleMetricAsString("email_to_telegram_first_run_total");
   const line = text.split("\n").find((l) => l.includes(`step="${step}"`));
+  return Number(line?.split(" ").pop() ?? 0);
+}
+
+async function senderIntentCount(choice: string, step: string): Promise<number> {
+  const text = await metricsRegistry.getSingleMetricAsString(
+    "email_to_telegram_sender_intent_total",
+  );
+  const line = text
+    .split("\n")
+    .find((l) => l.includes(`choice="${choice}"`) && l.includes(`step="${step}"`));
   return Number(line?.split(" ").pop() ?? 0);
 }
 
@@ -1330,6 +1346,182 @@ describe("pending text flow", () => {
 
       expect(mockAnswerCallbackQuery).toHaveBeenCalledWith("Alias not found.");
       expect(mockEditMessageText).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("si: who will send to this address", () => {
+    const ALIAS = "550e8400-e29b-41d4-a716-446655440000";
+    const en = getMessages("en");
+    type Markup = { inline_keyboard?: Array<Array<{ text: string; callback_data: string }>> };
+
+    beforeEach(() => {
+      mockFindAliasById.mockResolvedValue({
+        id: ALIAS,
+        localPart: "alerts",
+        fullAddress: "alerts@mail.example",
+        createdBy: 123n,
+      });
+    });
+
+    it.each([
+      ["o", "own", en.senderIntent.ownPrompt("alerts@mail.example")],
+      ["g", "gmail", en.senderIntent.gmailPrompt("alerts@mail.example")],
+      ["a", "app", en.senderIntent.appPrompt("alerts@mail.example")],
+    ])(
+      "%s opens the %s prompt on the tapped message, full address kept",
+      async (code, intent, prompt) => {
+        const pickedBefore = await senderIntentCount(intent, "picked");
+        const bot = createInitializedBot();
+
+        await bot.handleUpdate(buildCallbackUpdate(`si:${ALIAS}:${code}`) as never);
+
+        expect(mockSetPending).toHaveBeenCalledWith(123, {
+          action: "allowrule",
+          aliasId: ALIAS,
+          aliasLocalPart: "alerts",
+          intent,
+          promptChatId: 123,
+          promptMessageId: 1,
+        });
+        const [text, opts] = mockEditMessageText.mock.calls[0] as [
+          string,
+          { reply_markup?: Markup },
+        ];
+        expect(text).toBe(prompt);
+        expect(opts.reply_markup?.inline_keyboard).toEqual([
+          [{ text: en.senderIntent.backButton, callback_data: `sb:${ALIAS}` }],
+        ]);
+        expect(await senderIntentCount(intent, "picked")).toBe(pickedBefore + 1);
+      },
+    );
+
+    it("checks the hosted account before opening a prompt", async () => {
+      mockHasActiveHostedOrganization.mockResolvedValueOnce(false);
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate(`si:${ALIAS}:o`) as never);
+
+      expect(mockSetPending).not.toHaveBeenCalled();
+      expect(mockEditMessageText).not.toHaveBeenCalled();
+    });
+
+    it("Back ends the prompt on that message and asks the question again", async () => {
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate(`sb:${ALIAS}`) as never);
+
+      expect(mockClearPendingOnMessage).toHaveBeenCalledWith(123, 1);
+      const [text, opts] = mockEditMessageText.mock.calls[0] as [string, { reply_markup?: Markup }];
+      expect(text).toBe(en.senderIntent.question("alerts@mail.example"));
+      expect(opts.reply_markup?.inline_keyboard?.flat().map((b) => b.callback_data)).toEqual([
+        `si:${ALIAS}:o`,
+        `si:${ALIAS}:g`,
+        `si:${ALIAS}:a`,
+        `am:${ALIAS}`,
+      ]);
+    });
+
+    it("Back tapped after the prompt was answered changes nothing", async () => {
+      markPromptEnded(123, 1);
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate(`sb:${ALIAS}`) as never);
+
+      expect(mockClearPendingOnMessage).not.toHaveBeenCalled();
+      expect(mockEditMessageText).not.toHaveBeenCalled();
+    });
+
+    function intentPrompt(intent: string): Record<string, unknown> {
+      return {
+        action: "allowrule",
+        aliasId: ALIAS,
+        aliasLocalPart: "alerts",
+        intent,
+        promptChatId: DM_CHAT,
+        promptMessageId: 42,
+      };
+    }
+
+    it.each(["own", "gmail"])(
+      "%s: a domain is not an address; the prompt stays open for another try",
+      async (intent) => {
+        const session = useSessionStore(intentPrompt(intent));
+        const ctx = createMockCtx({ chatType: "private", text: "proton.me" });
+
+        await handlePendingTextMessage(ctx, next);
+
+        expect(mockSaveSenderIntent).not.toHaveBeenCalled();
+        expect(mockAddAllowRuleForAlias).not.toHaveBeenCalled();
+        expect(session.current()).toMatchObject({ intent, rejections: 1 });
+        expect(ctx.reply).toHaveBeenCalledWith(
+          `${en.senderIntent.invalidEmail}\n\n${en.allowCommand.retryHint}`,
+          { parse_mode: "HTML" },
+        );
+      },
+    );
+
+    it("a turned-down answer in a group puts the question back instead of no buttons", async () => {
+      const session = useSessionStore({ ...intentPrompt("gmail"), promptChatId: GROUP_CHAT });
+      const ctx = createMockCtx({ text: "gmail.com" });
+      const editText = vi.fn().mockResolvedValue({});
+      (ctx.api as unknown as { editMessageText: typeof editText }).editMessageText = editText;
+
+      await handlePendingTextMessage(ctx, next);
+
+      expect(session.current()).toBeUndefined();
+      expect(markupEdits(ctx)).toEqual([]);
+      const [chatId, messageId, text, opts] = editText.mock.calls[0] as [
+        number,
+        number,
+        string,
+        { reply_markup?: Markup },
+      ];
+      expect([chatId, messageId, text]).toEqual([
+        GROUP_CHAT,
+        42,
+        en.senderIntent.question("alerts@mail.example"),
+      ]);
+      expect(opts.reply_markup?.inline_keyboard?.flat().map((b) => b.callback_data)).toEqual([
+        `si:${ALIAS}:o`,
+        `si:${ALIAS}:g`,
+        `si:${ALIAS}:a`,
+        `am:${ALIAS}`,
+      ]);
+      expect(ctx.reply).toHaveBeenCalledWith(en.senderIntent.invalidEmail, { parse_mode: "HTML" });
+    });
+
+    it("own: an address ends the prompt and is saved through the intent", async () => {
+      const session = useSessionStore(intentPrompt("own"));
+      const ctx = createMockCtx({ chatType: "private", text: " Me@Proton.me " });
+
+      await handlePendingTextMessage(ctx, next);
+
+      expect(session.current()).toBeUndefined();
+      expect(markupEdits(ctx)).toEqual([[DM_CHAT, 42, { reply_markup: undefined }]]);
+      expect(mockSaveSenderIntent).toHaveBeenCalledWith(
+        ctx,
+        expect.anything(),
+        expect.objectContaining({ id: ALIAS }),
+        "own",
+        { normalized: "me@proton.me", matchType: "exact_email" },
+      );
+      expect(mockAddAllowRuleForAlias).not.toHaveBeenCalled();
+      expect(mockSendAllowRulesMenu).not.toHaveBeenCalled();
+    });
+
+    it("app: a domain is a valid answer", async () => {
+      useSessionStore(intentPrompt("app"));
+      const ctx = createMockCtx({ chatType: "private", text: "github.com" });
+
+      await handlePendingTextMessage(ctx, next);
+
+      expect(mockSaveSenderIntent).toHaveBeenCalledWith(
+        ctx,
+        expect.anything(),
+        expect.objectContaining({ id: ALIAS }),
+        "app",
+        { normalized: "github.com", matchType: "domain" },
+      );
     });
   });
 });

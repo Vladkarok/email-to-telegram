@@ -141,7 +141,7 @@ export async function addAllowRuleForAlias(
   return true;
 }
 
-async function replyForAllowRuleLimitFailure(
+export async function replyForAllowRuleLimitFailure(
   ctx: Context,
   localPart: string,
   limit: LimitResult,

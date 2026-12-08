@@ -9,7 +9,9 @@ Five things that commonly go wrong, and how to fix them.
 **Most likely cause: no allow rule matches the sender.**
 
 Every new alias starts with no allow rules. Mail from a sender that no rule
-allows bounces back to that sender. A rule matches the address in the
+allows bounces back to that sender. Right after creation the bot asks who
+will send to the alias (your own address, Gmail forwarding, or a service)
+and adds the rules for that answer. A rule matches the address in the
 email's `From:` line, and the sender's domain must authenticate the message
 (DKIM or DMARC).
 
@@ -29,8 +31,8 @@ Check what rules are active:
 
 **Forwarding from Gmail.** Gmail's automatic forwarding keeps the original
 sender in the `From:` line, so a `gmail.com` rule does not cover forwarded
-mail. A `gmail.com` rule is for mail written from a Gmail account. To set up
-forwarding:
+mail, and it lets every Gmail user write to the alias. To receive mail you
+write from your own Gmail, allow that one address. To set up forwarding:
 
 1. `/allow add <alias> google.com`. Gmail sends its forwarding confirmation
    code from `forwarding-noreply@google.com`.

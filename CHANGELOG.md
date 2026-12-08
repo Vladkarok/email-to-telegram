@@ -29,6 +29,14 @@ that has been running in production.
   since a bounce notice for that alias went out in the last 7 days, with
   nothing delivered, the reply adds that the bounced mail was not kept and
   the sender has to send it again.
+- The message after creating an alias asks who will send to it: ✉️ My own
+  address, ↪️ Gmail forwarding or 🌐 A service or app. Each asks for one
+  value and adds the rules: your address (with a reminder to send a test
+  from it), your Gmail address plus google.com for Gmail's forwarding code,
+  or the service's domain or address. Before, it explained Gmail forwarding
+  to everyone and offered quick picks.
+- New add-rule prompts no longer offer a `gmail.com` quick pick. It let
+  every Gmail user write to the alias and did not cover forwarded mail.
 
 ### Fixed
 
@@ -40,6 +48,8 @@ that has been running in production.
 
 - `email_to_telegram_first_run_total{step}`: those welcomes shown and their
   Create button tapped.
+- `email_to_telegram_sender_intent_total{choice,step}`: answers to "who will
+  send to it?" picked and saved.
 
 ## [1.14.0] — 2026-12-08
 
