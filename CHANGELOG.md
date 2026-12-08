@@ -39,6 +39,12 @@ that has been running in production.
 - `email_to_telegram_activation_nudges_total{result,rules}`: reminders sent,
   blocked by the user, or failed, by whether the alias had an allow rule.
 
+### Fixed
+
+- The alias list and alias menus no longer show "active" for an alias with no
+  allow rule, which rejects all mail: it shows "no sender allowed yet" until a
+  sender is allowed.
+
 ## [1.15.0] — 2026-12-08
 
 A new alias asks who will send to it and sets its allow rules, a first

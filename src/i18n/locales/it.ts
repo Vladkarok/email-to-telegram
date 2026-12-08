@@ -221,6 +221,7 @@ ${safetyNotes}
       `📬 <b>${chatTitle}</b> — ${count} alias\n\nTocca un alias per gestirlo.`,
     statusActive: "attivo",
     statusPaused: "in pausa",
+    statusNoSender: "nessun mittente ancora consentito",
     statusDeleted: "eliminato",
     allowRulesHeader: "<b>Allow rules:</b>",
     allowRulesEmpty: "⚠️ Nessuna — tutta la posta è rifiutata",

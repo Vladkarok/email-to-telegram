@@ -226,6 +226,7 @@ ${safetyNotes}
       `📬 <b>${chatTitle}</b> — аліасів: ${count}\n\nНатисніть аліас, щоб керувати ним.`,
     statusActive: "активний",
     statusPaused: "призупинений",
+    statusNoSender: "жодного відправника ще не дозволено",
     statusDeleted: "видалений",
     allowRulesHeader: "<b>Allow rules:</b>",
     allowRulesEmpty: "⚠️ Немає — уся пошта відхиляється",

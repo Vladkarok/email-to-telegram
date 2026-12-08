@@ -5,7 +5,7 @@ import type * as schema from "../../db/schema.js";
 import type { EmailAddress } from "../../db/schema.js";
 import { listAliasesByChat, findAliasById } from "../../db/repos/aliases.js";
 import { findChatById } from "../../db/repos/chats.js";
-import { listAllowRules } from "../../db/repos/allowRules.js";
+import { listAllowRules, countAllowRulesByAliasIds } from "../../db/repos/allowRules.js";
 import { canManageAlias } from "../authorization.js";
 import { escapeHtml } from "../../utils/html.js";
 import { getMessages, resolveLocale } from "../../i18n/index.js";
@@ -33,14 +33,20 @@ import {
 
 type Db = NodePgDatabase<typeof schema>;
 
-function statusIcon(status: string): string {
-  if (status === "active") return "✅";
+function statusIcon(status: string, ruleCount: number): string {
+  if (status === "active") return ruleCount === 0 ? "⚠️" : "✅";
   if (status === "paused") return "⏸";
   return "🗑";
 }
 
-function statusText(status: string, messages: ReturnType<typeof getMessages>): string {
-  if (status === "active") return messages.aliasMenu.statusActive;
+function statusText(
+  status: string,
+  ruleCount: number,
+  messages: ReturnType<typeof getMessages>,
+): string {
+  if (status === "active") {
+    return ruleCount === 0 ? messages.aliasMenu.statusNoSender : messages.aliasMenu.statusActive;
+  }
   if (status === "paused") return messages.aliasMenu.statusPaused;
   return messages.aliasMenu.statusDeleted;
 }
@@ -54,14 +60,19 @@ export async function editAliasListMenu(
   const messages = getMessages(await resolveLocale(ctx, db));
   const aliases = await filterVisibleAliases(ctx, db, await listAliasesByChat(db, chatId));
   const keyboard = new InlineKeyboard();
+  const ruleCounts = await countAllowRulesByAliasIds(
+    db,
+    aliases.map((a) => a.id),
+  );
 
   if (aliases.length === 0) {
     keyboard.text(messages.aliasMenu.createFirstButton, CB_NEW_EMAIL.build(chatId)).row();
   } else {
     for (const alias of aliases) {
+      const ruleCount = ruleCounts.get(alias.id) ?? 0;
       const buttonLabel = alias.label
-        ? `${statusIcon(alias.status)} ${alias.label}`
-        : `${statusIcon(alias.status)} ${alias.localPart}`;
+        ? `${statusIcon(alias.status, ruleCount)} ${alias.label}`
+        : `${statusIcon(alias.status, ruleCount)} ${alias.localPart}`;
       keyboard.text(buttonLabel, CB_ALIAS_DETAIL.build(alias.id)).row();
     }
   }
@@ -129,8 +140,8 @@ async function buildAliasDetailMenu(
   const detailText = messages.aliasMenu.detailLines({
     label: alias.label ? escapeHtml(alias.label) : null,
     address: escapeHtml(alias.fullAddress),
-    statusIcon: statusIcon(alias.status),
-    statusText: statusText(alias.status, messages),
+    statusIcon: statusIcon(alias.status, rules.length),
+    statusText: statusText(alias.status, rules.length, messages),
     renderMode: normalizeRenderMode(alias.renderMode),
     privacyOn: alias.privacyModeEnabled,
     bodyDedupOn: alias.bodyDedupEnabled,
