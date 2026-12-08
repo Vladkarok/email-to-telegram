@@ -18,6 +18,12 @@ that has been running in production.
 
 ## [Unreleased]
 
+## [1.15.0] — 2026-12-08
+
+A new alias asks who will send to it and sets its allow rules, a first
+`/start` gets one Create button, and allowing a bounced sender says to ask
+for a resend.
+
 ### Changed
 
 - `/start` in a DM by a user with no alias and no group to manage is one
