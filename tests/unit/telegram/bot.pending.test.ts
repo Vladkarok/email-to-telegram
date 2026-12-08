@@ -1145,6 +1145,7 @@ describe("pending text flow", () => {
     mockFindAliasById.mockResolvedValue({
       id: "550e8400-e29b-41d4-a716-446655440000",
       localPart: "alerts",
+      fullAddress: "alerts@tgmail.example.com",
       organizationId: "org-1",
     });
     const bot = createInitializedBot();
@@ -1152,12 +1153,13 @@ describe("pending text flow", () => {
     await bot.handleUpdate(buildCallbackUpdate("aa:550e8400-e29b-41d4-a716-446655440000") as never);
 
     expect(mockAnswerCallbackQuery).toHaveBeenCalled();
-    const [, opts] = mockEditMessageText.mock.calls[0] as [
+    const [text, opts] = mockEditMessageText.mock.calls[0] as [
       string,
       {
         reply_markup?: { inline_keyboard?: Array<Array<{ text: string; callback_data: string }>> };
       },
     ];
+    expect(text).toContain("alerts@tgmail.example.com");
     const buttons = opts.reply_markup?.inline_keyboard?.flat() ?? [];
     expect(
       buttons.some(

@@ -97,7 +97,7 @@ export async function saveSenderIntent(
       for (const done of added) {
         await removeAllowRule(db, { emailAddressId: alias.id, matchValue: done.normalized });
       }
-      await replyForAllowRuleLimitFailure(ctx, alias.localPart, outcome.limit);
+      await replyForAllowRuleLimitFailure(ctx, alias.fullAddress, outcome.limit);
       return false;
     }
     if (outcome.kind === "added") added.push(rule);

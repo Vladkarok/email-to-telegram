@@ -142,7 +142,7 @@ ${safetyNotes}
     manageAliasButton: "⚙️ Manage alias",
     prompt: (chatTitle: string) =>
       `📧 Creating alias for <b>${chatTitle}</b>\n\n` +
-      "Send an alias name (e.g. <code>alerts</code>), or tap Auto name to use a friendly default like <code>inbox</code>.",
+      "Send an alias name (e.g. <code>alerts</code>), or tap Auto name and I will pick one for you.",
     nameTooLong: "❌ Name too long. Max 32 characters.",
     invalidName: "❌ Invalid name. Use only Latin letters, digits, dots, hyphens and underscores.",
     retryHint: "Send the new name here.",
@@ -294,10 +294,10 @@ ${safetyNotes}
   allowRulesMenu: {
     addRuleButton: "➕ Add Rule",
     backButton: "⬅️ Back",
-    headerEmpty: (localPart: string) =>
-      `📋 <b>${localPart}</b> — Allow Rules\n\n⚠️ No rules — all mail is rejected.\n\nAdd the domain or email from the From line of the mail you expect. Forwarding from Gmail? Allow google.com first for the confirmation code.`,
-    headerWithRules: (localPart: string, count: number) =>
-      `📋 <b>${localPart}</b> — ${count} ${count === 1 ? "allow rule" : "allow rules"}\n\nTap ❌ to remove a rule.`,
+    headerEmpty: (address: string) =>
+      `📋 <b>${address}</b> — Allow Rules\n\n⚠️ No rules — all mail is rejected.\n\nAdd the domain or email from the From line of the mail you expect. Forwarding from Gmail? Allow google.com first for the confirmation code.`,
+    headerWithRules: (address: string, count: number) =>
+      `📋 <b>${address}</b> — ${count} ${count === 1 ? "allow rule" : "allow rules"}\n\nTap ❌ to remove a rule.`,
   },
   aliasResolver: {
     ambiguous: (input: string) =>
@@ -374,19 +374,19 @@ Examples:
     retryHint: "Send the new value here.",
     invalidFormat:
       "❌ Invalid format. Use a domain (e.g. <code>github.com</code>) or email (e.g. <code>user@example.com</code>).",
-    alreadyExists: (localPart: string, icon: string, value: string) =>
-      `ℹ️ Allow rule already exists for <code>${localPart}</code>: ${icon} ${value}`,
-    added: (localPart: string, icon: string, value: string) =>
-      `✅ Added allow rule for <code>${localPart}</code>: ${icon} ${value}`,
-    subscriptionInactive: (localPart: string) =>
-      `⛔ <code>${localPart}</code> is not attached to an active hosted account.`,
-    limitReached: (localPart: string, used: number | undefined, limit: number, more: string) =>
-      `📦 Plan limit reached for <code>${localPart}</code>: ${used ?? limit}/${limit} allow rules used. ${more}`,
+    alreadyExists: (address: string, icon: string, value: string) =>
+      `ℹ️ Allow rule already exists for <code>${address}</code>: ${icon} ${value}`,
+    added: (address: string, icon: string, value: string) =>
+      `✅ Added allow rule for <code>${address}</code>: ${icon} ${value}`,
+    subscriptionInactive: (address: string) =>
+      `⛔ <code>${address}</code> is not attached to an active hosted account.`,
+    limitReached: (address: string, used: number | undefined, limit: number, more: string) =>
+      `📦 Plan limit reached for <code>${address}</code>: ${used ?? limit}/${limit} allow rules used. ${more}`,
     limitUpgrade: "Upgrade to add more.",
     createUnavailable: "❌ Allow rule creation is not available right now. Please try again later.",
     upgradePlanButton: "⬆️ Upgrade Plan",
-    addRulePrompt: (localPart: string) =>
-      `📋 Add allow rule for <code>${localPart}</code>\n\nA rule matches the address in the email's From line. Tap a quick pick, or send a domain (e.g. <code>github.com</code>) or email (e.g. <code>user@example.com</code>).`,
+    addRulePrompt: (fullAddress: string) =>
+      `📋 Add allow rule for <code>${fullAddress}</code>\n\nA rule matches the address in the email's From line. A domain rule covers that exact domain only: <code>github.com</code> does not cover <code>mail.github.com</code>. Tap a quick pick, or send a domain (e.g. <code>github.com</code>) or email (e.g. <code>user@example.com</code>).`,
     addingToast: "Adding…",
     removedToast: "Rule removed.",
   },
@@ -549,13 +549,13 @@ This action <b>cannot be undone</b>. Confirm to proceed.`,
     usageTitle: (month: string) => `<b>📊 Usage — ${month}</b>`,
     plan: "Plan",
     inboundThisMonth: "<b>Inbound mail this month</b>",
-    acceptedBillable: "Accepted (billable)",
+    acceptedBillable: "Accepted (counts toward the monthly limit)",
     rejected: "Rejected",
     deliveredTelegram: "Delivered to Telegram",
     telegramFailures: "Telegram delivery failures",
     pendingRetrying: "Pending / retrying",
     billableNote:
-      "<i>Note: Telegram delivery failures and pending messages are still counted toward your monthly billable total because the email was accepted into processing.</i>",
+      "<i>Note: Telegram delivery failures and pending messages still count toward your monthly limit because the email was accepted for processing.</i>",
     bandwidthStorage: "<b>Bandwidth and storage</b>",
     egress: "Egress",
     account: "<b>Account</b>",
@@ -594,7 +594,7 @@ This action <b>cannot be undone</b>. Confirm to proceed.`,
     storageLimit: (planName: string, higherLimits: string) =>
       `⚠️ <b>Your storage on the ${planName} plan is full.</b>\n` +
       `New incoming mail is being bounced back to senders.\n` +
-      `Free up space by deleting stored emails or attachments.\n` +
+      `Stored mail and attachments are removed automatically when their retention period ends.\n` +
       higherLimits,
     subscriptionInactive: () =>
       `⚠️ <b>Your subscription is inactive, so incoming mail is being bounced.</b>\n` +

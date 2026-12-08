@@ -24,6 +24,19 @@ that has been running in production.
   prompts now say to send the answer as a reply to the prompt. A bot in
   Telegram's privacy mode (the default) never receives a plain message in a
   group, so a typed answer got no response. Checked on staging.
+- The storage-full notice no longer tells users to delete stored mail, which
+  they cannot do. It says stored mail and attachments are removed
+  automatically when their retention period ends.
+- `/usage` no longer calls accepted mail "billable". The service runs on
+  donations, so the line and its note now refer to the monthly limit.
+- The README no longer says a new address works a few seconds after
+  `/newemail`. It says the bot asks who will send to it and adds the allow
+  rule, and that the address rejects all mail until it has one.
+- The add-rule prompt, its confirmations, the allow rules menu header and the
+  `/allow` replies show the full address instead of the local part. The prompt also says that a
+  domain rule covers that exact domain only.
+- The `/newemail` prompt no longer promises that Auto name picks `inbox`,
+  since names on the shared domain can get a suffix.
 
 ### Added
 

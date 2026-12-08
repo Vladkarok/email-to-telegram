@@ -91,7 +91,7 @@ describe("/allow command", () => {
       });
       expect(ctx.reply).toHaveBeenCalledOnce();
       expect((ctx.reply as ReturnType<typeof vi.fn>).mock.calls[0]).toEqual([
-        en.allowCommand.added("alerts-ab12cd", "🔐", "user@github.com"),
+        en.allowCommand.added("alerts-ab12cd@tgmail.example.com", "🔐", "user@github.com"),
         { parse_mode: "HTML" },
       ]);
     });
@@ -108,7 +108,7 @@ describe("/allow command", () => {
         mockBounceAwaitsResend.mock.invocationCallOrder[0],
       );
       expect((ctx.reply as ReturnType<typeof vi.fn>).mock.calls[0]).toEqual([
-        `${en.allowCommand.added("alerts-ab12cd", "🔐", "github.com")}\n\n${en.allowCommand.resendHint}`,
+        `${en.allowCommand.added("alerts-ab12cd@tgmail.example.com", "🔐", "github.com")}\n\n${en.allowCommand.resendHint}`,
         { parse_mode: "HTML" },
       ]);
     });
@@ -121,7 +121,7 @@ describe("/allow command", () => {
       await allowHandler(ctx);
 
       expect((ctx.reply as ReturnType<typeof vi.fn>).mock.calls[0]).toEqual([
-        en.allowCommand.alreadyExists("alerts-ab12cd", "🔐", "github.com"),
+        en.allowCommand.alreadyExists("alerts-ab12cd@tgmail.example.com", "🔐", "github.com"),
         { parse_mode: "HTML" },
       ]);
       expect(mockBounceAwaitsResend).not.toHaveBeenCalled();
@@ -134,7 +134,7 @@ describe("/allow command", () => {
       await allowHandler(ctx);
 
       expect((ctx.reply as ReturnType<typeof vi.fn>).mock.calls[0]).toEqual([
-        en.allowCommand.added("alerts-ab12cd", "🔐", "github.com"),
+        en.allowCommand.added("alerts-ab12cd@tgmail.example.com", "🔐", "github.com"),
         { parse_mode: "HTML" },
       ]);
     });
@@ -187,7 +187,7 @@ describe("/allow command", () => {
       await allowHandler(ctx);
 
       expect((ctx.reply as ReturnType<typeof vi.fn>).mock.calls[0]).toEqual([
-        en.allowCommand.alreadyExists("alerts-ab12cd", "🔐", "github.com"),
+        en.allowCommand.alreadyExists("alerts-ab12cd@tgmail.example.com", "🔐", "github.com"),
         { parse_mode: "HTML" },
       ]);
     });
@@ -207,7 +207,12 @@ describe("/allow command", () => {
         { parse_mode: string; reply_markup: { inline_keyboard: unknown[][] } },
       ];
       expect(text).toBe(
-        en.allowCommand.limitReached("alerts-ab12cd", 10, 10, en.allowCommand.limitUpgrade),
+        en.allowCommand.limitReached(
+          "alerts-ab12cd@tgmail.example.com",
+          10,
+          10,
+          en.allowCommand.limitUpgrade,
+        ),
       );
       expect(opts.parse_mode).toBe("HTML");
       expect(opts.reply_markup.inline_keyboard).toEqual([
@@ -226,7 +231,7 @@ describe("/allow command", () => {
       await allowHandler(ctx);
 
       expect(ctx.reply).toHaveBeenCalledWith(
-        en.allowCommand.limitReached("alerts-ab12cd", 10, 10, "Ask @op."),
+        en.allowCommand.limitReached("alerts-ab12cd@tgmail.example.com", 10, 10, "Ask @op."),
         { parse_mode: "HTML" },
       );
     });
@@ -241,7 +246,7 @@ describe("/allow command", () => {
       await allowHandler(ctx);
 
       expect((ctx.reply as ReturnType<typeof vi.fn>).mock.calls[0]).toEqual([
-        en.allowCommand.subscriptionInactive("alerts-ab12cd"),
+        en.allowCommand.subscriptionInactive("alerts-ab12cd@tgmail.example.com"),
         { parse_mode: "HTML" },
       ]);
     });

@@ -12,7 +12,9 @@ un gruppo o in un topic del forum.
 ## Due modi per usarlo
 
 **Il bot ospitato.** Apri [@tgemails_Bot](https://t.me/tgemails_Bot), invia
-`/start` e poi `/newemail`. Dopo pochi secondi l'indirizzo funziona. Non servono
+`/start` e poi `/newemail`. Il bot chiede chi scriverà all'indirizzo e aggiunge
+regole di autorizzazione in base alla tua risposta. Senza una regola,
+l'indirizzo rifiuta tutta la posta. Non servono
 dominio, server o account Cloudflare. C'è un piano gratuito: `/plan` nel bot
 ne mostra i limiti attuali. Se ti serve di più, scrivi a
 [@yolovlad](https://t.me/yolovlad). Prima di farci affidamento, leggi le

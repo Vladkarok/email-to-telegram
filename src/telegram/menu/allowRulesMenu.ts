@@ -26,12 +26,12 @@ function buildAllowRulesKeyboard(
   return keyboard;
 }
 
-function buildHeader(localPart: string, ruleCount: number, locale: Locale): string {
+function buildHeader(address: string, ruleCount: number, locale: Locale): string {
   const messages = getMessages(locale);
   if (ruleCount === 0) {
-    return messages.allowRulesMenu.headerEmpty(escapeHtml(localPart));
+    return messages.allowRulesMenu.headerEmpty(escapeHtml(address));
   }
-  return messages.allowRulesMenu.headerWithRules(escapeHtml(localPart), ruleCount);
+  return messages.allowRulesMenu.headerWithRules(escapeHtml(address), ruleCount);
 }
 
 export async function sendAllowRulesMenu(ctx: Context, db: Db, aliasId: string): Promise<void> {
@@ -40,7 +40,7 @@ export async function sendAllowRulesMenu(ctx: Context, db: Db, aliasId: string):
   const locale = await resolveLocale(ctx, db);
   const rules = await listAllowRules(db, aliasId);
   const keyboard = buildAllowRulesKeyboard(rules, aliasId, locale);
-  await ctx.reply(buildHeader(alias.localPart, rules.length, locale), {
+  await ctx.reply(buildHeader(alias.fullAddress, rules.length, locale), {
     parse_mode: "HTML",
     reply_markup: keyboard,
   });
@@ -56,7 +56,7 @@ export async function editAllowRulesMenu(ctx: Context, db: Db, aliasId: string):
   }
   const rules = await listAllowRules(db, aliasId);
   const keyboard = buildAllowRulesKeyboard(rules, aliasId, locale);
-  await ctx.editMessageText(buildHeader(alias.localPart, rules.length, locale), {
+  await ctx.editMessageText(buildHeader(alias.fullAddress, rules.length, locale), {
     parse_mode: "HTML",
     reply_markup: keyboard,
   });

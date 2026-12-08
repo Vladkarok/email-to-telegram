@@ -152,7 +152,7 @@ ${safetyNotes}
     manageAliasButton: "⚙️ Керувати аліасом",
     prompt: (chatTitle: string) =>
       `📧 Створення аліаса для <b>${chatTitle}</b>\n\n` +
-      "Надішліть назву аліаса (наприклад <code>alerts</code>) або натисніть Автоназва, щоб використати дружню назву на кшталт <code>inbox</code>.",
+      "Надішліть назву аліаса (наприклад <code>alerts</code>) або натисніть Автоназва, і я підберу назву сам.",
     nameTooLong: "❌ Назва задовга. Максимум 32 символи.",
     invalidName:
       "❌ Некоректна назва. Можна лише латинські літери, цифри, крапки, дефіси та підкреслення.",
@@ -302,10 +302,10 @@ ${safetyNotes}
   allowRulesMenu: {
     addRuleButton: "➕ Додати правило",
     backButton: "⬅️ Назад",
-    headerEmpty: (localPart: string) =>
-      `📋 <b>${localPart}</b> — Allow Rules\n\n⚠️ Немає правил — уся пошта відхиляється.\n\nДодайте домен або email з поля From листів, на які чекаєте. Пересилаєте з Gmail? Спершу дозвольте google.com, щоб дійшов код підтвердження.`,
-    headerWithRules: (localPart: string, count: number) =>
-      `📋 <b>${localPart}</b> — правил: ${count}\n\nНатисніть ❌, щоб видалити правило.`,
+    headerEmpty: (address: string) =>
+      `📋 <b>${address}</b> — Allow Rules\n\n⚠️ Немає правил — уся пошта відхиляється.\n\nДодайте домен або email з поля From листів, на які чекаєте. Пересилаєте з Gmail? Спершу дозвольте google.com, щоб дійшов код підтвердження.`,
+    headerWithRules: (address: string, count: number) =>
+      `📋 <b>${address}</b> — правил: ${count}\n\nНатисніть ❌, щоб видалити правило.`,
   },
   aliasResolver: {
     ambiguous: (input: string) =>
@@ -382,19 +382,19 @@ ${safetyNotes}
     retryHint: "Надішліть нове значення сюди.",
     invalidFormat:
       "❌ Невірний формат. Введіть домен (наприклад <code>github.com</code>) або email (наприклад <code>user@example.com</code>).",
-    alreadyExists: (localPart: string, icon: string, value: string) =>
-      `ℹ️ Allow rule вже існує для <code>${localPart}</code>: ${icon} ${value}`,
-    added: (localPart: string, icon: string, value: string) =>
-      `✅ Додано allow rule для <code>${localPart}</code>: ${icon} ${value}`,
-    subscriptionInactive: (localPart: string) =>
-      `⛔ <code>${localPart}</code> не прив'язаний до активного hosted-акаунта.`,
-    limitReached: (localPart: string, used: number | undefined, limit: number, more: string) =>
-      `📦 Досягнуто ліміт плану для <code>${localPart}</code>: ${used ?? limit}/${limit} allow rules. ${more}`,
+    alreadyExists: (address: string, icon: string, value: string) =>
+      `ℹ️ Allow rule вже існує для <code>${address}</code>: ${icon} ${value}`,
+    added: (address: string, icon: string, value: string) =>
+      `✅ Додано allow rule для <code>${address}</code>: ${icon} ${value}`,
+    subscriptionInactive: (address: string) =>
+      `⛔ <code>${address}</code> не прив'язаний до активного hosted-акаунта.`,
+    limitReached: (address: string, used: number | undefined, limit: number, more: string) =>
+      `📦 Досягнуто ліміт плану для <code>${address}</code>: ${used ?? limit}/${limit} allow rules. ${more}`,
     limitUpgrade: "Оновіть план, щоб додати більше.",
     createUnavailable: "❌ Створення allow rules зараз недоступне. Спробуйте пізніше.",
     upgradePlanButton: "⬆️ Оновити план",
-    addRulePrompt: (localPart: string) =>
-      `📋 Додати allow rule для <code>${localPart}</code>\n\nПравило звіряється з адресою в полі From листа. Натисніть швидкий варіант або надішліть домен (наприклад <code>github.com</code>) чи email (наприклад <code>user@example.com</code>).`,
+    addRulePrompt: (fullAddress: string) =>
+      `📋 Додати allow rule для <code>${fullAddress}</code>\n\nПравило звіряється з адресою в полі From листа. Правило для домену охоплює лише цей точний домен: <code>github.com</code> не охоплює <code>mail.github.com</code>. Натисніть швидкий варіант або надішліть домен (наприклад <code>github.com</code>) чи email (наприклад <code>user@example.com</code>).`,
     addingToast: "Додаю…",
     removedToast: "Правило видалено.",
   },
@@ -557,13 +557,13 @@ ${policyUrl ? `Повна політика: ${policyUrl}\n` : ""}${supportContac
     usageTitle: (month: string) => `<b>📊 Використання — ${month}</b>`,
     plan: "План",
     inboundThisMonth: "<b>Вхідна пошта цього місяця</b>",
-    acceptedBillable: "Прийнято (billable)",
+    acceptedBillable: "Прийнято (враховується в місячному ліміті)",
     rejected: "Відхилено",
     deliveredTelegram: "Доставлено в Telegram",
     telegramFailures: "Невдалі доставки в Telegram",
     pendingRetrying: "Очікує / retrying",
     billableNote:
-      "<i>Примітка: невдалі доставки в Telegram і повідомлення в очікуванні все одно рахуються в місячний billable total, бо email був прийнятий в обробку.</i>",
+      "<i>Примітка: невдалі доставки в Telegram і повідомлення в очікуванні все одно враховуються в місячному ліміті, бо email був прийнятий в обробку.</i>",
     bandwidthStorage: "<b>Трафік і сховище</b>",
     egress: "Egress",
     account: "<b>Акаунт</b>",
@@ -602,7 +602,7 @@ ${policyUrl ? `Повна політика: ${policyUrl}\n` : ""}${supportContac
     storageLimit: (planName: string, higherLimits: string) =>
       `⚠️ <b>Ваше сховище на плані ${planName} заповнене.</b>\n` +
       `Нові вхідні листи повертаються відправникам.\n` +
-      `Звільніть місце, видаливши збережені листи чи вкладення.\n` +
+      `Збережені листи й вкладення видаляються автоматично, коли минає термін їх зберігання.\n` +
       higherLimits,
     subscriptionInactive: () =>
       `⚠️ <b>Ваша підписка неактивна, тому вхідні листи повертаються відправникам.</b>\n` +
