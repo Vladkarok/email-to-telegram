@@ -917,6 +917,7 @@ describe("POST /inbound/raw", () => {
       userId: "1",
       blockType: "recipient_domain",
       blockId: "block-1",
+      reason: "hosted_blocklist",
     });
     expect(mockWriteRawEmail).not.toHaveBeenCalled();
     expect(mockQueueInboundEmail).not.toHaveBeenCalled();

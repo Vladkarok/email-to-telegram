@@ -141,6 +141,7 @@ export function rawRoute(
               userId: precheck.alias.createdBy.toString(),
               blockType: precheck.block.blockType,
               blockId: precheck.block.id,
+              reason: "hosted_blocklist",
             },
             "inbound.raw.rejected",
           );
@@ -150,6 +151,14 @@ export function rawRoute(
 
         case "plan_limit":
           recordRawInbound("rejected", precheck.reason);
+          getLogger().info(
+            {
+              aliasId: precheck.alias.id,
+              userId: precheck.userId.toString(),
+              reason: precheck.reason,
+            },
+            "inbound.raw.rejected",
+          );
           await settlePlanLimitRejection(getDb(), getApi(), precheck);
           await reply.status(precheck.status).send({ error: "rejected" });
           return;
@@ -219,6 +228,16 @@ export function rawRoute(
         // The policy for a missing reason is the unknown row: 202, kept.
         const reason: string = queued.result.reason ?? "unknown";
         recordRawInbound("rejected", reason);
+        // One line per rejection, so "why did this alias stop getting mail"
+        // has an answer per alias. Ids only: no sender, no subject.
+        getLogger().info(
+          {
+            aliasId: queued.result.senderRejection?.aliasId ?? alias.id,
+            userId: (queued.result.userId ?? alias.createdBy)?.toString(),
+            reason,
+          },
+          "inbound.raw.rejected",
+        );
         // A 202 rejection falls through to the accepted answer below.
         if (rejection.rawStatus !== 202) {
           if (isQuotaRejection(reason)) {

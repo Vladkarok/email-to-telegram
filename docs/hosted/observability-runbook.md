@@ -43,7 +43,10 @@ Production logs remain Pino JSON. Useful stable event names include:
 - `billing.manual_grant.created`
 - `billing.manual_grant.idempotent`
 - `inbound.preflight.rejected`
-- `inbound.raw.rejected`
+- `inbound.raw.rejected` — one line per mail rejected at the raw stage for a
+  known alias, with `aliasId`, `userId` and `reason` (blocklist lines also
+  carry `localPart`, `blockType`, `blockId`). Use it to answer why an alias
+  stopped getting mail.
 - `delivery.telegram.failed`
 - `admin.session.created`
 - `admin.billing.mutated`
