@@ -1,5 +1,5 @@
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { eq, and, count, ne } from "drizzle-orm";
+import { eq, and, count, ne, inArray } from "drizzle-orm";
 import { allowRules, emailAddresses, type AllowRule, type NewAllowRule } from "../schema.js";
 import type * as schema from "../schema.js";
 
@@ -69,4 +69,21 @@ export async function countAllowRulesByUser(db: Db, userId: bigint): Promise<num
 export async function checkPreflightAllowRules(db: Db, emailAddressId: string): Promise<boolean> {
   const rules = await listAllowRules(db, emailAddressId);
   return rules.length > 0;
+}
+
+/**
+ * Allow-rule counts for several aliases in one grouped query. Aliases with no
+ * rules are absent from the map, so callers should treat a missing id as 0.
+ */
+export async function countAllowRulesByAliasIds(
+  db: Db,
+  emailAddressIds: string[],
+): Promise<Map<string, number>> {
+  if (emailAddressIds.length === 0) return new Map();
+  const rows = await db
+    .select({ emailAddressId: allowRules.emailAddressId, count: count() })
+    .from(allowRules)
+    .where(inArray(allowRules.emailAddressId, emailAddressIds))
+    .groupBy(allowRules.emailAddressId);
+  return new Map(rows.map((r) => [r.emailAddressId, r.count]));
 }

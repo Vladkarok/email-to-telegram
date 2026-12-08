@@ -220,6 +220,7 @@ ${safetyNotes}
       `📬 <b>${chatTitle}</b> — ${count} alias\n\nTapez un alias pour le gérer.`,
     statusActive: "actif",
     statusPaused: "en pause",
+    statusNoSender: "aucun expéditeur autorisé pour l’instant",
     statusDeleted: "supprimé",
     allowRulesHeader: "<b>Allow rules :</b>",
     allowRulesEmpty: "⚠️ Aucune — tout le courrier est rejeté",

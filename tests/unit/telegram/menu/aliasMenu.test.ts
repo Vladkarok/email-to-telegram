@@ -4,6 +4,7 @@ import { createMockCtx } from "../../../helpers/mockContext.js";
 const mockListAliasesByChat = vi.fn();
 const mockFindAliasById = vi.fn();
 const mockListAllowRules = vi.fn();
+const mockCountRules = vi.fn();
 
 vi.mock("../../../../src/db/repos/aliases.js", () => ({
   listAliasesByChat: (...args: unknown[]): unknown => mockListAliasesByChat(...args),
@@ -12,6 +13,7 @@ vi.mock("../../../../src/db/repos/aliases.js", () => ({
 
 vi.mock("../../../../src/db/repos/allowRules.js", () => ({
   listAllowRules: (...args: unknown[]): unknown => mockListAllowRules(...args),
+  countAllowRulesByAliasIds: (...args: unknown[]): unknown => mockCountRules(...args),
 }));
 
 const mockFindChatById = vi.fn();
@@ -45,6 +47,38 @@ describe("editAliasListMenu", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockCanManageAlias.mockResolvedValue(true);
+    mockCountRules.mockResolvedValue(new Map([[fakeAlias.id, 1]]));
+  });
+
+  function buttonTexts(ctx: ReturnType<typeof createMockCtx>): string[] {
+    const [, opts] = (ctx.editMessageText as ReturnType<typeof vi.fn>).mock.calls[0] as [
+      string,
+      { reply_markup: { inline_keyboard: { text: string }[][] } },
+    ];
+    return opts.reply_markup.inline_keyboard.flat().map((b) => b.text);
+  }
+
+  it("marks an active alias with no allow rules as having no sender yet", async () => {
+    mockListAliasesByChat.mockResolvedValue([fakeAlias]);
+    mockCountRules.mockResolvedValue(new Map());
+    const ctx = createMockCtx({ chatType: "private" });
+    await editAliasListMenu(ctx, fakeDb, -100n, "My Chat");
+    expect(buttonTexts(ctx)).toContain("⚠️ alerts-ab12cd");
+  });
+
+  it("keeps the active icon for an active alias with an allow rule", async () => {
+    mockListAliasesByChat.mockResolvedValue([fakeAlias]);
+    const ctx = createMockCtx({ chatType: "private" });
+    await editAliasListMenu(ctx, fakeDb, -100n, "My Chat");
+    expect(buttonTexts(ctx)).toContain("✅ alerts-ab12cd");
+  });
+
+  it("keeps the paused icon for a paused alias even with no rules", async () => {
+    mockListAliasesByChat.mockResolvedValue([{ ...fakeAlias, status: "paused" }]);
+    mockCountRules.mockResolvedValue(new Map());
+    const ctx = createMockCtx({ chatType: "private" });
+    await editAliasListMenu(ctx, fakeDb, -100n, "My Chat");
+    expect(buttonTexts(ctx)).toContain("⏸ alerts-ab12cd");
   });
 
   it("shows 'no aliases' state with create button when empty", async () => {
@@ -112,6 +146,36 @@ describe("editAliasDetailMenu", () => {
     expect(text).toContain("github.com");
     expect(text).toContain("Privacy mode: <code>off</code>");
     expect(text).toContain("Body dedup: <code>off</code>");
+  });
+
+  it("shows 'no sender allowed yet' status for an active alias with no rules", async () => {
+    mockFindAliasById.mockResolvedValue(fakeAlias);
+    mockListAllowRules.mockResolvedValue([]);
+    const ctx = createMockCtx({ chatType: "private" });
+    await editAliasDetailMenu(ctx, fakeDb, fakeAlias.id);
+    const [text] = (ctx.editMessageText as ReturnType<typeof vi.fn>).mock.calls[0] as [string];
+    expect(text).toContain("Status: ⚠️ no sender allowed yet");
+    expect(text).not.toContain("✅");
+  });
+
+  it("shows active status for an active alias with a rule", async () => {
+    mockFindAliasById.mockResolvedValue(fakeAlias);
+    mockListAllowRules.mockResolvedValue([
+      { id: "rule-1", matchType: "domain", matchValue: "github.com" },
+    ]);
+    const ctx = createMockCtx({ chatType: "private" });
+    await editAliasDetailMenu(ctx, fakeDb, fakeAlias.id);
+    const [text] = (ctx.editMessageText as ReturnType<typeof vi.fn>).mock.calls[0] as [string];
+    expect(text).toContain("Status: ✅ active");
+  });
+
+  it("keeps paused status for a paused alias with no rules", async () => {
+    mockFindAliasById.mockResolvedValue({ ...fakeAlias, status: "paused" });
+    mockListAllowRules.mockResolvedValue([]);
+    const ctx = createMockCtx({ chatType: "private" });
+    await editAliasDetailMenu(ctx, fakeDb, fakeAlias.id);
+    const [text] = (ctx.editMessageText as ReturnType<typeof vi.fn>).mock.calls[0] as [string];
+    expect(text).toContain("Status: ⏸ paused");
   });
 
   it("shows warning when no allow rules", async () => {

@@ -16,6 +16,11 @@ vi.mock("../../../../src/db/repos/chats.js", () => ({
   findChatById: (...args: unknown[]): unknown => mockFindChatById(...args),
 }));
 
+const mockCountRules = vi.fn();
+vi.mock("../../../../src/db/repos/allowRules.js", () => ({
+  countAllowRulesByAliasIds: (...args: unknown[]): unknown => mockCountRules(...args),
+}));
+
 const mockCanManageAlias = vi.fn();
 const mockCanManageChat = vi.fn();
 vi.mock("../../../../src/telegram/authorization.js", () => ({
@@ -30,6 +35,7 @@ describe("/listemail in group chat", () => {
     vi.clearAllMocks();
     mockCanManageAlias.mockResolvedValue(true);
     mockCanManageChat.mockResolvedValue(true);
+    mockCountRules.mockResolvedValue(new Map());
   });
 
   it("replies with 'no aliases' when chat has none", async () => {
@@ -54,6 +60,37 @@ describe("/listemail in group chat", () => {
     const call = ctx.reply.mock.calls[0] as [string, unknown];
     expect(call[0]).toContain("alerts@example.com");
     expect(call[0]).toContain("news@example.com");
+  });
+
+  it("flags active aliases with no allow rule, leaves others alone", async () => {
+    mockListAliasesByChat.mockResolvedValue([
+      { id: "a-none", fullAddress: "none@example.com", status: "active", renderMode: "html" },
+      { id: "a-ruled", fullAddress: "ruled@example.com", status: "active", renderMode: "html" },
+      { id: "a-paused", fullAddress: "paused@example.com", status: "paused", renderMode: "html" },
+    ]);
+    mockCountRules.mockResolvedValue(new Map([["a-ruled", 2]]));
+    const ctx = createMockCtx({ chatType: "supergroup" });
+    await listemailHandler(ctx);
+    const [text, opts] = ctx.reply.mock.calls[0] as [
+      string,
+      { reply_markup: { inline_keyboard: { text: string }[][] } },
+    ];
+    const lines = text.split("\n");
+    expect(lines.find((l) => l.includes("none@example.com"))).toBe(
+      "⚠️ <code>none@example.com</code> — no sender allowed yet",
+    );
+    expect(lines.find((l) => l.includes("ruled@example.com"))).toBe(
+      "✅ <code>ruled@example.com</code>",
+    );
+    expect(lines.find((l) => l.includes("paused@example.com"))).toBe(
+      "⏸ <code>paused@example.com</code>",
+    );
+    expect(opts.reply_markup.inline_keyboard.flat().map((b) => b.text)).toEqual([
+      expect.stringMatching(/^⚠️ /),
+      expect.stringMatching(/^✅ /),
+      expect.stringMatching(/^⏸ /),
+    ]);
+    expect(mockCountRules).toHaveBeenCalledTimes(1);
   });
 
   it("denies group listing when the user cannot manage the chat", async () => {
@@ -100,6 +137,7 @@ describe("/listemail in private chat (DM)", () => {
     vi.clearAllMocks();
     mockCanManageAlias.mockResolvedValue(true);
     mockCanManageChat.mockResolvedValue(true);
+    mockCountRules.mockResolvedValue(new Map());
   });
 
   it("shows 'no aliases' when user has none", async () => {

@@ -2,6 +2,7 @@ import { InlineKeyboard } from "grammy";
 import type { Context } from "grammy";
 import { getDb } from "../../db/client.js";
 import { listAliasesByChat, findAliasesByCreator } from "../../db/repos/aliases.js";
+import { countAllowRulesByAliasIds } from "../../db/repos/allowRules.js";
 import { findChatById } from "../../db/repos/chats.js";
 import type { EmailAddress } from "../../db/schema.js";
 import { canManageAlias, canManageChat } from "../authorization.js";
@@ -40,8 +41,12 @@ async function listForCurrentChat(ctx: Context): Promise<void> {
     return;
   }
 
-  const lines = aliases.map((a) => displayLine(a));
-  const keyboard = buildAliasButtons(aliases);
+  const ruleCounts = await countAllowRulesByAliasIds(
+    db,
+    aliases.map((a) => a.id),
+  );
+  const lines = aliases.map((a) => displayLine(a, ruleCounts, messages));
+  const keyboard = buildAliasButtons(aliases, ruleCounts);
   await ctx.reply(
     `${messages.listemail.aliasesForChat(aliases.length)}\n\n${lines.join("\n")}\n\n${messages.listemail.manageHint}`,
     { parse_mode: "HTML", reply_markup: keyboard },
@@ -82,6 +87,11 @@ async function listAllChats(ctx: Context): Promise<void> {
     return;
   }
 
+  const ruleCounts = await countAllowRulesByAliasIds(
+    db,
+    visibleAliases.map((a) => a.id),
+  );
+
   // Group by chat for the message body header; the keyboard stays flat.
   const byChatId = new Map<string, EmailAddress[]>();
   for (const alias of visibleAliases) {
@@ -95,11 +105,11 @@ async function listAllChats(ctx: Context): Promise<void> {
   for (const [chatIdStr, chatAliases] of byChatId) {
     const chat = await findChatById(db, BigInt(chatIdStr));
     const chatLabel = chat ? escapeHtml(chat.title) : `Chat ${chatIdStr}`;
-    const lines = chatAliases.map((a) => `  ${displayLine(a)}`);
+    const lines = chatAliases.map((a) => `  ${displayLine(a, ruleCounts, messages)}`);
     sections.push(`<b>${chatLabel}</b>\n${lines.join("\n")}`);
   }
 
-  const keyboard = buildAliasButtons(visibleAliases);
+  const keyboard = buildAliasButtons(visibleAliases, ruleCounts);
   if (orphans.length > 0) {
     sections.push(renderOrphanSection(orphans, messages));
     for (const orphan of orphans) {
@@ -136,8 +146,11 @@ function buildOrphanButtons(
   return keyboard;
 }
 
-function statusIcon(status: string): string {
-  if (status === "active") return "✅";
+type RuleCounts = Map<string, number>;
+
+function statusIcon(a: EmailAddress, ruleCounts: RuleCounts): string {
+  const status = a.status;
+  if (status === "active") return (ruleCounts.get(a.id) ?? 0) === 0 ? "⚠️" : "✅";
   if (status === "paused") return "⏸";
   return "🗑";
 }
@@ -148,11 +161,19 @@ function statusIcon(status: string): string {
  * Hides the render mode tag when it's the default ("html") to reduce noise.
  * Shows the optional label when set.
  */
-function displayLine(a: EmailAddress): string {
+function displayLine(
+  a: EmailAddress,
+  ruleCounts: RuleCounts,
+  messages: ReturnType<typeof getMessages>,
+): string {
   const labelPrefix = a.label ? `🏷️ ${escapeHtml(a.label)} · ` : "";
   const mode = normalizeRenderMode(a.renderMode);
   const modeSuffix = mode === "html" ? "" : ` [${mode}]`;
-  return `${statusIcon(a.status)} ${labelPrefix}<code>${escapeHtml(a.fullAddress)}</code>${modeSuffix}`;
+  const noSender =
+    a.status === "active" && (ruleCounts.get(a.id) ?? 0) === 0
+      ? ` — ${messages.aliasMenu.statusNoSender}`
+      : "";
+  return `${statusIcon(a, ruleCounts)} ${labelPrefix}<code>${escapeHtml(a.fullAddress)}</code>${modeSuffix}${noSender}`;
 }
 
 /**
@@ -160,12 +181,12 @@ function displayLine(a: EmailAddress): string {
  *
  * Button text uses the label if set, otherwise the local part.
  */
-function buildAliasButtons(aliases: EmailAddress[]): InlineKeyboard {
+function buildAliasButtons(aliases: EmailAddress[], ruleCounts: RuleCounts): InlineKeyboard {
   const keyboard = new InlineKeyboard();
   for (const alias of aliases) {
     const buttonLabel = alias.label
-      ? `${statusIcon(alias.status)} ${alias.label}`
-      : `${statusIcon(alias.status)} ${alias.localPart}`;
+      ? `${statusIcon(alias, ruleCounts)} ${alias.label}`
+      : `${statusIcon(alias, ruleCounts)} ${alias.localPart}`;
     keyboard.text(buttonLabel, CB_ALIAS_DETAIL.build(alias.id)).row();
   }
   return keyboard;

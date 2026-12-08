@@ -214,6 +214,7 @@ ${safetyNotes}
       `📬 <b>${chatTitle}</b> — ${count} ${count === 1 ? "alias" : "aliases"}\n\nTap an alias to manage it.`,
     statusActive: "active",
     statusPaused: "paused",
+    statusNoSender: "no sender allowed yet",
     statusDeleted: "deleted",
     allowRulesHeader: "<b>Allow rules:</b>",
     allowRulesEmpty: "⚠️ None — all mail rejected",
