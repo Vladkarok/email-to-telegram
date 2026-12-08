@@ -24,6 +24,11 @@ that has been running in production.
   message with one button, 📧 Create my first address, which opens the name
   prompt for the DM. Before, it showed the chat list, then the chat's menu,
   then 📧 New Email. Everyone else still gets the chat list.
+- After a new allow rule is added with the one-tap button on a bounce notice,
+  or by hand (`/allow`, the add-rule prompt, a quick pick) as the first rule
+  since a bounce notice for that alias went out in the last 7 days, with
+  nothing delivered, the reply adds that the bounced mail was not kept and
+  the sender has to send it again.
 
 ### Fixed
 

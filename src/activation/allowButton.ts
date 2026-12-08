@@ -199,8 +199,12 @@ export async function activationAllowCallback(
   const address = escapeHtml(outcome.alias.fullAddress);
   const domain = escapeHtml(outcome.domain);
   switch (outcome.kind) {
+    // The rule this bounce asked for exists now; the bounced mail was not kept.
     case "added":
-      await ctx.reply(messages.activationNotice.added(address, domain), { parse_mode: "HTML" });
+      await ctx.reply(
+        `${messages.activationNotice.added(address, domain)}\n\n${messages.activationNotice.resendHint}`,
+        { parse_mode: "HTML" },
+      );
       return;
     case "duplicate":
       await ctx.reply(messages.activationNotice.alreadyAllowed(address, domain), {

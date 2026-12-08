@@ -26,6 +26,11 @@ vi.mock("../../../../src/db/repos/aliases.js", () => ({
   findAliasesByCreator: (...args: unknown[]): unknown => mockFindAliasesByCreator(...args),
 }));
 
+const mockBounceAwaitsResend = vi.fn().mockResolvedValue(false);
+vi.mock("../../../../src/db/repos/aliasActivation.js", () => ({
+  bounceAwaitsResend: (...args: unknown[]): unknown => mockBounceAwaitsResend(...args),
+}));
+
 vi.mock("../../../../src/db/repos/allowRules.js", () => ({
   removeAllowRule: (...args: unknown[]): unknown => mockRemoveAllowRule(...args),
   listAllowRules: (...args: unknown[]): unknown => mockListAllowRules(...args),
@@ -64,6 +69,7 @@ const ALIAS = {
 describe("/allow command", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockBounceAwaitsResend.mockResolvedValue(false);
     mockAddAllowRuleForOwner.mockResolvedValue({ kind: "added" });
     mockHasActiveHostedOrganization.mockResolvedValue(true);
     mockCanManageAlias.mockResolvedValue(true);
@@ -86,6 +92,49 @@ describe("/allow command", () => {
       expect(ctx.reply).toHaveBeenCalledOnce();
       expect((ctx.reply as ReturnType<typeof vi.fn>).mock.calls[0]).toEqual([
         en.allowCommand.added("alerts-ab12cd", "🔐", "user@github.com"),
+        { parse_mode: "HTML" },
+      ]);
+    });
+
+    it("after a recent bounce, says the bounced mail was not kept", async () => {
+      mockBounceAwaitsResend.mockResolvedValueOnce(true);
+      const ctx = createMockCtx({ commandMatch: "add alerts-ab12cd github.com" });
+
+      await allowHandler(ctx);
+
+      expect(mockBounceAwaitsResend).toHaveBeenCalledWith(expect.anything(), ALIAS.id);
+      // It counts the rules since the notice, so the new one must be stored first.
+      expect(mockAddAllowRuleForOwner.mock.invocationCallOrder[0]).toBeLessThan(
+        mockBounceAwaitsResend.mock.invocationCallOrder[0],
+      );
+      expect((ctx.reply as ReturnType<typeof vi.fn>).mock.calls[0]).toEqual([
+        `${en.allowCommand.added("alerts-ab12cd", "🔐", "github.com")}\n\n${en.allowCommand.resendHint}`,
+        { parse_mode: "HTML" },
+      ]);
+    });
+
+    it("an existing rule gets no resend hint, even after a bounce", async () => {
+      mockBounceAwaitsResend.mockResolvedValue(true);
+      mockAddAllowRuleForOwner.mockResolvedValueOnce({ kind: "duplicate" });
+      const ctx = createMockCtx({ commandMatch: "add alerts-ab12cd github.com" });
+
+      await allowHandler(ctx);
+
+      expect((ctx.reply as ReturnType<typeof vi.fn>).mock.calls[0]).toEqual([
+        en.allowCommand.alreadyExists("alerts-ab12cd", "🔐", "github.com"),
+        { parse_mode: "HTML" },
+      ]);
+      expect(mockBounceAwaitsResend).not.toHaveBeenCalled();
+    });
+
+    it("still confirms the rule when the bounce lookup fails", async () => {
+      mockBounceAwaitsResend.mockRejectedValueOnce(new Error("pool timeout"));
+      const ctx = createMockCtx({ commandMatch: "add alerts-ab12cd github.com" });
+
+      await allowHandler(ctx);
+
+      expect((ctx.reply as ReturnType<typeof vi.fn>).mock.calls[0]).toEqual([
+        en.allowCommand.added("alerts-ab12cd", "🔐", "github.com"),
         { parse_mode: "HTML" },
       ]);
     });

@@ -346,6 +346,8 @@ ${safetyNotes}
       `📋 Allow rules для <code>${alias}</code>:\n\n${lines}`,
     removed: (alias: string, value: string) =>
       `✅ Видалено allow rule для <code>${alias}</code>: ${value}`,
+    resendHint:
+      "Нещодавно лист на цей аліас повернуто відправнику, і його не збережено. Якщо він був від цього відправника, попросіть надіслати його ще раз.",
     retryHint: "Надішліть нове значення сюди.",
     invalidFormat:
       "❌ Невірний формат. Введіть домен (наприклад <code>github.com</code>) або email (наприклад <code>user@example.com</code>).",
@@ -554,6 +556,7 @@ ${policyUrl ? `Повна політика: ${policyUrl}\n` : ""}${supportContac
       `Не вдалося дозволити <code>${domain}</code> для <code>${address}</code>: досягнуто ліміту в ${limit} allow rules.`,
     addFailed: (address: string, domain: string) =>
       `Не вдалося дозволити <code>${domain}</code> для <code>${address}</code>.`,
+    resendHint: "Повернутий лист не збережено. Попросіть відправника надіслати його ще раз.",
     tryAgainToast: "Не вдалося додати правило. Спробуйте ще раз.",
   },
   quotaNotice: {

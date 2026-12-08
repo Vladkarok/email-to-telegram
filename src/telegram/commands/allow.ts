@@ -2,6 +2,7 @@ import { InlineKeyboard } from "grammy";
 import type { CommandContext, Context } from "grammy";
 import { CB_BILLING_UPGRADE } from "../callbacks.js";
 import { loadConfig } from "../../config.js";
+import { bounceAwaitsResend } from "../../db/repos/aliasActivation.js";
 import { limitReplyUpsell } from "../../billing/selfServe.js";
 import { getDb } from "../../db/client.js";
 import type { EmailAddress } from "../../db/schema.js";
@@ -129,7 +130,12 @@ export async function addAllowRuleForAlias(
     return true;
   }
 
-  await ctx.reply(messages.allowCommand.added(localPart_escaped, icon, value_escaped), {
+  const added = messages.allowCommand.added(localPart_escaped, icon, value_escaped);
+  // Mail this new rule would have let through may have bounced already. The
+  // hint is optional: the rule is stored, so a failed lookup must not stop the
+  // reply.
+  const resend = await bounceAwaitsResend(db, alias.id).catch(() => false);
+  await ctx.reply(resend ? `${added}\n\n${messages.allowCommand.resendHint}` : added, {
     parse_mode: "HTML",
   });
   return true;
