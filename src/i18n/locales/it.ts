@@ -35,6 +35,9 @@ export const it = {
     dmTitle: (name: string) => `${name} (DM)`,
     privacyDisclaimer:
       "ℹ️ Usando questo bot accetti il trattamento dei dati. /privacy — informativa, /delete_me — elimina tutti i tuoi dati.",
+    firstRunWelcome:
+      "Benvenuto! Creo indirizzi email per te. La posta inviata a questi indirizzi arriva in questa chat.\n\nPer usarmi in un gruppo, aggiungimi al gruppo e invia /newemail.",
+    createFirstButton: "📧 Crea il mio primo indirizzo",
   },
   chatMenu: {
     welcomePrefix: "👋 Benvenuto! Tutti gli alias email si gestiscono qui.\n\n",

@@ -7,7 +7,8 @@ import {
   assertHostedChatReady,
   assertHostedAliasReady,
 } from "./middleware/authorization.js";
-import { startHandler } from "./commands/start.js";
+import { isFirstRun, startHandler } from "./commands/start.js";
+import { recordFirstRun } from "../observability/metrics.js";
 import {
   newemailHandler,
   createEmailAlias,
@@ -52,6 +53,7 @@ import {
   CB_CHAT_SELECTION,
   CB_NEW_CANCEL,
   CB_NEW_CANCEL_LEGACY,
+  CB_FIRST_ALIAS,
   CB_BILLING_UPGRADE,
   CB_BILLING_PORTAL,
   CB_CHAT_MENU,
@@ -96,7 +98,11 @@ import {
 import { portalHandler, portalCallbackHandler } from "./commands/portal.js";
 import { chatMemberHandler } from "./handlers/chatMember.js";
 import { migrateToChatIdHandler, migrateFromChatIdHandler } from "./chatMigration.js";
-import { editChatSelectionMenu, editChatManagementMenu } from "./menu/chatMenu.js";
+import {
+  editChatSelectionMenu,
+  editChatManagementMenu,
+  sendChatSelectionMenu,
+} from "./menu/chatMenu.js";
 import {
   editAliasListMenu,
   editAliasDetailMenu,
@@ -200,6 +206,7 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
   // /privacy: GDPR — users must be able to read the policy without an account
   // /delete_me: GDPR right-to-erasure — must work even for revoked users
   // /export_me: GDPR right-of-access — must work even for revoked users
+  bot.on("message:text", endPromptOnCommand);
   bot.command("start", startHandler);
   bot.command("privacy", privacyHandler);
   bot.command("delete_me", deleteMeHandler);
@@ -304,6 +311,35 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
       topicInTargetChat(ctx.callbackQuery.message, chatId),
       "edit",
     );
+  });
+
+  // fa — first-run /start: the name prompt for this DM
+  bot.callbackQuery(CB_FIRST_ALIAS, async (ctx) => {
+    if (!ctx.from || ctx.chat?.type !== "private") {
+      await ctx.answerCallbackQuery();
+      return;
+    }
+    const chatId = BigInt(ctx.chat.id);
+    if (!(await assertHostedChatReady(ctx, chatId))) return;
+    if (!(await assertChatAccess(ctx, chatId, { fresh: true }))) return;
+    await ctx.answerCallbackQuery();
+    const pending = getPending(ctx.from.id);
+    // A second tap on the same welcome: its name prompt is already open.
+    if (pending?.action === "newemail" && pending.chatId === chatId && !retryWindowClosed(pending))
+      return;
+    const db = getDb();
+    // An older welcome tapped after the user made an alias or joined a group.
+    if (!(await isFirstRun(db, ctx.api, ctx.from.id))) {
+      await sendChatSelectionMenu(ctx, db);
+    } else {
+      const chat = await findChatById(db, chatId);
+      const chatTitle = chat?.title ?? `Chat ${chatId}`;
+      await promptForEmailAliasName(ctx, chatId, chatTitle, null, "reply");
+      recordFirstRun("tapped");
+    }
+    // The welcome keeps its text (with the privacy line); only the button goes,
+    // once what replaces it is on screen.
+    await ctx.editMessageReplyMarkup().catch(() => {});
   });
 
   // ns:{chatId} — skip (random alias)
@@ -867,6 +903,22 @@ async function labelHandler(ctx: Context): Promise<void> {
     messages.label.setSuccess(escapeHtml(labelInput), escapeHtml(alias.fullAddress)),
     { parse_mode: "HTML" },
   );
+}
+
+/**
+ * A command in a prompt's chat ends the prompt, buttons included, before any
+ * command runs: also /start and the other commands handled before auth.
+ */
+export async function endPromptOnCommand(ctx: Context, next: NextFunction): Promise<void> {
+  const text = ctx.message?.text ?? "";
+  if (ctx.from && text.startsWith("/")) {
+    const pending = getPending(ctx.from.id);
+    if (pending && ctx.chat?.id === pending.promptChatId) {
+      clearPending(ctx.from.id);
+      await clearPromptKeyboard(ctx, pending);
+    }
+  }
+  return next();
 }
 
 export async function handlePendingTextMessage(ctx: Context, next: NextFunction): Promise<void> {
