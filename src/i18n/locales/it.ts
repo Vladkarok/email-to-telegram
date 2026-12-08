@@ -324,6 +324,8 @@ ${safetyNotes}
     alreadyActive: (address: string) => `✅ L'alias <code>${address}</code> è già attivo.`,
     resumed: (address: string) =>
       `▶️ Alias <code>${address}</code> ripreso. Le email verranno nuovamente consegnate.`,
+    resumedNoRules: (address: string) =>
+      `▶️ Alias <code>${address}</code> ripreso. Questo indirizzo rifiuta tutta la posta finché non autorizzi un mittente. Chi scriverà a questo indirizzo?`,
     pausedToast: "In pausa.",
     resumedToast: "Ripreso.",
     deletedToast: "Eliminato.",

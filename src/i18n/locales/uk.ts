@@ -329,6 +329,8 @@ ${safetyNotes}
     alreadyActive: (address: string) => `✅ Аліас <code>${address}</code> уже активний.`,
     resumed: (address: string) =>
       `▶️ Аліас <code>${address}</code> відновлено. Листи знову доставлятимуться.`,
+    resumedNoRules: (address: string) =>
+      `▶️ Аліас <code>${address}</code> відновлено. Ця адреса відхиляє всю пошту, доки ви не дозволите відправника. Хто писатиме на неї?`,
     pausedToast: "Призупинено.",
     resumedToast: "Відновлено.",
     deletedToast: "Видалено.",

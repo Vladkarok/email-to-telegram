@@ -321,6 +321,8 @@ ${safetyNotes}
     alreadyActive: (address: string) => `✅ Alias <code>${address}</code> is already active.`,
     resumed: (address: string) =>
       `▶️ Alias <code>${address}</code> resumed. Emails will be delivered again.`,
+    resumedNoRules: (address: string) =>
+      `▶️ Alias <code>${address}</code> resumed. It rejects all mail until you allow a sender. Who will send to it?`,
     pausedToast: "Paused.",
     resumedToast: "Resumed.",
     deletedToast: "Deleted.",

@@ -10,6 +10,11 @@ vi.mock("../../../../src/db/repos/aliases.js", () => ({
   updateAliasStatus: (...args: unknown[]): unknown => mockUpdateStatus(...args),
 }));
 
+const mockCountRules = vi.fn();
+vi.mock("../../../../src/db/repos/allowRules.js", () => ({
+  countAllowRulesByAliasIds: (...args: unknown[]): unknown => mockCountRules(...args),
+}));
+
 const mockResolve = vi.fn();
 vi.mock("../../../../src/telegram/aliasResolver.js", () => ({
   resolveManageableAlias: (...args: unknown[]): unknown => mockResolve(...args),
@@ -91,9 +96,33 @@ describe("/resumeemail command", () => {
       alias: { id: "uuid-4", fullAddress: "news@example.com", status: "paused" },
     });
     mockUpdateStatus.mockResolvedValue(undefined);
+    mockCountRules.mockResolvedValue(new Map([["uuid-4", 2]]));
     const ctx = createMockCtx({ commandMatch: "news" });
     await resumeemailHandler(ctx);
     expect(mockUpdateStatus).toHaveBeenCalledWith(expect.anything(), "uuid-4", "active");
-    expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining("resumed"), expect.anything());
+    expect(ctx.reply).toHaveBeenCalledWith(
+      expect.stringContaining("delivered again"),
+      expect.anything(),
+    );
+  });
+
+  it("asks who will send when the resumed alias allows no sender", async () => {
+    mockResolve.mockResolvedValue({
+      ok: true,
+      alias: { id: "uuid-5", fullAddress: "bare@example.com", status: "paused" },
+    });
+    mockUpdateStatus.mockResolvedValue(undefined);
+    mockCountRules.mockResolvedValue(new Map());
+    const ctx = createMockCtx({ commandMatch: "bare" });
+    await resumeemailHandler(ctx);
+    expect(mockUpdateStatus).toHaveBeenCalledWith(expect.anything(), "uuid-5", "active");
+    const [text, opts] = vi.mocked(ctx.reply).mock.calls[0] as [
+      string,
+      { reply_markup?: { inline_keyboard?: Array<Array<{ callback_data: string }>> } },
+    ];
+    expect(text).not.toContain("delivered again");
+    expect(text).toContain("rejects all mail");
+    const data = opts.reply_markup?.inline_keyboard?.flat().map((b) => b.callback_data) ?? [];
+    expect(data).toContain("si:uuid-5:o");
   });
 });
