@@ -1295,6 +1295,413 @@
     },
     {
       "type": "row",
+      "id": 47,
+      "title": "Onboarding",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 29
+      },
+      "panels": []
+    },
+    {
+      "id": 48,
+      "type": "timeseries",
+      "title": "Alias creations per hour by result",
+      "description": "Aliases created from the bot, by result. created: the alias exists. rejected: a name the user can fix, such as taken, invalid or reserved; in a DM the prompt stays open for up to three tries. failed: anything else. The legend adds first or retry: retry means the attempt came after a rejected name in the same prompt, so created (retry) shows people getting past a turned-down name.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "pointSize": 4,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "barAlignment": -1
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "No alias creations in this range",
+          "min": 0,
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "created (first)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "created (retry)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "light-green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "failed (first)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "failed (retry)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": ["sum"]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (result, attempt) (increase(email_to_telegram_alias_name_attempts_total{env=~\"$env\"}[$__interval])) > 0",
+          "legendFormat": "{{result}} ({{attempt}})"
+        }
+      ],
+      "interval": "1h",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 30
+      }
+    },
+    {
+      "id": 49,
+      "type": "timeseries",
+      "title": "First /start per hour",
+      "description": "Every /start in a DM by a user with no alias and no group to manage. shown: the welcome with one Create button was sent. tapped: the user tapped it and got the name prompt. Read tapped over shown as the share of new users who start creating an alias; one user can add to shown more than once.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "pointSize": 4,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "barAlignment": -1
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "No first /start in this range",
+          "min": 0,
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "tapped"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": ["sum"]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (step) (increase(email_to_telegram_first_run_total{env=~\"$env\"}[$__interval])) > 0",
+          "legendFormat": "{{step}}"
+        }
+      ],
+      "interval": "1h",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 30
+      }
+    },
+    {
+      "id": 50,
+      "type": "timeseries",
+      "title": "Who will send to it? per hour",
+      "description": "Answers to the question on the alias-created message, by choice: own (my own address), gmail (Gmail forwarding) or app (a service or app). picked: the button was tapped and its prompt shown. saved: the answer was saved as allow rules. Saved over picked per choice shows where people drop out before finishing.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "pointSize": 4,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "barAlignment": -1
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "No answers in this range",
+          "min": 0,
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": ["sum"]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (choice, step) (increase(email_to_telegram_sender_intent_total{env=~\"$env\"}[$__interval])) > 0",
+          "legendFormat": "{{choice}} {{step}}"
+        }
+      ],
+      "interval": "1h",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 38
+      }
+    },
+    {
+      "id": 51,
+      "type": "timeseries",
+      "title": "No-mail reminders per hour",
+      "description": "The one reminder per user, sent 48 h after their first alias when no mail has reached it and no bounce notice went out. sent: delivered. blocked: Telegram refused with 403 because the user blocked the bot. failed: another send error, not retried. The legend adds rules: none means the alias had no allow rule yet, some means it had one or more.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "pointSize": 4,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "barAlignment": -1
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "noValue": "No reminders in this range",
+          "min": 0,
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "failed (rules: none)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "failed (rules: some)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "blocked (rules: none)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "blocked (rules: some)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": ["sum"]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (result, rules) (increase(email_to_telegram_activation_nudges_total{env=~\"$env\"}[$__interval])) > 0",
+          "legendFormat": "{{result}} (rules: {{rules}})"
+        }
+      ],
+      "interval": "1h",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 38
+      }
+    },
+    {
+      "type": "row",
       "id": 14,
       "title": "Delivery",
       "collapsed": false,
@@ -1302,7 +1709,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 29
+        "y": 46
       },
       "panels": []
     },
@@ -1451,7 +1858,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 30
+        "y": 47
       }
     },
     {
@@ -1516,7 +1923,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 30
+        "y": 47
       }
     },
     {
@@ -1619,7 +2026,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 30
+        "y": 47
       }
     },
     {
@@ -1699,7 +2106,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 38
+        "y": 55
       }
     },
     {
@@ -1811,7 +2218,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 38
+        "y": 55
       }
     },
     {
@@ -1876,7 +2283,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 38
+        "y": 55
       }
     },
     {
@@ -1985,7 +2392,7 @@
         "h": 7,
         "w": 10,
         "x": 0,
-        "y": 46
+        "y": 63
       }
     },
     {
@@ -2049,7 +2456,7 @@
         "h": 7,
         "w": 6,
         "x": 10,
-        "y": 46
+        "y": 63
       }
     },
     {
@@ -2129,7 +2536,7 @@
         "h": 7,
         "w": 8,
         "x": 16,
-        "y": 46
+        "y": 63
       }
     },
     {
@@ -2192,7 +2599,7 @@
         "h": 7,
         "w": 12,
         "x": 0,
-        "y": 53
+        "y": 70
       }
     },
     {
@@ -2204,7 +2611,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 60
+        "y": 77
       },
       "panels": []
     },
@@ -2329,7 +2736,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 61
+        "y": 78
       }
     },
     {
@@ -2392,7 +2799,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 61
+        "y": 78
       }
     },
     {
@@ -2452,7 +2859,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 61
+        "y": 78
       }
     },
     {
@@ -2464,7 +2871,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 69
+        "y": 86
       },
       "panels": [
         {
@@ -2578,7 +2985,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 70
+        "y": 87
       },
       "panels": [
         {
