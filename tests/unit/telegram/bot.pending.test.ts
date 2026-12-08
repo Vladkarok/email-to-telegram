@@ -19,9 +19,19 @@ vi.mock("../../../src/telegram/session.js", async (importOriginal) => ({
 
 const mockCanManageAlias = vi.fn().mockResolvedValue(true);
 const mockCanManageChat = vi.fn().mockResolvedValue(true);
+const mockSendChatSelectionMenu = vi.fn().mockResolvedValue(undefined);
+vi.mock("../../../src/telegram/menu/chatMenu.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../src/telegram/menu/chatMenu.js")>()),
+  sendChatSelectionMenu: (...args: unknown[]): unknown => mockSendChatSelectionMenu(...args),
+}));
+
+/** As in production: /start registered the user's DM before any button. */
+const DM_ONLY = [{ id: 123n, type: "private", title: "Test (DM)" }];
+const mockGetAccessibleChats = vi.fn().mockResolvedValue(DM_ONLY);
 vi.mock("../../../src/telegram/authorization.js", () => ({
   canManageAlias: (...args: unknown[]): unknown => mockCanManageAlias(...args),
   canManageChat: (...args: unknown[]): unknown => mockCanManageChat(...args),
+  getAccessibleChats: (...args: unknown[]): unknown => mockGetAccessibleChats(...args),
 }));
 
 const mockHasActiveHostedOrganization = vi.fn().mockResolvedValue(true);
@@ -33,7 +43,9 @@ const mockFindAliasById = vi.fn();
 const mockFindChatById = vi.fn();
 const mockUpdateAliasStatus = vi.fn();
 const mockUpdateAliasLabel = vi.fn();
+const mockCountActiveAliasesByUser = vi.fn().mockResolvedValue(0);
 vi.mock("../../../src/db/repos/aliases.js", () => ({
+  countActiveAliasesByUser: (...args: unknown[]): unknown => mockCountActiveAliasesByUser(...args),
   findAliasById: (...args: unknown[]): unknown => mockFindAliasById(...args),
   updateAliasStatus: (...args: unknown[]): unknown => mockUpdateAliasStatus(...args),
   updateAliasLabel: (...args: unknown[]): unknown => mockUpdateAliasLabel(...args),
@@ -108,9 +120,21 @@ vi.mock("../../../src/telegram/middleware/auth.js", () => ({
   authMiddleware: (...args: unknown[]): unknown => mockAuthMiddleware(...args),
 }));
 
-const { createBot, handlePendingTextMessage, assertHostedAliasReady, assertHostedChatReady } =
-  await import("../../../src/telegram/bot.js");
+const {
+  createBot,
+  endPromptOnCommand,
+  handlePendingTextMessage,
+  assertHostedAliasReady,
+  assertHostedChatReady,
+} = await import("../../../src/telegram/bot.js");
 const { destroySessionStore } = await import("../../../src/telegram/session.js");
+const { metricsRegistry } = await import("../../../src/observability/metrics.js");
+
+async function firstRunCount(step: "shown" | "tapped"): Promise<number> {
+  const text = await metricsRegistry.getSingleMetricAsString("email_to_telegram_first_run_total");
+  const line = text.split("\n").find((l) => l.includes(`step="${step}"`));
+  return Number(line?.split(" ").pop() ?? 0);
+}
 
 const mockAnswerCallbackQuery = vi
   .spyOn(Context.prototype, "answerCallbackQuery")
@@ -121,6 +145,9 @@ const mockEditMessageText = vi
 const mockReply = vi.spyOn(Context.prototype, "reply").mockResolvedValue({} as never);
 const mockDeleteMessage = vi
   .spyOn(Context.prototype, "deleteMessage")
+  .mockResolvedValue(true as never);
+const mockEditReplyMarkup = vi
+  .spyOn(Context.prototype, "editMessageReplyMarkup")
   .mockResolvedValue(true as never);
 
 function buildCallbackUpdate(
@@ -535,6 +562,187 @@ describe("pending text flow", () => {
       mockGetPending.mockReturnValue({ ...laterPrompt, promptMessageId: 1 });
       await bot.handleUpdate(buildCallbackUpdate("nc:123", group) as never);
       expect(mockClearPending).toHaveBeenCalledWith(123);
+    });
+  });
+
+  describe("a command ends the prompt in its chat", () => {
+    it("ends it before the command runs and passes the command on", async () => {
+      const store = useSessionStore({
+        action: "newemail",
+        chatId: 123n,
+        promptChatId: GROUP_CHAT,
+        promptMessageId: 42,
+      });
+      const ctx = createMockCtx({ text: "/start" });
+
+      await endPromptOnCommand(ctx, next);
+
+      expect(store.current()).toBeUndefined();
+      expect(markupEdits(ctx)).toHaveLength(1);
+      expect(next).toHaveBeenCalled();
+    });
+
+    it("leaves a prompt in another chat alone", async () => {
+      const store = useSessionStore({
+        action: "newemail",
+        chatId: 123n,
+        promptChatId: DM_CHAT,
+        promptMessageId: 42,
+      });
+      const ctx = createMockCtx({ text: "/start" });
+
+      await endPromptOnCommand(ctx, next);
+
+      expect(store.current()).toBeDefined();
+      expect(next).toHaveBeenCalled();
+    });
+
+    it("runs before /start, which is handled before auth", async () => {
+      const store = useSessionStore({
+        action: "newemail",
+        chatId: 123n,
+        promptChatId: 123,
+        promptMessageId: 42,
+      });
+      const bot = createInitializedBot();
+
+      await bot
+        .handleUpdate({
+          update_id: 2,
+          message: {
+            message_id: 5,
+            date: Math.floor(Date.now() / 1000),
+            chat: { id: 123, type: "private", first_name: "Test" },
+            from: { id: 123, is_bot: false, first_name: "Test" },
+            text: "/start",
+            entities: [{ type: "bot_command", offset: 0, length: 6 }],
+          },
+        } as never)
+        .catch(() => {}); // /start itself needs config this suite does not load
+
+      expect(store.current()).toBeUndefined();
+    });
+  });
+
+  describe("fa: first-run Create button", () => {
+    it("in a DM drops the button and sends the name prompt for that DM", async () => {
+      mockFindChatById.mockResolvedValueOnce({ id: 123n, title: "Test (DM)" });
+      const tappedBefore = await firstRunCount("tapped");
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate("fa") as never);
+
+      expect(mockCanManageChat).toHaveBeenCalled();
+      expect(mockAnswerCallbackQuery).toHaveBeenCalled();
+      expect(mockEditReplyMarkup).toHaveBeenCalledWith();
+      expect(mockPromptForEmailAliasName).toHaveBeenCalledWith(
+        expect.anything(),
+        123n,
+        "Test (DM)",
+        null,
+        "reply",
+      );
+      expect(await firstRunCount("tapped")).toBe(tappedBefore + 1);
+    });
+
+    it("ignores a second tap while that DM's prompt is open", async () => {
+      mockGetPending.mockReturnValueOnce({ action: "newemail", chatId: 123n, promptChatId: 123 });
+      const tappedBefore = await firstRunCount("tapped");
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate("fa") as never);
+
+      expect(mockAnswerCallbackQuery).toHaveBeenCalled();
+      expect(mockPromptForEmailAliasName).not.toHaveBeenCalled();
+      expect(mockEditReplyMarkup).not.toHaveBeenCalled();
+      expect(await firstRunCount("tapped")).toBe(tappedBefore);
+    });
+
+    it("prompts again when the open prompt's retry window has closed", async () => {
+      mockGetPending.mockReturnValueOnce({
+        action: "newemail",
+        chatId: 123n,
+        promptChatId: 123,
+        rejections: 1,
+        retryUntil: Date.now() - 1000,
+      });
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate("fa") as never);
+
+      expect(mockPromptForEmailAliasName).toHaveBeenCalled();
+    });
+
+    it("keeps the button when the prompt could not be sent", async () => {
+      mockPromptForEmailAliasName.mockRejectedValueOnce(new Error("telegram down"));
+      const tappedBefore = await firstRunCount("tapped");
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate("fa") as never).catch(() => {});
+
+      expect(mockEditReplyMarkup).not.toHaveBeenCalled();
+      expect(await firstRunCount("tapped")).toBe(tappedBefore);
+    });
+
+    it("still prompts when another kind of prompt is pending in the DM", async () => {
+      mockGetPending.mockReturnValueOnce({
+        action: "allowrule",
+        aliasId: "a-1",
+        promptChatId: 123,
+      });
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate("fa") as never);
+
+      expect(mockPromptForEmailAliasName).toHaveBeenCalled();
+    });
+
+    it("an old welcome tapped after the user made an alias opens the chat list", async () => {
+      mockCountActiveAliasesByUser.mockResolvedValueOnce(1);
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate("fa") as never);
+
+      expect(mockPromptForEmailAliasName).not.toHaveBeenCalled();
+      expect(mockSendChatSelectionMenu).toHaveBeenCalled();
+      expect(mockEditReplyMarkup).toHaveBeenCalledWith();
+    });
+
+    it("an old welcome tapped after the user joined a group opens the chat list", async () => {
+      mockGetAccessibleChats.mockResolvedValueOnce([
+        ...DM_ONLY,
+        { id: BigInt(GROUP_CHAT), type: "supergroup", title: "Team" },
+      ]);
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate("fa") as never);
+
+      expect(mockPromptForEmailAliasName).not.toHaveBeenCalled();
+      expect(mockSendChatSelectionMenu).toHaveBeenCalled();
+    });
+
+    it("in a group only answers the tap", async () => {
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(
+        buildCallbackUpdate("fa", { id: GROUP_CHAT, type: "supergroup" }) as never,
+      );
+
+      expect(mockAnswerCallbackQuery).toHaveBeenCalledWith();
+      expect(mockCanManageChat).not.toHaveBeenCalled();
+      expect(mockPromptForEmailAliasName).not.toHaveBeenCalled();
+    });
+
+    it("goes through the hosted account guard", async () => {
+      mockHasActiveHostedOrganization.mockResolvedValueOnce(false);
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate("fa") as never);
+
+      expect(mockAnswerCallbackQuery).toHaveBeenCalledWith(
+        expect.stringMatching(/hosted account inactive/i),
+      );
+      expect(mockPromptForEmailAliasName).not.toHaveBeenCalled();
     });
   });
 

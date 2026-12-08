@@ -28,6 +28,9 @@ export const CB_NEW_CANCEL = {
 /** Cancel on name prompts sent before the button carried its opener. */
 export const CB_NEW_CANCEL_LEGACY = "nc";
 
+/** First-run /start: create the first alias in the DM. */
+export const CB_FIRST_ALIAS = "fa";
+
 /** Billing: open upgrade plan selector. */
 export const CB_BILLING_UPGRADE = "bill:upgrade";
 
