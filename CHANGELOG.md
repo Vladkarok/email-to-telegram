@@ -18,6 +18,13 @@ that has been running in production.
 
 ## [Unreleased]
 
+### Fixed
+
+- In a group, the name, allow-rule, label and "who will send to it?"
+  prompts now say to send the answer as a reply to the prompt. A bot in
+  Telegram's privacy mode (the default) never receives a plain message in a
+  group, so a typed answer got no response. Checked on staging.
+
 ### Added
 
 - One reminder per user, 48 hours after their first alias was created, when

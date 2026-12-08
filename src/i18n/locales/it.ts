@@ -14,6 +14,7 @@ export const it = {
     invalidLanguage: "Lingua non valida.",
   },
   common: {
+    groupReplyHint: "Invia la risposta rispondendo a questo messaggio.",
     accessDenied: "⛔ Accesso negato.",
     tooManyRequests: "⚠️ Troppe richieste. Per favore, rallenta.",
     hostedAccountInactive:

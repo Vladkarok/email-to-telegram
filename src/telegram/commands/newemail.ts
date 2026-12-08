@@ -21,6 +21,7 @@ import { createAliasForChat, type AliasCreationResult } from "../../aliases/crea
 import { DEFAULT_LOCALE, getMessages, resolveLocale, type Locale } from "../../i18n/index.js";
 import { recordAliasNameAttempt, type AliasNameAttempt } from "../../observability/metrics.js";
 import { buildSenderIntentKeyboard } from "../senderIntent.js";
+import { promptText } from "../promptHint.js";
 
 /**
  * Quick-pick allow-rule domains on the add-rule prompt. google.com comes
@@ -59,7 +60,7 @@ export async function promptForEmailAliasName(
     .row()
     .text(messages.newemail.cancelButton, CB_NEW_CANCEL.build(userId));
 
-  const text = messages.newemail.prompt(escapeHtml(chatTitle));
+  const text = promptText(messages.newemail.prompt(escapeHtml(chatTitle)), ctx.chat.type, messages);
 
   let promptMessageId: number | undefined;
   if (mode === "edit") {

@@ -22,6 +22,7 @@ export const uk = {
     invalidLanguage: "Невідома мова.",
   },
   common: {
+    groupReplyHint: "Надішліть відповідь через «Відповісти» на цьому повідомленні.",
     accessDenied: "⛔ Доступ заборонено.",
     tooManyRequests: "⚠️ Забагато запитів. Будь ласка, повільніше.",
     hostedAccountInactive: "⛔ Ваш hosted-акаунт зараз не готовий до створення аліасів.",
