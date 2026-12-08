@@ -18,8 +18,17 @@ that has been running in production.
 
 ## [Unreleased]
 
+## [1.16.0] — 2026-12-08
+
+A first alias that gets no mail in 48 hours brings one reminder. In a group,
+prompts say to answer with a reply, and Move keeps your list of chats private.
+An alias with no allowed sender is marked as such.
+
 ### Fixed
 
+- The alias list and alias menus no longer show "active" for an alias with no
+  allow rule, which rejects all mail: it shows "no sender allowed yet" until a
+  sender is allowed.
 - Move in a group no longer shows the list of your other chats to the whole
   group. The bot sends the list to your private chat, where your own private
   chat is also offered as a target. If it cannot write to you there, the group
@@ -53,20 +62,14 @@ that has been running in production.
 - One reminder per user, 48 hours after their first alias was created, when
   no mail has reached any of their aliases and no bounce notice went out. It
   comes in the user's DM, so only users with a DM open with the bot get
-  it, and only while they can still manage the alias. With no allow rule yet it asks who will send to
-  the alias; with a rule it asks for a test from an allowed address and says
+  it, and only while they can still manage the alias. With no allow rule yet
+  it asks who will send to the alias; with a rule it asks for a test from an allowed address and says
   which chat the mail will arrive in. It is sent at most once per account,
   only for a first alias up to 7 days old, and only on the hosted service.
   Migration `0013` adds `users.activation_nudged_at`; `/export_me` includes
   it (export schema version 6).
 - `email_to_telegram_activation_nudges_total{result,rules}`: reminders sent,
   blocked by the user, or failed, by whether the alias had an allow rule.
-
-### Fixed
-
-- The alias list and alias menus no longer show "active" for an alias with no
-  allow rule, which rejects all mail: it shows "no sender allowed yet" until a
-  sender is allowed.
 
 ## [1.15.0] — 2026-12-08
 
