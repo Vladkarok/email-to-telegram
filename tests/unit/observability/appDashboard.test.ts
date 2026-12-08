@@ -49,4 +49,23 @@ describe("Operations dashboard", () => {
       expect(panel?.description).toContain("Loki");
     });
   });
+
+  describe("Onboarding row", () => {
+    const panels = allPanels(dashboard.panels);
+    const metrics = [
+      "email_to_telegram_alias_name_attempts_total",
+      "email_to_telegram_first_run_total",
+      "email_to_telegram_sender_intent_total",
+      "email_to_telegram_activation_nudges_total",
+    ];
+
+    it("charts each onboarding counter with the env filter and a description", () => {
+      for (const metric of metrics) {
+        const panel = panels.find((p) => p.targets?.some((t) => t.expr?.includes(metric)));
+        expect(panel, metric).toBeDefined();
+        expect(panel?.targets?.[0]?.expr).toContain('env=~"$env"');
+        expect(panel?.description?.length).toBeGreaterThan(40);
+      }
+    });
+  });
 });

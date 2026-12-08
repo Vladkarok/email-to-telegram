@@ -40,6 +40,9 @@ that has been running in production.
 
 ### Added
 
+- An "Onboarding" row on the app dashboard: alias creations by result, first
+  `/start` shown vs tapped, the "who will send to it?" answers and the no-mail
+  reminders.
 - One reminder per user, 48 hours after their first alias was created, when
   no mail has reached any of their aliases and no bounce notice went out. It
   comes in the user's DM, so only users with a DM open with the bot get
