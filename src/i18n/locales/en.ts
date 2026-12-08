@@ -260,6 +260,10 @@ ${safetyNotes}
       `📦 Move <code>${address}</code>\n\nPick where its mail should arrive from now on. The address itself does not change.`,
     moveNoTargets: (address: string) =>
       `📦 Move <code>${address}</code>\n\nNo other chats available. Add the bot to a group or channel you administer, then try again.`,
+    movePickerSentToDm: (address: string) =>
+      `📦 Move <code>${address}</code>\n\nI sent you the list of chats in our private chat, so this group does not see it.`,
+    movePickerDmBlocked: (address: string, bot: string | null) =>
+      `📦 Move <code>${address}</code>\n\nThe list of your chats is shown only in a private chat. Open ${bot ?? "a private chat with me"}, press Start, then tap Move here again.`,
     moveConfirmHeader: (address: string, target: string) =>
       `📦 Move <code>${address}</code> to <b>${target}</b>?\n\nFuture mail arrives there. A forum starts in General; you can send it to a specific topic afterwards.`,
     moveConfirmYes: "📦 Yes, move it",

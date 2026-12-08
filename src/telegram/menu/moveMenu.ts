@@ -10,7 +10,7 @@
  * Nothing here trusts the authorization cache: `executeAliasMove` re-checks
  * the source alias and the target chat live before mutating.
  */
-import { InlineKeyboard } from "grammy";
+import { GrammyError, InlineKeyboard } from "grammy";
 import type { Context } from "grammy";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type * as schema from "../../db/schema.js";
@@ -55,7 +55,14 @@ export async function resolveMoveAuthzPath(
   return null;
 }
 
-/** Step 1 — list the chats this user could move the alias to. */
+/**
+ * Step 1 — list the chats this user could move the alias to.
+ *
+ * The list names every chat the user manages, so it is shown only in the
+ * user's DM. Tapped in a group, the picker goes to the DM and the group
+ * message only says so; every member of the group would see it otherwise.
+ * In the DM the user's own private chat is also a valid target.
+ */
 export async function editMovePickerMenu(ctx: Context, db: Db, aliasId: string): Promise<void> {
   const messages = getMessages(await resolveLocale(ctx, db));
   const alias = await findAliasById(db, aliasId);
@@ -66,18 +73,51 @@ export async function editMovePickerMenu(ctx: Context, db: Db, aliasId: string):
 
   const ownDmId = BigInt(ctx.from.id);
   const inOwnDm = ctx.chat?.id !== undefined && BigInt(ctx.chat.id) === ownDmId;
+  const picker = await buildMovePicker(db, ctx, alias, ownDmId, messages);
+  const address = escapeHtml(alias.fullAddress);
+  const back = new InlineKeyboard().text(
+    messages.aliasMenu.backButton,
+    CB_ALIAS_DETAIL.build(alias.id),
+  );
 
-  const accessible = await getAccessibleChats(db, ctx.api, ctx.from.id);
-  const targets = accessible.filter((chat) => {
-    if (chat.id === alias.chatId) return false;
-    // The user's own DM comes back from getAccessibleChats like any other
-    // chat (canManageChat short-circuits it to true), so it must be filtered
-    // here too — not just from the synthetic button below. Offering it from a
-    // group would be a dead end: the confirm step rejects it with
-    // `dm_not_here` because a live DM can only be proven from inside the DM.
-    if (chat.id === ownDmId && !inOwnDm) return false;
-    return true;
+  if (inOwnDm) {
+    await ctx.editMessageText(picker.text, { parse_mode: "HTML", reply_markup: picker.keyboard });
+    return;
+  }
+
+  try {
+    await ctx.api.sendMessage(ctx.from.id, picker.text, {
+      parse_mode: "HTML",
+      reply_markup: picker.keyboard,
+    });
+  } catch (err) {
+    // 403: the user never pressed Start in a private chat with the bot, or
+    // blocked it. Anything else is not theirs to fix; let it surface.
+    if (!(err instanceof GrammyError && err.error_code === 403)) throw err;
+    getLogger().warn({ aliasId: alias.id }, "move picker: DM not reachable");
+    const bot = ctx.me?.username ? `@${ctx.me.username}` : null;
+    await ctx.editMessageText(messages.aliasMenu.movePickerDmBlocked(address, bot), {
+      parse_mode: "HTML",
+      reply_markup: back,
+    });
+    return;
+  }
+  await ctx.editMessageText(messages.aliasMenu.movePickerSentToDm(address), {
+    parse_mode: "HTML",
+    reply_markup: back,
   });
+}
+
+/** The picker as it is shown in the user's DM. */
+async function buildMovePicker(
+  db: Db,
+  ctx: Context,
+  alias: NonNullable<Awaited<ReturnType<typeof findAliasById>>>,
+  ownDmId: bigint,
+  messages: ReturnType<typeof getMessages>,
+): Promise<{ text: string; keyboard: InlineKeyboard }> {
+  const accessible = await getAccessibleChats(db, ctx.api, Number(ownDmId));
+  const targets = accessible.filter((chat) => chat.id !== alias.chatId);
 
   const keyboard = new InlineKeyboard();
   for (const chat of targets) {
@@ -89,7 +129,8 @@ export async function editMovePickerMenu(ctx: Context, db: Db, aliasId: string):
       .row();
   }
   // Fallback entry for a user whose DM was never registered as a chat row.
-  if (inOwnDm && alias.chatId !== ownDmId && !targets.some((chat) => chat.id === ownDmId)) {
+  const dmOffered = alias.chatId === ownDmId || targets.some((chat) => chat.id === ownDmId);
+  if (!dmOffered) {
     keyboard
       .text(
         messages.aliasMenu.moveToOwnDm,
@@ -99,12 +140,12 @@ export async function editMovePickerMenu(ctx: Context, db: Db, aliasId: string):
   }
   keyboard.text(messages.aliasMenu.backButton, CB_ALIAS_DETAIL.build(alias.id));
 
-  const text =
-    targets.length === 0
-      ? messages.aliasMenu.moveNoTargets(escapeHtml(alias.fullAddress))
-      : messages.aliasMenu.movePickerHeader(escapeHtml(alias.fullAddress));
-
-  await ctx.editMessageText(text, { parse_mode: "HTML", reply_markup: keyboard });
+  const address = escapeHtml(alias.fullAddress);
+  const anyTarget = targets.length > 0 || !dmOffered;
+  const text = anyTarget
+    ? messages.aliasMenu.movePickerHeader(address)
+    : messages.aliasMenu.moveNoTargets(address);
+  return { text, keyboard };
 }
 
 /** Step 2 — confirmation screen; the version travels in the callback data. */

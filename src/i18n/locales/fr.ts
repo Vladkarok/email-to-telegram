@@ -264,6 +264,10 @@ ${safetyNotes}
       `📦 Déplacer <code>${address}</code>\n\nChoisissez où le courrier doit arriver désormais. L'adresse elle-même ne change pas.`,
     moveNoTargets: (address: string) =>
       `📦 Déplacer <code>${address}</code>\n\nAucune autre discussion disponible. Ajoutez le bot à un groupe ou canal que vous administrez, puis réessayez.`,
+    movePickerSentToDm: (address: string) =>
+      `📦 Déplacer <code>${address}</code>\n\nJe vous ai envoyé la liste des chats en privé, pour que ce groupe ne la voie pas.`,
+    movePickerDmBlocked: (address: string, bot: string | null) =>
+      `📦 Déplacer <code>${address}</code>\n\nLa liste de vos chats n'est affichée qu'en privé. Ouvrez ${bot ?? "un chat privé avec moi"}, appuyez sur Démarrer, puis touchez de nouveau Déplacer ici.`,
     moveConfirmHeader: (address: string, target: string) =>
       `📦 Déplacer <code>${address}</code> vers <b>${target}</b> ?\n\nLe courrier suivant y arrivera. Un forum commence dans « Général » ; vous pourrez l'envoyer vers un sujet précis ensuite.`,
     topicHowTo: `💡 <b>Forum avec sujets ?</b> Le courrier arrive dans « Général ». Pour livrer vers un sujet précis : ouvrez ce sujet, envoyez-y <code>/listemail</code>, touchez l'alias, puis touchez « 📌 Livrer dans ce sujet ».`,
