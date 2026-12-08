@@ -55,9 +55,7 @@ const { metricsRegistry } = await import("../../../../src/observability/metrics.
 
 async function shownCount(): Promise<number> {
   const text = await metricsRegistry.getSingleMetricAsString("email_to_telegram_first_run_total");
-  const line = text
-    .split("\n")
-    .find((l) => l.includes('step="shown"'));
+  const line = text.split("\n").find((l) => l.includes('step="shown"'));
   return Number(line?.split(" ").pop() ?? 0);
 }
 

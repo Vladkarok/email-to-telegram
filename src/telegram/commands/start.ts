@@ -16,12 +16,7 @@ import { sendChatSelectionMenu } from "../menu/chatMenu.js";
 import { getAccessibleChats } from "../authorization.js";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type * as schema from "../../db/schema.js";
-import {
-  getMessages,
-  localeFromTelegram,
-  resolveLocale,
-  type Messages,
-} from "../../i18n/index.js";
+import { getMessages, localeFromTelegram, resolveLocale, type Messages } from "../../i18n/index.js";
 
 type Db = NodePgDatabase<typeof schema>;
 
