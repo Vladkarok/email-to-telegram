@@ -17,9 +17,11 @@ const mockClaim = vi.fn();
 const mockSetDomain = vi.fn();
 const mockRevalidate = vi.fn();
 const mockAck = vi.fn();
+const mockWorkingClaim = vi.fn();
 vi.mock("../../../src/db/repos/aliasActivation.js", () => ({
   readActivationGate: (...args: unknown[]): unknown => mockReadGate(...args),
   claimActivationNotice: (...args: unknown[]): unknown => mockClaim(...args),
+  claimWorkingAliasNotice: (...args: unknown[]): unknown => mockWorkingClaim(...args),
   setActivationDomain: (...args: unknown[]): unknown => mockSetDomain(...args),
   readActivationRevalidation: (...args: unknown[]): unknown => mockRevalidate(...args),
   recordActivationNoticeSent: (...args: unknown[]): unknown => mockAck(...args),
@@ -41,6 +43,9 @@ vi.mock("../../../src/activation/transaction.js", () => ({
 
 const {
   buildActivationNotice,
+  buildRejectionNotice,
+  senderDomainHash,
+  isWorkingAliasRejection,
   createNoticeRunner,
   generateActivationToken,
   isStillEligible,
@@ -55,7 +60,7 @@ const {
 } = await import("../../../src/activation/notice.js");
 const { ActivationNoticeQueue } = await import("../../../src/activation/noticeQueue.js");
 const { NOTICE_BOUNDS } = await import("../../../src/activation/bounds.js");
-const { CB_ACTIVATION_ALLOW, CB_ACTIVATION_RULES } =
+const { CB_ACTIVATION_ALLOW, CB_ACTIVATION_RULES, CB_REJECTION_NOTICES_MUTE } =
   await import("../../../src/telegram/callbacks.js");
 const { getMessages } = await import("../../../src/i18n/index.js");
 const { metricsRegistry, resetMetricsForTests } =
@@ -75,6 +80,8 @@ function gateRow(overrides: Partial<ActivationGateRow> = {}): ActivationGateRow 
     recentlyCreated: true,
     working: false,
     ownerNeverAccepted: false,
+    // Off here: the rejected-sender notice of a working alias has its own tests below.
+    rejectionNoticesEnabled: false,
     ...overrides,
   };
 }
@@ -92,6 +99,7 @@ function revalidation(
     token: TOKEN,
     domain: null,
     working: false,
+    rejectionNoticesEnabled: false,
     ...overrides,
   };
 }
@@ -743,5 +751,303 @@ describe("process-wide admission", () => {
     expect(runner).not.toHaveBeenCalled();
     expect(await noticeCount("preflight", "dropped")).toBe(1);
     setActivationNoticeQueue(null);
+  });
+});
+
+// ─── Rejected-sender notice (working alias) ─────────────────────────────────
+
+async function rejectionCount(result: string): Promise<number> {
+  const text = await metricsRegistry.getSingleMetricAsString(
+    "email_to_telegram_rejection_notices_total",
+  );
+  const line = text.split("\n").find((l) => l.includes(`result="${result}"`));
+  return Number(line?.split(" ").pop() ?? NaN);
+}
+
+function workingGate(overrides: Partial<ActivationGateRow> = {}): ActivationGateRow {
+  return gateRow({
+    working: true,
+    recentlyCreated: false,
+    rejectionNoticesEnabled: true,
+    ...overrides,
+  });
+}
+
+function workingRevalidation(
+  overrides: Partial<ActivationRevalidationRow> = {},
+): ActivationRevalidationRow {
+  return revalidation({ working: true, rejectionNoticesEnabled: true, ...overrides });
+}
+
+describe("rejected-sender notice: policy and copy", () => {
+  const en = getMessages("en");
+
+  it("applies to a raw rejection on an active, working alias only", () => {
+    expect(isWorkingAliasRejection(workingGate(), "raw")).toBe(true);
+    expect(isWorkingAliasRejection(workingGate(), "preflight")).toBe(false);
+    expect(isWorkingAliasRejection(workingGate({ working: false }), "raw")).toBe(false);
+    expect(isWorkingAliasRejection(workingGate({ status: "paused" }), "raw")).toBe(false);
+  });
+
+  it("dedupes on a hash of the domain, never the domain itself", () => {
+    expect(senderDomainHash("github.com")).toMatch(/^[0-9a-f]{64}$/);
+    expect(senderDomainHash("github.com")).not.toBe(senderDomainHash("example.org"));
+    expect(senderDomainHash(null)).toBe(senderDomainHash(""));
+  });
+
+  it("revalidation needs the alias working and the setting still on", () => {
+    const claim = { token: TOKEN, gate: workingGate() };
+    expect(isStillEligible(workingRevalidation(), claim, "rejection")).toBe(true);
+    expect(isStillEligible(workingRevalidation({ working: false }), claim, "rejection")).toBe(
+      false,
+    );
+    expect(
+      isStillEligible(workingRevalidation({ rejectionNoticesEnabled: false }), claim, "rejection"),
+    ).toBe(false);
+    // A token replaced by a later claim, or spent, only drops the one-tap.
+    expect(isStillEligible(workingRevalidation({ token: null }), claim, "rejection")).toBe(true);
+    expect(isStillEligible(workingRevalidation({ routingVersion: 9 }), claim, "rejection")).toBe(
+      false,
+    );
+    // The first-bounce kind is unchanged: a working alias is stale there.
+    expect(isStillEligible(workingRevalidation(), claim)).toBe(false);
+  });
+
+  it("with a domain and the one-tap: allow, allow rules, turn off, one per row", () => {
+    const notice = buildRejectionNotice(en, {
+      aliasId: ALIAS_ID,
+      address: "inbox@mail.example.com",
+      fromDomain: "github.com",
+      oneTap: { domain: "github.com", token: TOKEN },
+    });
+    expect(notice.text).toBe(
+      "Mail from <code>github.com</code> to <code>inbox@mail.example.com</code> was rejected: that sender is not allowed. The message was not kept.",
+    );
+    expect(notice.keyboard.inline_keyboard).toEqual([
+      [{ text: "Allow github.com", callback_data: CB_ACTIVATION_ALLOW.build(ALIAS_ID, TOKEN) }],
+      [{ text: "📋 Allow Rules", callback_data: CB_ACTIVATION_RULES.build(ALIAS_ID) }],
+      [{ text: "Turn off these notices", callback_data: CB_REJECTION_NOTICES_MUTE }],
+    ]);
+  });
+
+  it("without the one-tap, and without a usable domain", () => {
+    const noTap = buildRejectionNotice(en, {
+      aliasId: ALIAS_ID,
+      address: "inbox@mail.example.com",
+      fromDomain: "github.com",
+      oneTap: null,
+    });
+    expect(noTap.keyboard.inline_keyboard).toEqual([
+      [{ text: "📋 Allow Rules", callback_data: CB_ACTIVATION_RULES.build(ALIAS_ID) }],
+      [{ text: "Turn off these notices", callback_data: CB_REJECTION_NOTICES_MUTE }],
+    ]);
+    const noDomain = buildRejectionNotice(en, {
+      aliasId: ALIAS_ID,
+      address: "a<b>@x",
+      fromDomain: null,
+      oneTap: null,
+    });
+    expect(noDomain.text).toBe(
+      "Mail to <code>a&lt;b&gt;@x</code> was rejected: its sender is not allowed. The message was not kept.",
+    );
+    expect(noDomain.keyboard.inline_keyboard.flat().map((b) => b.text)).toContain(
+      "Turn off these notices",
+    );
+  });
+
+  it("escapes the domain", () => {
+    const notice = buildRejectionNotice(en, {
+      aliasId: ALIAS_ID,
+      address: "a@b.c",
+      fromDomain: "x<y>",
+      oneTap: null,
+    });
+    expect(notice.text).toContain("<code>x&lt;y&gt;</code>");
+  });
+
+  it("has every string in all four locales, the domain in <code>, no emoji", () => {
+    for (const locale of ["en", "uk", "fr", "it"] as const) {
+      const m = getMessages(locale).rejectionNotice;
+      const withDomain = m.rejectedFromDomain("a@b.c", "d.e");
+      expect(withDomain).toContain("<code>d.e</code>");
+      expect(withDomain).toContain("<code>a@b.c</code>");
+      expect(m.rejectedNoSender("a@b.c")).toContain("<code>a@b.c</code>");
+      for (const text of [withDomain, m.rejectedNoSender("a@b.c"), m.turnOffButton]) {
+        expect(text).not.toMatch(/\p{Extended_Pictographic}/u);
+      }
+      expect(m.turnedOffToast).toContain("/settings");
+      // Telegram caps a callback answer at 200 characters.
+      expect(m.turnedOffToast.length).toBeLessThanOrEqual(200);
+    }
+  });
+});
+
+describe("rejected-sender notice: runner", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetMetricsForTests();
+    mockReadGate.mockResolvedValue(workingGate());
+    mockWorkingClaim.mockResolvedValue("claimed");
+    mockSetDomain.mockResolvedValue(true);
+    mockRevalidate.mockResolvedValue(workingRevalidation({ domain: "github.com" }));
+    checkout.wait = () => Promise.resolve();
+  });
+
+  it("claims under the owner's limits, then sends to the owner's DM with the one-tap", async () => {
+    const group = -1001234567890n;
+    mockReadGate.mockResolvedValue(workingGate({ chatId: group }));
+    mockRevalidate.mockResolvedValue(workingRevalidation({ chatId: group, domain: "github.com" }));
+    const { api, sent } = makeApi();
+    await run(rawRequest(), { api });
+
+    expect(mockClaim).not.toHaveBeenCalled();
+    expect(mockWorkingClaim).toHaveBeenCalledWith(expect.anything(), {
+      ownerId: OWNER,
+      aliasId: ALIAS_ID,
+      domainHash: senderDomainHash("github.com"),
+      token: TOKEN,
+      chatId: group,
+      routingVersion: 3,
+    });
+    expect(mockSetDomain).toHaveBeenCalledWith(expect.anything(), {
+      aliasId: ALIAS_ID,
+      token: TOKEN,
+      domain: "github.com",
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0].chatId).toBe(OWNER.toString());
+    expect(sent[0].options).toMatchObject({
+      parse_mode: "HTML",
+      link_preview_options: { is_disabled: true },
+    });
+    expect(sent[0].signal).toBeInstanceOf(AbortSignal);
+    expect(sent[0].text).toContain("was rejected: that sender is not allowed");
+    expect(sent[0].buttons.map((b) => b.text)).toEqual([
+      "Allow github.com",
+      "📋 Allow Rules",
+      "Turn off these notices",
+    ]);
+    // No first-bounce acknowledgement for this notice.
+    expect(mockAck).not.toHaveBeenCalled();
+    expect(await rejectionCount("sent")).toBe(1);
+    expect(await noticeCount("raw", "gated")).toBe(1);
+    expect(await noticeCount("raw", "sent")).toBe(0);
+  });
+
+  it("no one-tap when the domain did not authenticate", async () => {
+    mockRevalidate.mockResolvedValue(workingRevalidation());
+    const { api, sent } = makeApi();
+    await run(rawRequest(), {
+      api,
+      authenticate: () => Promise.resolve({ ...pass(), status: "fail", authenticatedDomains: [] }),
+    });
+    expect(mockSetDomain).not.toHaveBeenCalled();
+    expect(sent[0].buttons.map((b) => b.text)).toEqual([
+      "📋 Allow Rules",
+      "Turn off these notices",
+    ]);
+  });
+
+  it("no usable From: dedupes under the empty key and names no sender", async () => {
+    mockRevalidate.mockResolvedValue(workingRevalidation());
+    const { api, sent } = makeApi();
+    await run(rawRequest({ headerFromDomain: null }), { api });
+    expect(mockWorkingClaim).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ domainHash: senderDomainHash("") }),
+    );
+    expect(sent[0].text).toContain("its sender is not allowed");
+  });
+
+  it("muted: the owner turned them off; no claim, no send", async () => {
+    mockReadGate.mockResolvedValue(workingGate({ rejectionNoticesEnabled: false }));
+    const { api, sendMessage } = makeApi();
+    await run(rawRequest(), { api });
+    expect(mockWorkingClaim).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(await rejectionCount("muted")).toBe(1);
+    expect(await noticeCount("raw", "gated")).toBe(1);
+  });
+
+  it.each([["deduped"], ["capped"]])("%s: no authentication, no send", async (result) => {
+    mockWorkingClaim.mockResolvedValue(result);
+    const authenticate = vi.fn(() => Promise.resolve(pass()));
+    const { api, sendMessage } = makeApi();
+    await run(rawRequest(), { api, authenticate });
+    expect(authenticate).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(await rejectionCount(result)).toBe(1);
+    expect(await noticeCount("raw", "gated")).toBe(1);
+  });
+
+  it.each([
+    ["the alias was paused", { status: "paused" }],
+    ["the alias moved", { routingVersion: 4 }],
+    ["the owner turned the notices off", { rejectionNoticesEnabled: false }],
+  ])("stale when %s: no send", async (_label, change) => {
+    mockRevalidate.mockResolvedValue(
+      workingRevalidation(change as Partial<ActivationRevalidationRow>),
+    );
+    const { api, sendMessage } = makeApi();
+    await run(rawRequest(), { api });
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(await rejectionCount("stale")).toBe(1);
+  });
+
+  it.each([
+    ["replaced by a later claim", { token: "ZZZZZZZZZZZZZZZZZZZZZZ" }],
+    ["spent", { token: null }],
+  ])("a token %s: still sent, without the one-tap", async (_label, change) => {
+    mockRevalidate.mockResolvedValue(
+      workingRevalidation({ domain: "github.com", ...(change as { token: string | null }) }),
+    );
+    const { api, sent } = makeApi();
+    await run(rawRequest(), { api });
+    expect(sent).toHaveLength(1);
+    expect(sent[0].buttons.map((b) => b.text)).toEqual([
+      "📋 Allow Rules",
+      "Turn off these notices",
+    ]);
+    expect(await rejectionCount("sent")).toBe(1);
+  });
+
+  it("a preflight bounce on a working alias stays gated, with no claim", async () => {
+    const { api, sendMessage } = makeApi();
+    await run(
+      {
+        stage: "preflight",
+        aliasId: ALIAS_ID,
+        headerFromDomain: null,
+        envelopeFrom: null,
+        rawMime: null,
+      },
+      { api },
+    );
+    expect(mockWorkingClaim).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(await noticeCount("preflight", "gated")).toBe(1);
+    expect(await rejectionCount("muted")).toBe(0);
+  });
+
+  it("a claim error is failed; shutdown before the claim is dropped", async () => {
+    mockWorkingClaim.mockRejectedValueOnce(new Error("lock timeout"));
+    await run(rawRequest(), { api: makeApi().api });
+    expect(await rejectionCount("failed")).toBe(1);
+
+    mockReadGate.mockImplementation(() => {
+      beginShutdown();
+      return Promise.resolve(workingGate());
+    });
+    await run(rawRequest(), { api: makeApi().api });
+    expect(mockWorkingClaim).toHaveBeenCalledTimes(1);
+    expect(await rejectionCount("dropped")).toBe(1);
+    expect(await noticeCount("raw", "gated")).toBe(2);
+    expect(await noticeCount("raw", "dropped")).toBe(0);
+  });
+
+  it("a send failure is failed", async () => {
+    const { api } = makeApi(() => Promise.reject(new Error("Forbidden")));
+    await run(rawRequest(), { api });
+    expect(await rejectionCount("failed")).toBe(1);
   });
 });

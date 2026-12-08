@@ -81,6 +81,7 @@ export const it = {
 /resumeemail &lt;alias&gt; — riprendi un alias in pausa
 /deleteemail &lt;alias&gt; — elimina un alias
 /settings &lt;alias&gt; — cambia render mode, body dedup o privacy mode
+/settings notices on|off — avvisi sui mittenti respinti
 
 ${settingsHelp}
 
@@ -343,6 +344,7 @@ ${safetyNotes}
       "Uso: /settings <alias-name> [plaintext|html]",
       "Uso: /settings <alias-name> dedup <on|off>",
       "Uso: /settings <alias-name> privacy <on|off>",
+      "Uso: /settings notices <on|off>",
     ].join("\n"),
     renderModeSet: (address: string, mode: string, guidance: string) =>
       `✅ Render mode per <code>${address}</code> impostato su <b>${mode}</b>.\n${guidance}`,
@@ -361,6 +363,16 @@ ${safetyNotes}
     modeSetToast: (mode: string) => `✅ Modalità impostata: ${mode}`,
     bodyDedupToast: (on: boolean) => `Body dedup ${on ? "attivato" : "disattivato"}`,
     privacyToast: (on: boolean) => `Privacy mode ${on ? "attivato" : "disattivato"}`,
+    accountHeader: "<b>Account</b>",
+    rejectionNoticesLine: (on: boolean) =>
+      `Avvisi sui mittenti respinti: <b>${on ? "on" : "off"}</b>`,
+    rejectionNoticesGuidance:
+      "Quando un alias che riceve già posta respinge un mittente, il bot ti avvisa in questa chat, al massimo 3 volte al giorno.",
+    rejectionNoticesButton: "Avvisi sui mittenti respinti",
+    rejectionNoticesSet: (on: boolean) =>
+      `✅ Avvisi sui mittenti respinti impostati su <b>${on ? "on" : "off"}</b>.`,
+    rejectionNoticesToast: (on: boolean) =>
+      `Avvisi sui mittenti respinti ${on ? "attivati" : "disattivati"}`,
   },
   allowCommand: {
     usage: `Uso:
@@ -596,6 +608,14 @@ L'azione <b>non è reversibile</b>. Conferma per procedere.`,
       `Impossibile autorizzare <code>${domain}</code> per <code>${address}</code>.`,
     resendHint: "L'email respinta non è stata conservata. Chiedi al mittente di inviarla di nuovo.",
     tryAgainToast: "Impossibile aggiungere la regola. Riprova.",
+  },
+  rejectionNotice: {
+    rejectedFromDomain: (address: string, domain: string) =>
+      `Un'email da <code>${domain}</code> per <code>${address}</code> è stata respinta: questo mittente non è autorizzato. Il messaggio non è stato conservato.`,
+    rejectedNoSender: (address: string) =>
+      `Un'email per <code>${address}</code> è stata respinta: il suo mittente non è autorizzato. Il messaggio non è stato conservato.`,
+    turnOffButton: "Disattiva questi avvisi",
+    turnedOffToast: "Gli avvisi sui mittenti respinti sono disattivati. Riattivali in /settings.",
   },
   quotaNotice: {
     higherLimitsUpgrade: "Usa /upgrade per limiti più alti.",

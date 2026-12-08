@@ -15,11 +15,14 @@ import {
   users,
 } from "../db/schema.js";
 import type * as schema from "../db/schema.js";
-import { listAliasActivationForOwner } from "../db/repos/aliasActivation.js";
+import {
+  listAliasActivationForOwner,
+  listSenderRejectionNoticesForUser,
+} from "../db/repos/aliasActivation.js";
 
 type Db = NodePgDatabase<typeof schema>;
 
-export const EXPORT_SCHEMA_VERSION = 6;
+export const EXPORT_SCHEMA_VERSION = 7;
 
 export interface UserExport {
   schemaVersion: number;
@@ -31,6 +34,8 @@ export interface UserExport {
     subscriptionStatus: string;
     /** When the one "no mail has reached your alias yet" reminder went out. */
     activationNudgedAt: string | null;
+    /** Account setting: notices when a working alias rejects a sender. */
+    rejectionNoticesEnabled: boolean;
     createdAt: string;
     updatedAt: string;
   };
@@ -166,6 +171,14 @@ export interface UserExport {
     sentAt: string | null;
     firstSentAt: string | null;
   }>;
+  /**
+   * Rejected-sender notices of the last 7 days (older rows are deleted). The
+   * stored hash of the sender domain is not exported.
+   */
+  senderRejectionNotices: Array<{
+    aliasId: string;
+    sentAt: string;
+  }>;
 }
 
 export async function exportHostedUserData(
@@ -180,6 +193,7 @@ export async function exportHostedUserData(
       planCode: users.planCode,
       subscriptionStatus: users.subscriptionStatus,
       activationNudgedAt: users.activationNudgedAt,
+      rejectionNoticesEnabled: users.rejectionNoticesEnabled,
       createdAt: users.createdAt,
       updatedAt: users.updatedAt,
     })
@@ -206,6 +220,7 @@ export async function exportHostedUserData(
     manualEventRows,
     aliasMoveEventRows,
     aliasActivationRows,
+    senderRejectionNoticeRows,
   ] = await Promise.all([
     listAllowRulesForUser(db, userId),
     listInboundDomainsForUser(db, userId),
@@ -218,6 +233,7 @@ export async function exportHostedUserData(
     listManualBillingEvents(db, userId),
     listAliasMoveEvents(db, userId),
     listAliasActivationForOwner(db, userId),
+    listSenderRejectionNoticesForUser(db, userId),
   ]);
 
   return {
@@ -229,6 +245,7 @@ export async function exportHostedUserData(
       planCode: user.planCode,
       subscriptionStatus: user.subscriptionStatus,
       activationNudgedAt: user.activationNudgedAt ? user.activationNudgedAt.toISOString() : null,
+      rejectionNoticesEnabled: user.rejectionNoticesEnabled,
       createdAt: user.createdAt.toISOString(),
       updatedAt: user.updatedAt.toISOString(),
     },
@@ -359,6 +376,10 @@ export async function exportHostedUserData(
         firstSentAt: isoOrNull(row.firstSentAt),
       };
     }),
+    senderRejectionNotices: senderRejectionNoticeRows.map((row) => ({
+      aliasId: row.aliasId,
+      sentAt: row.sentAt.toISOString(),
+    })),
   };
 }
 

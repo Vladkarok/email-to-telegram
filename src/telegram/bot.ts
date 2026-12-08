@@ -25,6 +25,8 @@ import {
   settingsHandler,
   buildAliasSettingsKeyboard,
   buildAliasSettingsText,
+  rejectionNoticesMuteCallback,
+  rejectionNoticesSetCallback,
 } from "./commands/settings.js";
 import { addAllowRuleForAlias, allowHandler } from "./commands/allow.js";
 import { promptText } from "./promptHint.js";
@@ -97,6 +99,8 @@ import {
   CB_SENDER_INTENT_BACK,
   CB_ACTIVATION_ALLOW,
   CB_ACTIVATION_RULES,
+  CB_REJECTION_NOTICES_MUTE,
+  CB_REJECTION_NOTICES_SET,
   CB_ALIAS_LABEL_EDIT,
   CB_ALIAS_LABEL_CLEAR,
   CB_ALIAS_LABEL_CANCEL,
@@ -164,7 +168,11 @@ import { admissionGate, staleTextGuard, tolerateLateCallbackAnswers } from "./up
 export { assertHostedChatReady, assertHostedAliasReady } from "./middleware/authorization.js";
 
 const PRE_AUTH_COMMANDS = new Set(["start", "privacy", "delete_me", "export_me"]);
-const PRE_AUTH_CALLBACKS = new Set([CB_DELETE_ME_CONFIRM, CB_DELETE_ME_CANCEL]);
+const PRE_AUTH_CALLBACKS = new Set([
+  CB_DELETE_ME_CONFIRM,
+  CB_DELETE_ME_CANCEL,
+  CB_REJECTION_NOTICES_MUTE,
+]);
 
 export interface CreateBotOptions {
   /** True once shutdown has begun; no handler starts after that. */
@@ -222,6 +230,10 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
   bot.command("export_me", exportMeHandler);
   bot.callbackQuery(CB_DELETE_ME_CONFIRM, deleteMeConfirmCallback);
   bot.callbackQuery(CB_DELETE_ME_CANCEL, deleteMeCancelCallback);
+  // rjn:mute: "Turn off these notices" on a rejected-sender notice. Like an
+  // unsubscribe, it must work for an owner whose access was revoked; it only
+  // ever writes the tapping user's own setting.
+  bot.callbackQuery(CB_REJECTION_NOTICES_MUTE, rejectionNoticesMuteCallback);
 
   // ── Auth middleware ─────────────────────────────────────────────────────────
   bot.use(authMiddleware);
@@ -848,6 +860,9 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
 
   // rl:{aliasId} — allow-rules menu from a first-bounce notice, as a new message
   bot.callbackQuery(CB_ACTIVATION_RULES.pattern, activationRulesCallback);
+
+  // rjn:{on|off} — the account toggle in bare /settings
+  bot.callbackQuery(CB_REJECTION_NOTICES_SET.pattern, rejectionNoticesSetCallback);
 
   // ale:{aliasId} — start label-edit flow
   bot.callbackQuery(CB_ALIAS_LABEL_EDIT.pattern, async (ctx) => {

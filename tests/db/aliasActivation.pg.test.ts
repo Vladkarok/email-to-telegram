@@ -16,7 +16,7 @@ import * as schema from "../../src/db/schema.js";
 import { createPgTestDatabase, hasTestDatabase, type PgTestDatabase } from "../helpers/pgTestDb.js";
 import { createLogger, setLogger } from "../../src/utils/logger.js";
 import { ActivationNoticeQueue } from "../../src/activation/noticeQueue.js";
-import { createNoticeRunner } from "../../src/activation/notice.js";
+import { createNoticeRunner, senderDomainHash } from "../../src/activation/notice.js";
 import { applyActivationAllow } from "../../src/activation/allowButton.js";
 import { NOTICE_BOUNDS, type NoticeBounds } from "../../src/activation/bounds.js";
 import { sql } from "drizzle-orm";
@@ -26,6 +26,8 @@ import {
   bounceAwaitsResend,
   claimActivationNotice,
   claimActivationNudge,
+  claimWorkingAliasNotice,
+  deleteOldSenderRejectionNotices,
   findActivationNudgeCandidates,
   clearExpiredActivationTokens,
   consumeActivationToken,
@@ -35,6 +37,7 @@ import {
 } from "../../src/db/repos/aliasActivation.js";
 import { moveAliasWithCas, softDeleteAliasWithCas } from "../../src/db/repos/aliasRouting.js";
 import { exportHostedUserData } from "../../src/dataLifecycle/exportUser.js";
+import { setRejectionNoticesEnabled } from "../../src/db/repos/users.js";
 import { deleteHostedUser } from "../../src/dataLifecycle/deleteUser.js";
 import { applyPlanLimitOverrides } from "../../src/billing/plans.js";
 import { metricsRegistry, resetMetricsForTests } from "../../src/observability/metrics.js";
@@ -278,7 +281,7 @@ describe.skipIf(!hasTestDatabase)("first-bounce notice on real Postgres", () => 
       expect(await activation(aliasId)).toBeNull();
     });
 
-    it("stays silent for a working alias: marker, or a succeeded attempt without one", async () => {
+    it("sends no first-bounce notice for a working alias: marker, or a succeeded attempt without one", async () => {
       const marked = await seedAlias();
       await markAliasFirstDelivered(t.db, marked);
       const unmarked = await seedAlias();
@@ -286,10 +289,13 @@ describe.skipIf(!hasTestDatabase)("first-bounce notice on real Postgres", () => 
       const failedOnly = await seedAlias();
       await seedDelivery(failedOnly, "failed");
 
-      expect(await runOnce(marked)).toHaveLength(0);
-      expect(await runOnce(unmarked)).toHaveLength(0);
-      expect(await runOnce(failedOnly)).toHaveLength(1);
+      // A working alias gets the rejected-sender notice instead (see below).
+      const texts = async (aliasId: string) => (await runOnce(aliasId)).map((m) => m.text);
+      expect(await texts(marked)).toEqual([expect.stringContaining("was rejected")]);
+      expect(await texts(unmarked)).toEqual([expect.stringContaining("was rejected")]);
+      expect(await texts(failedOnly)).toEqual([expect.stringContaining("bounced")]);
       expect(await noticeCount("raw", "gated")).toBe(2);
+      expect((await activation(marked)).claims_used).toBe(0);
     });
 
     it("stays silent for a paused alias", async () => {
@@ -1136,6 +1142,310 @@ describe.skipIf(!hasTestDatabase)("first-bounce notice on real Postgres", () => 
       expect(await logsOf(aliasId)).toBe(0);
       expect((await activation(aliasId)).first_delivered_at).toEqual(new Date(deliveredAt));
       expect((await readActivationGate(t.db, aliasId))!.working).toBe(true);
+    });
+  });
+
+  describe("rejected-sender notice (working alias)", () => {
+    async function workingAlias(opts: { owner?: bigint; chatId?: bigint } = {}): Promise<string> {
+      const aliasId = await seedAlias(opts);
+      await markAliasFirstDelivered(t.db, aliasId);
+      return aliasId;
+    }
+
+    function claim(
+      aliasId: string,
+      domain: string | null,
+      opts: { owner?: bigint; token?: string; chatId?: bigint; routingVersion?: number } = {},
+    ) {
+      return t.db.transaction((tx) =>
+        claimWorkingAliasNotice(tx, {
+          ownerId: opts.owner ?? OWNER,
+          aliasId,
+          domainHash: senderDomainHash(domain),
+          token: opts.token ?? "AbCdEfGhIjKlMnOpQrSt_-",
+          chatId: opts.chatId ?? DM_CHAT,
+          routingVersion: opts.routingVersion ?? 0,
+        }),
+      );
+    }
+
+    async function ageClaims(where: string, interval: string): Promise<void> {
+      await t.pool.query(
+        `update sender_rejection_notices set sent_at = sent_at - interval '${interval}' where ${where}`,
+      );
+    }
+
+    async function rejectionCount(result: string): Promise<number> {
+      const text = await metricsRegistry.getSingleMetricAsString(
+        "email_to_telegram_rejection_notices_total",
+      );
+      const line = text.split("\n").find((l) => l.includes(`result="${result}"`));
+      return Number(line?.split(" ").pop() ?? NaN);
+    }
+
+    async function runOnce(aliasId: string, headerFromDomain: string | null = "github.com") {
+      const { api, sent } = fakeApi();
+      const queue = makeQueue(api);
+      queue.admit(rawRequest(aliasId, headerFromDomain));
+      await queue.whenIdle();
+      return sent;
+    }
+
+    it("dedupes one alias and domain for 7 days; other domains and aliases are separate", async () => {
+      const aliasId = await workingAlias();
+      const other = await workingAlias();
+      expect(await claim(aliasId, "github.com")).toBe("claimed");
+      expect(await claim(aliasId, "github.com")).toBe("deduped");
+      expect(await claim(aliasId, "example.org")).toBe("claimed");
+      expect(await claim(other, "github.com")).toBe("claimed");
+
+      // Just inside 7 days: still deduped. Past them: a new notice.
+      await ageClaims("true", "6 days 23 hours");
+      expect(await claim(aliasId, "github.com")).toBe("deduped");
+      await ageClaims("true", "2 hours");
+      expect(await claim(aliasId, "github.com")).toBe("claimed");
+    });
+
+    it("mail with no usable From domain dedupes under the empty key", async () => {
+      const aliasId = await workingAlias();
+      expect(await claim(aliasId, null)).toBe("claimed");
+      expect(await claim(aliasId, "")).toBe("deduped");
+      expect(await claim(aliasId, "github.com")).toBe("claimed");
+    });
+
+    it("caps an owner at 3 in a rolling 24 h; another owner is not affected", async () => {
+      const a = await workingAlias();
+      const b = await workingAlias();
+      const theirs = await workingAlias({ owner: OTHER_OWNER, chatId: OTHER_OWNER });
+      expect(await claim(a, "one.example")).toBe("claimed");
+      expect(await claim(a, "two.example")).toBe("claimed");
+      expect(await claim(b, "three.example")).toBe("claimed");
+      expect(await claim(b, "four.example")).toBe("capped");
+      expect(await claim(theirs, "one.example", { owner: OTHER_OWNER, chatId: OTHER_OWNER })).toBe(
+        "claimed",
+      );
+      const { rows } = await t.pool.query<{ n: number }>(
+        "select count(*)::int as n from sender_rejection_notices where user_id = $1",
+        [OWNER.toString()],
+      );
+      expect(rows[0].n).toBe(3);
+
+      await ageClaims("true", "23 hours 59 minutes");
+      expect(await claim(b, "four.example")).toBe("capped");
+      await ageClaims("true", "2 minutes");
+      expect(await claim(b, "four.example")).toBe("claimed");
+    });
+
+    it("concurrent rejections for one owner check the limits one at a time", async () => {
+      const aliasId = await workingAlias();
+      const results = await Promise.all(
+        Array.from({ length: 6 }, () => claim(aliasId, "github.com")),
+      );
+      expect(results.filter((r) => r === "claimed")).toHaveLength(1);
+      expect(results.filter((r) => r === "deduped")).toHaveLength(5);
+    });
+
+    it("waits for the owner's advisory lock, the one every alias writer takes", async () => {
+      const aliasId = await workingAlias();
+      const holder = await t.client();
+      try {
+        await holder.query("begin");
+        await holder.query("select pg_advisory_xact_lock($1)", [OWNER.toString()]);
+        let settled = false;
+        const pending = claim(aliasId, "github.com").finally(() => {
+          settled = true;
+        });
+        await waitForLockWaiters(1);
+        expect(settled).toBe(false);
+        await holder.query("commit");
+        expect(await pending).toBe("claimed");
+      } finally {
+        await holder.end();
+      }
+    });
+
+    it("a rejection that is only deduped never waits for the owner's lock", async () => {
+      const aliasId = await workingAlias();
+      expect(await claim(aliasId, "github.com")).toBe("claimed");
+      const holder = await t.client();
+      try {
+        await holder.query("begin");
+        await holder.query("select pg_advisory_xact_lock($1)", [OWNER.toString()]);
+        // A lock wait fails in 1 s instead of hanging the suite.
+        const result = await t.db.transaction(async (tx) => {
+          await tx.execute(sql`set local lock_timeout = '1s'`);
+          return claimWorkingAliasNotice(tx, {
+            ownerId: OWNER,
+            aliasId,
+            domainHash: senderDomainHash("github.com"),
+            token: "AbCdEfGhIjKlMnOpQrSt_-",
+            chatId: DM_CHAT,
+            routingVersion: 0,
+          });
+        });
+        expect(result).toBe("deduped");
+        await holder.query("commit");
+      } finally {
+        await holder.end();
+      }
+    });
+
+    it("two rejections from different domains moments apart both reach the owner", async () => {
+      const aliasId = await workingAlias();
+      const { api, sent } = fakeApi();
+      // a.example's job authenticates only once b.example's job has claimed
+      // (it authenticates after its claim commits), so b's claim replaces
+      // a's token before a revalidates.
+      let bClaimed: () => void = () => {};
+      const afterB = new Promise<void>((resolve) => {
+        bClaimed = resolve;
+      });
+      const queue = makeQueue(api, {
+        authenticate: async (raw) => {
+          if (raw.toString().includes("b.example")) {
+            bClaimed();
+            return passFor("b.example");
+          }
+          await afterB;
+          return passFor("a.example");
+        },
+      });
+      queue.admit({
+        ...rawRequest(aliasId, "a.example"),
+        rawMime: Buffer.from("From: x@a.example"),
+      });
+      queue.admit({
+        ...rawRequest(aliasId, "b.example"),
+        rawMime: Buffer.from("From: x@b.example"),
+      });
+      await queue.whenIdle();
+      expect(await rejectionCount("sent")).toBe(2);
+      // Only the live token's notice (b's) keeps a one-tap; a's still says
+      // which sender was rejected.
+      const live = (await activation(aliasId)).token;
+      expect(sent.map((m) => [m.text.includes("a.example"), tokenOf(m)])).toEqual(
+        expect.arrayContaining([
+          [true, null],
+          [false, live],
+        ]),
+      );
+      expect(sent).toHaveLength(2);
+    });
+
+    it("issues a fresh token without touching the first-bounce budget", async () => {
+      const aliasId = await seedAlias();
+      await t.pool.query(
+        `insert into alias_activation (alias_id, first_delivered_at, claims_used, last_claim_at,
+           first_notice_at, token, expires_at, domain, chat_id, routing_version)
+         values ($1, now() - interval '1 day', 2, '2026-09-01T00:00:00Z', '2026-08-30T00:00:00Z',
+           'OldOldOldOldOldOldOld_', now() + interval '1 day', 'old.example', $2, 0)`,
+        [aliasId, DM_CHAT.toString()],
+      );
+      expect(
+        await claim(aliasId, "github.com", {
+          token: "NewNewNewNewNewNewNew_",
+          chatId: GROUP_CHAT,
+          routingVersion: 5,
+        }),
+      ).toBe("claimed");
+      const { rows } = await t.pool.query<{
+        claims_used: number;
+        last_claim_at: Date;
+        first_notice_at: Date;
+        token: string;
+        domain: string | null;
+        chat_id: string;
+        routing_version: number;
+        ttl_ok: boolean;
+      }>(
+        `select claims_used, last_claim_at, first_notice_at, token, domain, chat_id::text,
+           routing_version,
+           expires_at between now() + make_interval(days => $2) - interval '1 minute'
+             and now() + make_interval(days => $2) as ttl_ok
+         from alias_activation where alias_id = $1`,
+        [aliasId, ACTIVATION_TOKEN_TTL_DAYS],
+      );
+      expect(rows[0]).toEqual({
+        claims_used: 2,
+        last_claim_at: new Date("2026-09-01T00:00:00Z"),
+        first_notice_at: new Date("2026-08-30T00:00:00Z"),
+        token: "NewNewNewNewNewNewNew_",
+        domain: null,
+        chat_id: GROUP_CHAT.toString(),
+        routing_version: 5,
+        ttl_ok: true,
+      });
+    });
+
+    it("cleanup deletes claims older than 7 days and keeps newer ones", async () => {
+      const aliasId = await workingAlias();
+      await claim(aliasId, "old.example");
+      await ageClaims("true", "7 days 1 minute");
+      await claim(aliasId, "new.example");
+      expect(await deleteOldSenderRejectionNotices(t.db)).toBe(1);
+      expect(await deleteOldSenderRejectionNotices(t.db)).toBe(0);
+      const { rows } = await t.pool.query("select 1 from sender_rejection_notices");
+      expect(rows).toHaveLength(1);
+    });
+
+    it("end to end: notice to the owner's DM, one-tap adds the rule, then deduped", async () => {
+      const aliasId = await workingAlias({ chatId: GROUP_CHAT });
+      const sent = await runOnce(aliasId);
+      expect(sent).toHaveLength(1);
+      expect(sent[0].chatId).toBe(OWNER.toString());
+      expect(sent[0].text).toContain("was rejected: that sender is not allowed");
+      expect(sent[0].buttons.map((b) => b.text)).toEqual([
+        "Allow github.com",
+        "📋 Allow Rules",
+        "Turn off these notices",
+      ]);
+      expect(await rejectionCount("sent")).toBe(1);
+      expect(await noticeCount("raw", "gated")).toBe(1);
+      // The first-bounce acknowledgement and budget stay untouched.
+      expect(await activation(aliasId)).toMatchObject({
+        claims_used: 0,
+        sent_at: null,
+        domain: "github.com",
+      });
+      const { rows: hashes } = await t.pool.query<{ domain_hash: string }>(
+        "select domain_hash from sender_rejection_notices",
+      );
+      expect(hashes).toEqual([{ domain_hash: senderDomainHash("github.com") }]);
+
+      const token = tokenOf(sent[0])!;
+      expect(await applyActivationAllow(t.db, { aliasId, token })).toMatchObject({
+        kind: "added",
+        domain: "github.com",
+      });
+
+      expect(await runOnce(aliasId)).toHaveLength(0);
+      expect(await rejectionCount("deduped")).toBe(1);
+    });
+
+    it("is muted when the owner turned the notices off", async () => {
+      const aliasId = await workingAlias();
+      await setRejectionNoticesEnabled(t.db, OWNER, false);
+      expect(await runOnce(aliasId)).toHaveLength(0);
+      expect(await rejectionCount("muted")).toBe(1);
+      const { rows } = await t.pool.query("select 1 from sender_rejection_notices");
+      expect(rows).toHaveLength(0);
+    });
+
+    it("/export_me lists the setting and the claims without the hash; erasure removes them", async () => {
+      const aliasId = await workingAlias();
+      await claim(aliasId, "github.com");
+      await setRejectionNoticesEnabled(t.db, OWNER, false);
+
+      const exported = await exportHostedUserData(t.db, OWNER);
+      expect(exported?.user.rejectionNoticesEnabled).toBe(false);
+      expect(exported?.senderRejectionNotices).toEqual([
+        { aliasId, sentAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) as unknown },
+      ]);
+      expect(JSON.stringify(exported)).not.toContain(senderDomainHash("github.com"));
+
+      await deleteHostedUser(t.db, OWNER);
+      const { rows } = await t.pool.query("select 1 from sender_rejection_notices");
+      expect(rows).toHaveLength(0);
     });
   });
 });

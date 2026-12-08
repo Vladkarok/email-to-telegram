@@ -68,12 +68,15 @@ vi.mock("../../../src/db/repos/quotaNotifications.js", () => ({
 
 const mockReconcileFirstDeliveredMarkers = vi.fn().mockResolvedValue(0);
 const mockClearExpiredActivationTokens = vi.fn().mockResolvedValue(0);
+const mockDeleteOldSenderRejectionNotices = vi.fn().mockResolvedValue(0);
 
 vi.mock("../../../src/db/repos/aliasActivation.js", () => ({
   reconcileFirstDeliveredMarkers: (...args: unknown[]): unknown =>
     mockReconcileFirstDeliveredMarkers(...args),
   clearExpiredActivationTokens: (...args: unknown[]): unknown =>
     mockClearExpiredActivationTokens(...args),
+  deleteOldSenderRejectionNotices: (...args: unknown[]): unknown =>
+    mockDeleteOldSenderRejectionNotices(...args),
 }));
 
 const { runCleanup, deliveryLogHasNoAttachments, broadRetentionCandidateCutoff } =
@@ -770,6 +773,22 @@ describe("runCleanup", () => {
     beforeEach(() => {
       mockReconcileFirstDeliveredMarkers.mockReset().mockResolvedValue(0);
       mockClearExpiredActivationTokens.mockReset().mockResolvedValue(0);
+      mockDeleteOldSenderRejectionNotices.mockReset().mockResolvedValue(0);
+    });
+
+    it("purges rejected-sender notice claims every run, isolated from the rest", async () => {
+      mockDeleteOldSenderRejectionNotices.mockResolvedValueOnce(4);
+      await runCleanup(makeDb(), config);
+      expect(mockDeleteOldSenderRejectionNotices).toHaveBeenCalledTimes(1);
+      expect(mockLogger.info).toHaveBeenCalledWith(
+        { rows: 4 },
+        "cleanup: purged rejected-sender notice claims",
+      );
+
+      mockDeleteOldSenderRejectionNotices.mockRejectedValueOnce(new Error("db down"));
+      await expect(runCleanup(makeDb(), config)).resolves.toBeUndefined();
+      const errors = mockLogger.error.mock.calls.map((call: unknown[]) => call[1]);
+      expect(errors).toContain("cleanup: rejected-sender notice purge failed");
     });
 
     it("reconciles working-alias markers before any delivery log is purged", async () => {

@@ -39,6 +39,12 @@ Depending on your settings and message content, the hosted service may process:
   alias first delivered mail (no sender addresses, subjects or bodies)
 - when the one reminder was sent that no mail has reached your first alias
   yet (sent at most once per account, 48 hours after that alias was created)
+- for an alias that already receives mail and rejected a sender: a SHA-256
+  hash of the rejected sender's domain, the alias and when the notice went
+  out, kept 7 days to send at most one notice per alias and domain and at most
+  3 a day (the domain itself is not stored for this; the one-tap allow works
+  as for the bounce notice above)
+- whether you turned these notices off (`/settings notices on|off`)
 - billing identifiers from the chosen payment provider, once managed billing
   is implemented (to be implemented)
 - manual payment references and operator billing notes when a hosted plan is
@@ -53,7 +59,8 @@ retention is documented in [`pricing-and-terms.md`](./pricing-and-terms.md).
 
 The sender domain stored for a bounce notice is deleted at most 7 days after
 the bounce (plus one 15-minute cleanup run), whether or not the notice was
-delivered and whatever happened to the alias since.
+delivered and whatever happened to the alias since. The same holds for the
+hashed sender domain of a notice about a rejected sender.
 
 Operational logs, billing records, abuse records, and backup copies may be kept
 longer when needed for security, accounting, fraud prevention, legal compliance,
@@ -172,8 +179,11 @@ pages.
 Hosted account owners can self-serve a basic export of account metadata,
 aliases, allow rules, custom domains, per-row delivery metadata, delivery
 attempts, attachment manifest, usage counters, storage usage, manual billing
-events, bounce-notice state per alias (the one-tap token is redacted), and
-when the no-mail-yet reminder was sent, by
+events, bounce-notice state per alias (the one-tap token is redacted),
+when the no-mail-yet reminder was sent, whether notices about rejected
+senders are on (`user.rejectionNoticesEnabled`), and those notices of the
+last 7 days as alias and time (`senderRejectionNotices`, without the domain
+hash), by
 running `/export_me` in a DM with the bot. The bot replies
 with a JSON file built from your live data. There is a 60-second cooldown
 per user.
@@ -196,7 +206,8 @@ Target handling time for the email fallback:
 ## Erasure
 
 Hosted account owners can self-serve deletion of hosted account records,
-aliases, allow rules, bounce-notice state, custom domains, delivery logs, and
+aliases, allow rules, bounce-notice state and rejected-sender notices, custom
+domains, delivery logs, and
 stored raw email and attachment files by running `/delete_me` in a DM with the
 bot. The bot shows
 a preview of what will be wiped and asks for inline confirmation. On confirm,

@@ -1,4 +1,4 @@
-import type { CommandContext, Context } from "grammy";
+import type { CallbackQueryContext, CommandContext, Context } from "grammy";
 import { InlineKeyboard } from "grammy";
 import { getDb } from "../../db/client.js";
 import type { EmailAddress } from "../../db/schema.js";
@@ -7,6 +7,10 @@ import {
   updateAliasPrivacyMode,
   updateAliasRenderMode,
 } from "../../db/repos/aliases.js";
+import { getRejectionNoticesEnabled, setRejectionNoticesEnabled } from "../../db/repos/users.js";
+import { recordRejectionNoticeMute } from "../../observability/metrics.js";
+import { getLogger } from "../../utils/logger.js";
+import { tappedKeyboardWithout } from "../keyboardEdit.js";
 import { aliasResolutionError, resolveManageableAlias } from "../aliasResolver.js";
 import { escapeHtml } from "../../utils/html.js";
 import {
@@ -22,6 +26,8 @@ import {
   CB_TOGGLE_PRIVACY_MODE,
   CB_TOGGLE_BODY_DEDUP,
   CB_ALIAS_DETAIL,
+  CB_REJECTION_NOTICES_MUTE,
+  CB_REJECTION_NOTICES_SET,
 } from "../callbacks.js";
 import { DEFAULT_LOCALE, getMessages, resolveLocale, type Locale } from "../../i18n/index.js";
 import { normalizeRenderMode } from "../../email/renderer.js";
@@ -34,7 +40,27 @@ export async function settingsHandler(ctx: CommandContext<Context>): Promise<voi
   const messages = getMessages(locale);
 
   if (!aliasName) {
-    await ctx.reply(settingsUsageText(locale), { parse_mode: "HTML" });
+    // The account section shows the sender's own setting, so only in their DM.
+    if (ctx.chat.type !== "private") {
+      await ctx.reply(settingsUsageText(locale), { parse_mode: "HTML" });
+      return;
+    }
+    const enabled = await getRejectionNoticesEnabled(getDb(), BigInt(ctx.from.id));
+    await ctx.reply(buildAccountSettingsText(enabled, locale), {
+      parse_mode: "HTML",
+      reply_markup: buildAccountSettingsKeyboard(enabled, locale),
+    });
+    return;
+  }
+
+  // `/settings notices on|off` is the account setting. Any other shape is an
+  // alias command, so an alias named "notices" keeps its own settings.
+  if (parts.length === 2 && aliasName === "notices" && (setting === "on" || setting === "off")) {
+    const enabled = setting === "on";
+    await applyRejectionNotices(BigInt(ctx.from.id), enabled, "settings");
+    await ctx.reply(messages.settingsCommand.rejectionNoticesSet(enabled), {
+      parse_mode: "HTML",
+    });
     return;
   }
 
@@ -166,6 +192,83 @@ export function buildAliasSettingsKeyboard(
   }
 
   return keyboard;
+}
+
+/** Bare /settings in a DM: the usage, then the account section. */
+export function buildAccountSettingsText(
+  enabled: boolean,
+  locale: Locale = DEFAULT_LOCALE,
+): string {
+  const messages = getMessages(locale);
+  return [
+    settingsUsageText(locale),
+    "",
+    messages.settingsCommand.accountHeader,
+    messages.settingsCommand.rejectionNoticesLine(enabled),
+    messages.settingsCommand.rejectionNoticesGuidance,
+  ].join("\n");
+}
+
+export function buildAccountSettingsKeyboard(
+  enabled: boolean,
+  locale: Locale = DEFAULT_LOCALE,
+): InlineKeyboard {
+  const messages = getMessages(locale);
+  return new InlineKeyboard().text(
+    `${enabled ? "✓" : "○"} ${messages.settingsCommand.rejectionNoticesButton}`,
+    CB_REJECTION_NOTICES_SET.build(!enabled),
+  );
+}
+
+/** Stores the account setting; a change from on to off is counted. */
+async function applyRejectionNotices(
+  userId: bigint,
+  enabled: boolean,
+  via: "notice" | "settings",
+): Promise<void> {
+  const changed = await setRejectionNoticesEnabled(getDb(), userId, enabled);
+  if (!changed) return;
+  if (!enabled) recordRejectionNoticeMute(via);
+  getLogger().info({ userId: userId.toString(), enabled, via }, "rejection.notice.setting");
+}
+
+/**
+ * rjn:{on|off}: the account section's toggle in bare /settings. Sets the
+ * state the button names (a double tap sets it again) for the user who
+ * tapped, then redraws the message. The section is only offered in a DM.
+ */
+export async function rejectionNoticesSetCallback(
+  ctx: CallbackQueryContext<Context>,
+): Promise<void> {
+  if (ctx.chat?.type !== "private") {
+    await ctx.answerCallbackQuery();
+    return;
+  }
+  const enabled = ctx.match[1] === "on";
+  const locale = await resolveLocale(ctx, getDb());
+  await applyRejectionNotices(BigInt(ctx.from.id), enabled, "settings");
+  await ctx.answerCallbackQuery(getMessages(locale).settingsCommand.rejectionNoticesToast(enabled));
+  await ctx.editMessageText(buildAccountSettingsText(enabled, locale), {
+    parse_mode: "HTML",
+    reply_markup: buildAccountSettingsKeyboard(enabled, locale),
+  });
+}
+
+/**
+ * rjn:mute: "Turn off these notices" on a rejected-sender notice. The notice
+ * goes to the owner's DM, so the user who taps is the owner. Turns the
+ * setting off (idempotent) and drops only this button from the notice.
+ */
+export async function rejectionNoticesMuteCallback(
+  ctx: CallbackQueryContext<Context>,
+): Promise<void> {
+  const locale = await resolveLocale(ctx, getDb());
+  await applyRejectionNotices(BigInt(ctx.from.id), false, "notice");
+  await ctx.answerCallbackQuery(getMessages(locale).rejectionNotice.turnedOffToast);
+  const keyboard = tappedKeyboardWithout(ctx, (data) => data === CB_REJECTION_NOTICES_MUTE);
+  if (keyboard) {
+    await ctx.editMessageReplyMarkup({ reply_markup: keyboard }).catch(() => {});
+  }
 }
 
 function settingsUsageText(locale: Locale = DEFAULT_LOCALE): string {

@@ -291,6 +291,35 @@ export async function updateUserLocale(
 }
 
 /**
+ * The account setting for notices about rejected senders. On when the user
+ * has no row yet (the column default).
+ */
+export async function getRejectionNoticesEnabled(db: Db, id: bigint): Promise<boolean> {
+  const [row] = await db
+    .select({ enabled: users.rejectionNoticesEnabled })
+    .from(users)
+    .where(eq(users.id, id));
+  return row?.enabled ?? true;
+}
+
+/**
+ * Sets the account setting for notices about rejected senders. Idempotent;
+ * returns true only when the stored value changed.
+ */
+export async function setRejectionNoticesEnabled(
+  db: Db,
+  id: bigint,
+  enabled: boolean,
+): Promise<boolean> {
+  const changed = await db
+    .update(users)
+    .set({ rejectionNoticesEnabled: enabled, updatedAt: new Date() })
+    .where(and(eq(users.id, id), ne(users.rejectionNoticesEnabled, enabled)))
+    .returning({ id: users.id });
+  return changed.length > 0;
+}
+
+/**
  * Returns an existing user by id, or creates a minimal row when missing.
  *
  * Unlike `upsertUser`, this helper never overwrites an existing username and is

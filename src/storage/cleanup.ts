@@ -13,6 +13,7 @@ import { deleteExpiredAliasTombstones } from "../db/repos/aliases.js";
 import { deleteOldQuotaNotifications } from "../db/repos/quotaNotifications.js";
 import {
   clearExpiredActivationTokens,
+  deleteOldSenderRejectionNotices,
   reconcileFirstDeliveredMarkers,
 } from "../db/repos/aliasActivation.js";
 import {
@@ -68,6 +69,7 @@ export async function runCleanup(db: Db, config: CleanupConfig): Promise<void> {
   await cleanAliasTombstones(db, now, log);
   await cleanQuotaNotifications(db, now, log);
   await cleanExpiredActivationTokens(db, log);
+  await cleanSenderRejectionNotices(db, log);
 }
 
 /**
@@ -108,6 +110,24 @@ async function cleanExpiredActivationTokens(
     }
   } catch (err: unknown) {
     log.error({ err }, "cleanup: bounce-notice token cleanup failed");
+  }
+}
+
+/**
+ * Deletes rejected-sender notice claims older than their 7-day dedupe
+ * window (they hold a hash of the sender domain). Failure is isolated.
+ */
+async function cleanSenderRejectionNotices(
+  db: Db,
+  log: ReturnType<typeof getLogger>,
+): Promise<void> {
+  try {
+    const rows = await deleteOldSenderRejectionNotices(db);
+    if (rows > 0) {
+      log.info({ rows }, "cleanup: purged rejected-sender notice claims");
+    }
+  } catch (err: unknown) {
+    log.error({ err }, "cleanup: rejected-sender notice purge failed");
   }
 }
 

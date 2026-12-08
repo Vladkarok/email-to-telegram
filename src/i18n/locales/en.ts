@@ -78,6 +78,7 @@ export const en = {
 /resumeemail &lt;alias&gt; — resume a paused alias
 /deleteemail &lt;alias&gt; — delete an alias
 /settings &lt;alias&gt; — change render mode, body dedup, or privacy mode
+/settings notices on|off — notices about rejected senders
 
 ${settingsHelp}
 
@@ -340,6 +341,7 @@ ${safetyNotes}
       "Usage: /settings <alias-name> [plaintext|html]",
       "Usage: /settings <alias-name> dedup <on|off>",
       "Usage: /settings <alias-name> privacy <on|off>",
+      "Usage: /settings notices <on|off>",
     ].join("\n"),
     renderModeSet: (address: string, mode: string, guidance: string) =>
       `✅ Render mode for <code>${address}</code> set to <b>${mode}</b>.\n${guidance}`,
@@ -358,6 +360,16 @@ ${safetyNotes}
     modeSetToast: (mode: string) => `✅ Mode set to ${mode}`,
     bodyDedupToast: (on: boolean) => `Body dedup ${on ? "enabled" : "disabled"}`,
     privacyToast: (on: boolean) => `Privacy mode ${on ? "enabled" : "disabled"}`,
+    accountHeader: "<b>Account</b>",
+    rejectionNoticesLine: (on: boolean) =>
+      `Notices about rejected senders: <b>${on ? "on" : "off"}</b>`,
+    rejectionNoticesGuidance:
+      "When an alias that already receives mail rejects a sender, the bot tells you in this chat, at most 3 times a day.",
+    rejectionNoticesButton: "Notices about rejected senders",
+    rejectionNoticesSet: (on: boolean) =>
+      `✅ Notices about rejected senders set to <b>${on ? "on" : "off"}</b>.`,
+    rejectionNoticesToast: (on: boolean) =>
+      `Notices about rejected senders ${on ? "enabled" : "disabled"}`,
   },
   allowCommand: {
     usage: `Usage:
@@ -589,6 +601,14 @@ This action <b>cannot be undone</b>. Confirm to proceed.`,
       `Could not allow <code>${domain}</code> for <code>${address}</code>.`,
     resendHint: "The bounced mail was not kept. Ask the sender to send it again.",
     tryAgainToast: "Could not add the rule. Try again.",
+  },
+  rejectionNotice: {
+    rejectedFromDomain: (address: string, domain: string) =>
+      `Mail from <code>${domain}</code> to <code>${address}</code> was rejected: that sender is not allowed. The message was not kept.`,
+    rejectedNoSender: (address: string) =>
+      `Mail to <code>${address}</code> was rejected: its sender is not allowed. The message was not kept.`,
+    turnOffButton: "Turn off these notices",
+    turnedOffToast: "Notices about rejected senders are off. Turn them back on in /settings.",
   },
   quotaNotice: {
     higherLimitsUpgrade: "Use /upgrade for higher limits.",

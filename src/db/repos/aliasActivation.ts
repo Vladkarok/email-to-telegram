@@ -12,7 +12,7 @@
  */
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { asc, eq, sql } from "drizzle-orm";
-import { aliasActivation, emailAddresses } from "../schema.js";
+import { aliasActivation, emailAddresses, senderRejectionNotices } from "../schema.js";
 import type * as schema from "../schema.js";
 import { SIDE_WORK_TIMEOUTS, withBoundedTransaction } from "../boundedTransaction.js";
 
@@ -26,6 +26,10 @@ export const ACTIVATION_CLAIM_WINDOW_HOURS = 24;
 export const ACTIVATION_TOKEN_TTL_DAYS = 7;
 /** An alias at most this old passes the gate even when its owner had mail accepted before. */
 export const ACTIVATION_NEW_ALIAS_DAYS = 7;
+/** At most this many rejected-sender notices per owner per rolling 24 h. */
+export const REJECTION_NOTICE_DAILY_CAP = 3;
+/** At most one rejected-sender notice per (alias, sender domain) in this many days. */
+export const REJECTION_NOTICE_DEDUPE_DAYS = 7;
 
 function rowsOf<T>(result: unknown): T[] {
   const rows = (result as { rows?: unknown } | null)?.rows;
@@ -116,6 +120,8 @@ export interface ActivationGateRow {
   working: boolean;
   /** `coalesce(sum(delivered_count), 0) = 0` over the owner's usage months. */
   ownerNeverAccepted: boolean;
+  /** The owner's account setting for notices about rejected senders (false without an owner row). */
+  rejectionNoticesEnabled: boolean;
 }
 
 interface RawGateRow extends Record<string, unknown> {
@@ -128,6 +134,7 @@ interface RawGateRow extends Record<string, unknown> {
   marked: boolean;
   delivered: boolean;
   owner_never_accepted: boolean;
+  rejection_notices_enabled: boolean;
 }
 
 /** One statement: everything the gate needs about the alias and its owner. */
@@ -152,7 +159,11 @@ export async function readActivationGate(
         select coalesce(sum(u.delivered_count), 0) = 0
         from user_usage_months u
         where u.user_id = a.created_by
-      ) as owner_never_accepted
+      ) as owner_never_accepted,
+      coalesce(
+        (select o.rejection_notices_enabled from users o where o.id = a.created_by),
+        false
+      ) as rejection_notices_enabled
     from email_addresses a
     where a.id = ${aliasId}
   `);
@@ -167,6 +178,7 @@ export async function readActivationGate(
     recentlyCreated: row.recently_created === true,
     working: row.marked === true || row.delivered === true,
     ownerNeverAccepted: row.owner_never_accepted === true,
+    rejectionNoticesEnabled: row.rejection_notices_enabled === true,
   };
 }
 
@@ -235,6 +247,8 @@ export interface ActivationRevalidationRow {
   /** The live stored domain (null when unset or expired). */
   domain: string | null;
   working: boolean;
+  /** The owner's account setting for notices about rejected senders. */
+  rejectionNoticesEnabled: boolean;
 }
 
 interface RawRevalidationRow extends Record<string, unknown> {
@@ -248,6 +262,7 @@ interface RawRevalidationRow extends Record<string, unknown> {
   domain: string | null;
   marked: boolean;
   delivered: boolean;
+  rejection_notices_enabled: boolean | null;
 }
 
 /** One statement: the alias, its claim row and the working check, right before the send. */
@@ -266,7 +281,8 @@ export async function readActivationRevalidation(
       case when aa.expires_at > now() then aa.token end as token,
       case when aa.expires_at > now() then aa.domain end as domain,
       aa.first_delivered_at is not null as marked,
-      ${succeededAttemptExists(sql.raw("a.id"))} as delivered
+      ${succeededAttemptExists(sql.raw("a.id"))} as delivered,
+      u.rejection_notices_enabled
     from email_addresses a
     join alias_activation aa on aa.alias_id = a.id
     left join users u on u.id = a.created_by
@@ -284,6 +300,7 @@ export async function readActivationRevalidation(
     token: row.token,
     domain: row.domain,
     working: row.marked === true || row.delivered === true,
+    rejectionNoticesEnabled: row.rejection_notices_enabled === true,
   };
 }
 
@@ -318,6 +335,108 @@ export async function recordActivationNoticeSent(db: Db, aliasId: string): Promi
     set sent_at = now(), first_sent_at = coalesce(first_sent_at, now())
     where alias_id = ${aliasId}
   `);
+}
+
+// ─── Notice for a working alias that rejected a sender ───────────────────────
+
+export type WorkingAliasNoticeClaim = "claimed" | "deduped" | "capped";
+
+/**
+ * Claims a rejected-sender notice for a working alias. Must run inside a
+ * transaction: it takes the owner's advisory lock (the per-user lock every
+ * alias writer takes first), so concurrent rejections for one owner check
+ * and spend the limits one at a time.
+ *
+ * "deduped" when a notice for this alias and domain hash was claimed in the
+ * last 7 days, "capped" when the owner had 3 in the last 24 h. Otherwise it
+ * records the claim and issues a fresh one-tap token on the alias's
+ * `alias_activation` row (clearing the previous claim's domain and
+ * snapshotting the alias routing), without touching the first-bounce
+ * budget: `claims_used`, `last_claim_at` and `first_notice_at` stay as they
+ * are.
+ *
+ * The limits are read once without the lock, so a burst of rejections that
+ * would only be deduped or capped never queues on the owner's lock (and so
+ * never holds up the owner's own writes), and again under it.
+ */
+export async function claimWorkingAliasNotice(
+  db: Db,
+  input: {
+    ownerId: bigint;
+    aliasId: string;
+    domainHash: string;
+    token: string;
+    chatId: bigint;
+    routingVersion: number;
+  },
+): Promise<WorkingAliasNoticeClaim> {
+  const early = await rejectionNoticeLimitReached(db, input);
+  if (early) return early;
+  await db.execute(sql`select pg_advisory_xact_lock(${input.ownerId})`);
+  const locked = await rejectionNoticeLimitReached(db, input);
+  if (locked) return locked;
+  await db.execute(sql`
+    insert into sender_rejection_notices (user_id, alias_id, domain_hash)
+    values (${input.ownerId}, ${input.aliasId}, ${input.domainHash})
+  `);
+  await db.execute(sql`
+    insert into alias_activation (alias_id, token, expires_at, domain, chat_id, routing_version)
+    values (
+      ${input.aliasId}, ${input.token},
+      now() + make_interval(days => ${ACTIVATION_TOKEN_TTL_DAYS}), null,
+      ${input.chatId}, ${input.routingVersion}
+    )
+    on conflict (alias_id) do update set
+      token = excluded.token,
+      expires_at = excluded.expires_at,
+      domain = null,
+      chat_id = excluded.chat_id,
+      routing_version = excluded.routing_version
+  `);
+  return "claimed";
+}
+
+/** "deduped" or "capped" when a limit stops the claim, else null. */
+async function rejectionNoticeLimitReached(
+  db: Db,
+  input: { ownerId: bigint; aliasId: string; domainHash: string },
+): Promise<"deduped" | "capped" | null> {
+  const deduped = await db.execute(sql`
+    select 1 from sender_rejection_notices
+    where alias_id = ${input.aliasId}
+      and domain_hash = ${input.domainHash}
+      and sent_at > now() - make_interval(days => ${REJECTION_NOTICE_DEDUPE_DAYS})
+    limit 1
+  `);
+  if (rowsOf(deduped).length > 0) return "deduped";
+  const recent = await db.execute(sql`
+    select count(*)::int as n from sender_rejection_notices
+    where user_id = ${input.ownerId}
+      and sent_at > now() - make_interval(hours => 24)
+  `);
+  const [count] = rowsOf<{ n: number }>(recent);
+  return Number(count?.n ?? 0) >= REJECTION_NOTICE_DAILY_CAP ? "capped" : null;
+}
+
+/** Deletes rejected-sender notice claims older than the dedupe window. */
+export async function deleteOldSenderRejectionNotices(db: Db): Promise<number> {
+  const result = await db.execute(sql`
+    delete from sender_rejection_notices
+    where sent_at < now() - make_interval(days => ${REJECTION_NOTICE_DEDUPE_DAYS})
+  `);
+  return rowCountOf(result);
+}
+
+/** The user's rejected-sender notice claims, for /export_me (no domain hash). */
+export async function listSenderRejectionNoticesForUser(db: Db, userId: bigint) {
+  return db
+    .select({
+      aliasId: senderRejectionNotices.aliasId,
+      sentAt: senderRejectionNotices.sentAt,
+    })
+    .from(senderRejectionNotices)
+    .where(eq(senderRejectionNotices.userId, userId))
+    .orderBy(asc(senderRejectionNotices.sentAt));
 }
 
 // ─── One-tap button ──────────────────────────────────────────────────────────

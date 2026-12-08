@@ -50,6 +50,24 @@ export type ActivationNoticeResult =
   | "dropped"
   | "stale"
   | "failed";
+/**
+ * Notices to the owner of a working alias whose raw stage rejected a sender:
+ * sent; muted = the owner turned these notices off; deduped = one went out
+ * for this alias and sender domain in the last 7 days; capped = the owner
+ * had 3 in the last 24 h; stale = the alias or its claim changed before the
+ * send; failed = a DB or Telegram error; dropped = stopped by a deadline or
+ * shutdown once the gate had passed.
+ */
+export type RejectionNoticeResult =
+  | "sent"
+  | "muted"
+  | "deduped"
+  | "capped"
+  | "stale"
+  | "failed"
+  | "dropped";
+/** Where the owner turned rejected-sender notices off: the notice's button or /settings. */
+export type RejectionNoticeMuteSource = "notice" | "settings";
 /** added = the rule exists now; expired = spent, replaced or stale button; failed = not added. */
 export type ActivationAllowResult = "added" | "expired" | "failed";
 /** stale = a text message older than STALE_TEXT_UPDATE_MAX_AGE_S when the bot got it. */
@@ -180,14 +198,28 @@ const quotaRejectionsTotal = new Counter({
 
 const activationNoticesTotal = new Counter({
   name: "email_to_telegram_activation_notices_total",
-  help: "First-bounce notices to the owner of a not-yet-working alias, by the stage that bounced the mail (raw, preflight) and result: sent, gated, not_claimed (window or lifetime budget), dropped (admission or deadline), stale (alias or claim changed before the send), failed.",
+  help: "First-bounce notices to the owner of a not-yet-working alias, by the stage that bounced the mail (raw, preflight) and result: sent, gated, not_claimed (window or lifetime budget), dropped (admission or deadline), stale (alias or claim changed before the send), failed. Once the gate shows a working alias, the job counts as gated here and its rejected-sender notice outcome in email_to_telegram_rejection_notices_total; a job refused at admission is only counted here, as dropped.",
   labelNames: ["stage", "result"] as const,
+  registers: [metricsRegistry],
+});
+
+const rejectionNoticesTotal = new Counter({
+  name: "email_to_telegram_rejection_notices_total",
+  help: "Notices to the owner of a working alias whose raw stage rejected a sender, by result: sent, muted (the owner turned them off), deduped (one for this alias and sender domain in the last 7 days), capped (3 for the owner in the last 24 h), stale (alias or claim changed before the send), failed, dropped (deadline or shutdown after the gate).",
+  labelNames: ["result"] as const,
+  registers: [metricsRegistry],
+});
+
+const rejectionNoticeMutesTotal = new Counter({
+  name: "email_to_telegram_rejection_notice_mutes_total",
+  help: "Owners who turned rejected-sender notices off, by where: notice (the Turn off button on a notice) or settings (/settings). Counts only a change from on to off.",
+  labelNames: ["via"] as const,
   registers: [metricsRegistry],
 });
 
 const activationAllowsTotal = new Counter({
   name: "email_to_telegram_activation_allows_total",
-  help: "Taps on the one-tap allow button of a first-bounce notice, by result: added, expired (spent, replaced or stale button), failed (rule limit or DB error; the button is spent).",
+  help: "Taps on the one-tap allow button of a first-bounce or rejected-sender notice, by result: added, expired (spent, replaced or stale button), failed (rule limit or DB error; the button is spent).",
   labelNames: ["result"] as const,
   registers: [metricsRegistry],
 });
@@ -383,6 +415,16 @@ const ACTIVATION_NOTICE_RESULTS = Object.keys({
   stale: true,
   failed: true,
 } satisfies Record<ActivationNoticeResult, true>);
+const REJECTION_NOTICE_RESULTS = Object.keys({
+  sent: true,
+  muted: true,
+  deduped: true,
+  capped: true,
+  stale: true,
+  failed: true,
+  dropped: true,
+} satisfies Record<RejectionNoticeResult, true>);
+const REJECTION_NOTICE_MUTE_SOURCES: readonly RejectionNoticeMuteSource[] = ["notice", "settings"];
 const ACTIVATION_ALLOW_RESULTS = Object.keys({
   added: true,
   expired: true,
@@ -431,6 +473,8 @@ function initializeSeries(): void {
       activationNoticesTotal.inc({ stage, result }, 0);
   }
   for (const result of ACTIVATION_ALLOW_RESULTS) activationAllowsTotal.inc({ result }, 0);
+  for (const result of REJECTION_NOTICE_RESULTS) rejectionNoticesTotal.inc({ result }, 0);
+  for (const via of REJECTION_NOTICE_MUTE_SOURCES) rejectionNoticeMutesTotal.inc({ via }, 0);
   for (const reason of BOT_UPDATE_SKIP_REASONS) botUpdatesSkippedTotal.inc({ reason }, 0);
   for (const result of ALIAS_NAME_RESULTS) {
     for (const attempt of ALIAS_NAME_ATTEMPTS) aliasNameAttemptsTotal.inc({ result, attempt }, 0);
@@ -530,6 +574,14 @@ export function recordActivationNotice(
   result: ActivationNoticeResult,
 ): void {
   activationNoticesTotal.inc({ stage, result });
+}
+
+export function recordRejectionNotice(result: RejectionNoticeResult): void {
+  rejectionNoticesTotal.inc({ result });
+}
+
+export function recordRejectionNoticeMute(via: RejectionNoticeMuteSource): void {
+  rejectionNoticeMutesTotal.inc({ via });
 }
 
 export function recordActivationAllow(result: ActivationAllowResult): void {

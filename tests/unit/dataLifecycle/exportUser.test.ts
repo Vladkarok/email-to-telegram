@@ -37,6 +37,7 @@ interface MockRows {
   manualBillingEvents?: unknown[];
   aliasMoveEvents?: unknown[];
   aliasActivation?: unknown[];
+  senderRejectionNotices?: unknown[];
 }
 
 function makeDb(userRow: Record<string, unknown> | null, rows: MockRows = {}) {
@@ -60,6 +61,7 @@ function makeDb(userRow: Record<string, unknown> | null, rows: MockRows = {}) {
     rows.manualBillingEvents ?? [],
     rows.aliasMoveEvents ?? [],
     rows.aliasActivation ?? [],
+    rows.senderRejectionNotices ?? [],
   ];
   let call = 0;
   const select = vi.fn(() => {
@@ -292,7 +294,7 @@ describe("exportHostedUserData", () => {
 
     const result = await exportHostedUserData(db, 1n, new Date("2026-10-02T00:00:00.000Z"));
 
-    expect(result!.schemaVersion).toBe(6);
+    expect(result!.schemaVersion).toBe(7);
     expect(result!.aliasActivation).toEqual([
       {
         aliasId: "alias-live",
@@ -324,6 +326,36 @@ describe("exportHostedUserData", () => {
       },
     ]);
     expect(JSON.stringify(result)).not.toContain("AbCdEfGhIjKlMnOpQrSt_-");
+  });
+
+  it("exports the rejected-sender notice setting and claims, without the domain hash", async () => {
+    const db = makeDb(
+      {
+        id: 1n,
+        username: "owner",
+        planCode: "free",
+        subscriptionStatus: "free",
+        activationNudgedAt: null,
+        rejectionNoticesEnabled: false,
+        createdAt: new Date("2025-01-01T00:00:00.000Z"),
+        updatedAt: new Date("2025-01-02T00:00:00.000Z"),
+      },
+      {
+        senderRejectionNotices: [
+          { aliasId: "alias-1", sentAt: new Date("2026-10-01T00:00:00.000Z") },
+          { aliasId: "alias-2", sentAt: new Date("2026-10-02T00:00:00.000Z") },
+        ],
+      },
+    );
+
+    const result = await exportHostedUserData(db, 1n, new Date("2026-10-03T00:00:00.000Z"));
+
+    expect(result!.schemaVersion).toBe(7);
+    expect(result!.user.rejectionNoticesEnabled).toBe(false);
+    expect(result!.senderRejectionNotices).toEqual([
+      { aliasId: "alias-1", sentAt: "2026-10-01T00:00:00.000Z" },
+      { aliasId: "alias-2", sentAt: "2026-10-02T00:00:00.000Z" },
+    ]);
   });
 
   it("exports the requester's own move events in full", async () => {
