@@ -40,6 +40,17 @@ describe("/settings command", () => {
     );
   });
 
+  it("sends usage that Telegram can parse as HTML", async () => {
+    const ctx = createMockCtx({ commandMatch: "" });
+    await settingsHandler(ctx);
+    const [text] = ctx.reply.mock.calls[0] as [string];
+    // Telegram rejects any tag it does not know; <alias-name> once made
+    // bare /settings send nothing at all.
+    const tags = text.match(/<\/?([a-z-]+)/g) ?? [];
+    expect(tags.every((t) => /^<\/?(b|i|code|pre|a)$/.test(t))).toBe(true);
+    expect(text).toContain("&lt;alias-name&gt;");
+  });
+
   it("replies not found when alias missing", async () => {
     mockResolve.mockResolvedValue({ ok: false, reason: "not_found" });
     const ctx = createMockCtx({ commandMatch: "alerts" });
@@ -164,7 +175,7 @@ describe("/settings command", () => {
     await settingsHandler(ctx);
 
     expect(ctx.reply).toHaveBeenCalledWith(
-      expect.stringContaining("Usage: /settings <alias-name> dedup <on|off>"),
+      expect.stringContaining("Usage: /settings &lt;alias-name&gt; dedup &lt;on|off&gt;"),
       expect.anything(),
     );
   });
@@ -185,7 +196,7 @@ describe("/settings command", () => {
     await settingsHandler(ctx);
 
     expect(ctx.reply).toHaveBeenCalledWith(
-      expect.stringContaining("Usage: /settings <alias-name> privacy <on|off>"),
+      expect.stringContaining("Usage: /settings &lt;alias-name&gt; privacy &lt;on|off&gt;"),
       expect.anything(),
     );
   });
@@ -206,7 +217,7 @@ describe("/settings command", () => {
     await settingsHandler(ctx);
 
     expect(ctx.reply).toHaveBeenCalledWith(
-      expect.stringContaining("Usage: /settings <alias-name>"),
+      expect.stringContaining("Usage: /settings &lt;alias-name&gt;"),
       expect.anything(),
     );
   });

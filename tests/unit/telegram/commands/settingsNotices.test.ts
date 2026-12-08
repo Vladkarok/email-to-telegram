@@ -88,7 +88,7 @@ describe("/settings: account setting for rejected-sender notices", () => {
     await settingsHandler(ctx);
     expect(mockGetEnabled).toHaveBeenCalledWith(expect.anything(), BigInt(USER));
     const [text] = ctx.reply.mock.calls[0] as [string];
-    expect(text).toContain("/settings notices <on|off>");
+    expect(text).toContain("/settings notices &lt;on|off&gt;");
     expect(text).toContain("Notices about rejected senders: <b>on</b>");
     expect(lastKeyboard(ctx.reply)).toEqual([
       [{ text: "✓ Notices about rejected senders", callback_data: "rjn:off" }],
