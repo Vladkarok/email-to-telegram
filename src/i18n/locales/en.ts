@@ -14,6 +14,7 @@ export const en = {
     invalidLanguage: "Invalid language.",
   },
   common: {
+    groupReplyHint: "Send your answer as a reply to this message.",
     accessDenied: "⛔ Access denied.",
     tooManyRequests: "⚠️ Too many requests. Please slow down.",
     hostedAccountInactive: "⛔ Your hosted account is not ready for alias creation right now.",

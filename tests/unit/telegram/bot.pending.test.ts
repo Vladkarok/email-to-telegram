@@ -1117,6 +1117,30 @@ describe("pending text flow", () => {
     );
   });
 
+  it.each([
+    ["aa", "add-rule"],
+    ["ale", "label"],
+  ])("the %s (%s) prompt says to reply in a group, not in a DM", async (prefix) => {
+    const id = "550e8400-e29b-41d4-a716-446655440000";
+    mockFindAliasById.mockResolvedValue({
+      id,
+      localPart: "alerts",
+      fullAddress: "alerts@mail.example",
+      label: null,
+    });
+    const hint = getMessages("en").common.groupReplyHint;
+    const bot = createInitializedBot();
+
+    await bot.handleUpdate(
+      buildCallbackUpdate(`${prefix}:${id}`, { id: -100123, type: "supergroup" }) as never,
+    );
+    await bot.handleUpdate(buildCallbackUpdate(`${prefix}:${id}`) as never);
+
+    const texts = mockEditMessageText.mock.calls.map((c) => c[0] as string);
+    expect(texts[0]?.endsWith(`\n\n${hint}`)).toBe(true);
+    expect(texts[1]).not.toContain(hint);
+  });
+
   it("shows quick allow buttons when starting add-rule flow from the menu", async () => {
     mockFindAliasById.mockResolvedValue({
       id: "550e8400-e29b-41d4-a716-446655440000",
@@ -1460,6 +1484,19 @@ describe("pending text flow", () => {
       expect(mockClearPendingOnMessage).toHaveBeenCalledWith(123, 1);
       expect(mockClearPendingOnMessage.mock.invocationCallOrder[0]).toBeLessThan(
         mockSetPending.mock.invocationCallOrder[0] ?? 0,
+      );
+    });
+
+    it("in a group, the prompt says to answer with a reply", async () => {
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(
+        buildCallbackUpdate(`si:${ALIAS}:a`, { id: -100123, type: "supergroup" }) as never,
+      );
+
+      const [text] = mockEditMessageText.mock.calls[0] as [string];
+      expect(text).toBe(
+        `${en.senderIntent.appPrompt("alerts@mail.example")}\n\n${en.common.groupReplyHint}`,
       );
     });
 

@@ -90,10 +90,20 @@ describe("/newemail command", () => {
       promptChatId: -1001234567890,
       promptMessageId: 99,
     });
+    // In a group the answer must be a reply, or a bot in privacy mode never sees it.
     expect(ctx.reply).toHaveBeenCalledWith(
-      en.newemail.prompt("Test Chat"),
+      `${en.newemail.prompt("Test Chat")}\n\n${en.common.groupReplyHint}`,
       expect.objectContaining({ parse_mode: "HTML" }),
     );
+  });
+
+  it("asks for a plain answer in a DM", async () => {
+    const ctx = createMockCtx({ commandMatch: "", chatType: "private" });
+
+    await newemailHandler(ctx);
+
+    const [text] = (ctx.reply as ReturnType<typeof vi.fn>).mock.calls[0] as [string];
+    expect(text).not.toContain(en.common.groupReplyHint);
   });
 
   it("shows the hosted account error before the chat check", async () => {

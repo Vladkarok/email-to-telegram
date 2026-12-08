@@ -27,6 +27,7 @@ import {
   buildAliasSettingsText,
 } from "./commands/settings.js";
 import { addAllowRuleForAlias, allowHandler } from "./commands/allow.js";
+import { promptText } from "./promptHint.js";
 import {
   SENDER_INTENT_BY_CODE,
   buildSenderIntentKeyboard,
@@ -707,7 +708,8 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     const keyboard = buildQuickAllowKeyboard(alias.id, locale)
       .row()
       .text(messages.newemail.cancelButton, CB_CANCEL_ADD_RULE.build(alias.id));
-    await ctx.editMessageText(messages.allowCommand.addRulePrompt(escapeHtml(alias.localPart)), {
+    const prompt = messages.allowCommand.addRulePrompt(escapeHtml(alias.localPart));
+    await ctx.editMessageText(promptText(prompt, promptMessage.chat.type, messages), {
       parse_mode: "HTML",
       reply_markup: keyboard,
     });
@@ -751,7 +753,11 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     const messages = getMessages(await resolveLocale(ctx, getDb()));
     try {
       await ctx.editMessageText(
-        senderIntentPrompt(messages, intent, escapeHtml(alias.fullAddress)),
+        promptText(
+          senderIntentPrompt(messages, intent, escapeHtml(alias.fullAddress)),
+          promptMessage.chat.type,
+          messages,
+        ),
         {
           parse_mode: "HTML",
           reply_markup: new InlineKeyboard().text(
@@ -868,9 +874,13 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
       CB_ALIAS_LABEL_CANCEL.build(aliasId),
     );
     await ctx.editMessageText(
-      messages.label.prompt(
-        escapeHtml(alias.fullAddress),
-        alias.label ? escapeHtml(alias.label) : null,
+      promptText(
+        messages.label.prompt(
+          escapeHtml(alias.fullAddress),
+          alias.label ? escapeHtml(alias.label) : null,
+        ),
+        promptMessage.chat.type,
+        messages,
       ),
       { parse_mode: "HTML", reply_markup: keyboard },
     );
