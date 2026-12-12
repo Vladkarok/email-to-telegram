@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "fs";
 import { join } from "path";
@@ -95,6 +96,69 @@ describe("parseEmail", () => {
     expect(result.headerFromDisplay).toBe("GitHub <noreply@github.com>");
     expect(result.headerFromEmail).toBe("noreply@github.com");
     expect(result.headerFromDomain).toBe("github.com");
+  });
+
+  it("leaves bodySha256 null for empty-body emails with missing headers", async () => {
+    const raw = Buffer.from("Subject:\r\n\r\n");
+    const result = await parseEmail(raw, raw.length);
+
+    expect(result.envelopeFrom).toBeNull();
+    expect(result.headerFrom).toBeNull();
+    expect(result.headerFromDisplay).toBeNull();
+    expect(result.textBody).toBeNull();
+    expect(result.htmlBody).toBeNull();
+    expect(result.attachments).toEqual([]);
+    // Empty body short-circuits dedup to avoid collapsing unrelated attachment-only emails.
+    expect(result.bodySha256).toBeNull();
+  });
+
+  it("hashes HTML-only bodies and defaults unnamed attachments", async () => {
+    const html = "<p>Hello</p>";
+    const attachment = Buffer.from("abc");
+    const raw = Buffer.from(
+      [
+        'From: "Sender" <sender@example.com>',
+        "Message-ID: <msg-1@example.com>",
+        "Subject: HTML only",
+        "MIME-Version: 1.0",
+        'Content-Type: multipart/mixed; boundary="b"',
+        "",
+        "--b",
+        "Content-Type: text/html; charset=utf-8",
+        "",
+        html,
+        "--b",
+        "Content-Type: application/octet-stream",
+        "Content-Disposition: attachment",
+        "Content-Transfer-Encoding: base64",
+        "",
+        attachment.toString("base64"),
+        "--b--",
+        "",
+      ].join("\r\n"),
+    );
+
+    const result = await parseEmail(raw, raw.length);
+
+    expect(result.envelopeFrom).toBe("sender@example.com");
+    expect(result.headerFrom).toBe('"Sender" <sender@example.com>');
+    expect(result.headerFromDisplay).toBe("Sender <sender@example.com>");
+    expect(result.textBody).toBeNull();
+    expect(result.htmlBody?.trim()).toBe(html);
+    expect(result.bodySha256).toBe(
+      createHash("sha256")
+        .update(result.htmlBody ?? "")
+        .digest("hex"),
+    );
+    expect(result.attachments).toEqual([
+      {
+        filename: "attachment",
+        contentType: "application/octet-stream",
+        sizeBytes: 3,
+        content: attachment,
+        sha256: createHash("sha256").update(attachment).digest("hex"),
+      },
+    ]);
   });
 });
 

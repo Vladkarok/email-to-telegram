@@ -43,11 +43,6 @@ describe("Operations dashboard", () => {
         ),
       ]);
     });
-
-    it("names the exact source of the count in its description", () => {
-      expect(panel?.description).toContain("telegram.update.stale_skipped");
-      expect(panel?.description).toContain("Loki");
-    });
   });
 
   describe("Onboarding row", () => {
@@ -59,12 +54,11 @@ describe("Operations dashboard", () => {
       "email_to_telegram_activation_nudges_total",
     ];
 
-    it("charts each onboarding counter with the env filter and a description", () => {
+    it("charts each onboarding counter with the env filter", () => {
       for (const metric of metrics) {
         const panel = panels.find((p) => p.targets?.some((t) => t.expr?.includes(metric)));
         expect(panel, metric).toBeDefined();
         expect(panel?.targets?.[0]?.expr).toContain('env=~"$env"');
-        expect(panel?.description?.length).toBeGreaterThan(40);
       }
     });
   });

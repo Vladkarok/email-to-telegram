@@ -1,9 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  buildRetryWorkerOptions,
-  loadStartupConfig,
-  nextPollingStartOptions,
-} from "../../../src/startup/runtime.js";
+import { loadStartupConfig, nextPollingStartOptions } from "../../../src/startup/runtime.js";
 import { applyPlanLimitOverrides, getPlanDefinition } from "../../../src/billing/plans.js";
 
 describe("startup runtime helpers", () => {
@@ -35,25 +31,5 @@ describe("startup runtime helpers", () => {
 
     expect(first).toEqual({ dropPendingUpdates: false, nextIsInitialPollingStart: false });
     expect(second).toEqual({ dropPendingUpdates: false, nextIsInitialPollingStart: false });
-  });
-
-  it("builds retry worker options with the recovery directories", () => {
-    expect(
-      buildRetryWorkerOptions({
-        attachmentDir: "/data/attachments",
-        attachmentTtlHours: 24,
-        publicBaseUrl: "https://mail.example.com",
-        rawEmailDir: "/data/rawemails",
-        rawEmailTtlHours: 48,
-        telegramRichMessagesEnabled: false,
-      }),
-    ).toEqual({
-      attachmentDir: "/data/attachments",
-      attachmentTtlHours: 24,
-      publicBaseUrl: "https://mail.example.com",
-      rawEmailDir: "/data/rawemails",
-      rawEmailTtlHours: 48,
-      telegramRichMessagesEnabled: false,
-    });
   });
 });

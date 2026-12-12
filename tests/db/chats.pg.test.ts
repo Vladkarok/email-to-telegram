@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as schema from "../../src/db/schema.js";
 import { createPgTestDatabase, hasTestDatabase, type PgTestDatabase } from "../helpers/pgTestDb.js";
-import { findActiveChatsForUser } from "../../src/db/repos/chats.js";
+import { findActiveChatsForUser, findChatById, upsertChat } from "../../src/db/repos/chats.js";
 
 const CALLER = 8001n;
 const OTHER_USER = 8002n;
@@ -51,5 +51,21 @@ describe.skipIf(!hasTestDatabase)("findActiveChatsForUser (postgres)", () => {
 
   it("returns only the non-private chats for a user with no DM row", async () => {
     expect(await idsFor(9999n)).toEqual([GROUP, SUPERGROUP, POSITIVE_NON_PRIVATE].sort());
+  });
+
+  it("upsertChat updates title, type, and reactivates an inactive chat on conflict", async () => {
+    await upsertChat(testDb.db, {
+      id: INACTIVE_GROUP,
+      title: "Upgraded Supergroup",
+      type: "supergroup",
+    });
+
+    const row = await findChatById(testDb.db, INACTIVE_GROUP);
+    expect(row).toMatchObject({
+      id: INACTIVE_GROUP,
+      title: "Upgraded Supergroup",
+      type: "supergroup",
+      isActive: true,
+    });
   });
 });

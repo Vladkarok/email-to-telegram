@@ -1,0 +1,210 @@
+/**
+ * Scenario: real Cloudflare Worker -> real Fastify server -> real Postgres +
+ * disk + fake Telegram.
+ *
+ * Unlike the other scenario files (which call harness.preflight/harness.raw
+ * with server-side signWorkerRequest), this suite executes the actual Worker
+ * entrypoint (`cloudflare-worker/src/worker.ts`) and its WebCrypto HMAC
+ * signing, verifying that the Worker and VPS wire/signature contract agree.
+ */
+import { afterEach, describe, expect, it, vi } from "vitest";
+import workerModule from "../../cloudflare-worker/src/worker.ts";
+import { hasTestDatabase } from "../helpers/pgTestDb.js";
+import {
+  ALIAS_ADDRESS,
+  ALIAS_CHAT,
+  ALLOWED_DOMAIN,
+  ALLOWED_SENDER,
+  OWNER,
+  PUBLIC_BASE_URL,
+  SCENARIO_TEST_TIMEOUT_MS,
+  useScenarioHarness,
+} from "./harness.js";
+import { buildMail } from "./mail.js";
+
+interface WorkerEnv {
+  WORKER_SECRET: string;
+  VPS_URL: string;
+}
+
+interface WorkerMessage {
+  from: string;
+  to: string;
+  headers: Headers;
+  raw: ReadableStream;
+  rawSize: number;
+  setReject: ReturnType<typeof vi.fn<(reason: string) => void>>;
+  forward: ReturnType<typeof vi.fn<(rcptTo: string, headers?: Headers) => Promise<void>>>;
+  reply: ReturnType<typeof vi.fn<(message: unknown) => Promise<void>>>;
+}
+
+interface WorkerContext {
+  waitUntil: ReturnType<typeof vi.fn<(promise: Promise<unknown>) => void>>;
+  passThroughOnException: ReturnType<typeof vi.fn<() => void>>;
+}
+
+const emailWorker = workerModule as unknown as {
+  email(message: WorkerMessage, env: WorkerEnv, ctx: WorkerContext): Promise<void>;
+};
+
+function createWorkerMessage(rawBytes: Buffer, from = ALLOWED_SENDER): WorkerMessage {
+  const bytes = new Uint8Array(rawBytes);
+  return {
+    from,
+    to: ALIAS_ADDRESS,
+    headers: new Headers({ "Authentication-Results": "mx.cloudflare.net; spf=pass" }),
+    raw: new ReadableStream({
+      start(controller) {
+        controller.enqueue(bytes);
+        controller.close();
+      },
+    }),
+    rawSize: bytes.byteLength,
+    setReject: vi.fn<(reason: string) => void>(),
+    forward: vi.fn<(rcptTo: string, headers?: Headers) => Promise<void>>(() => Promise.resolve()),
+    reply: vi.fn<(message: unknown) => Promise<void>>(() => Promise.resolve()),
+  };
+}
+
+function createWorkerContext(): WorkerContext {
+  return {
+    waitUntil: vi.fn<(promise: Promise<unknown>) => void>(),
+    passThroughOnException: vi.fn<() => void>(),
+  };
+}
+
+function toRequestUrl(input: string | URL | Request): string {
+  if (typeof input === "string") return input;
+  if (input instanceof URL) return input.toString();
+  return input.url;
+}
+
+describe.skipIf(!hasTestDatabase)(
+  "scenario: Cloudflare Worker ingestion",
+  { timeout: SCENARIO_TEST_TIMEOUT_MS },
+  () => {
+    const h = useScenarioHarness();
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    function wireWorkerFetch(): WorkerEnv {
+      vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(toRequestUrl(input));
+        const body = init?.body as unknown;
+        let payload: Buffer | string | undefined;
+        if (body instanceof Uint8Array) {
+          payload = Buffer.from(body);
+        } else if (typeof body === "string") {
+          payload = body;
+        } else if (body instanceof ArrayBuffer) {
+          payload = Buffer.from(body);
+        }
+
+        const response = await h.app.inject({
+          method: (init?.method ?? "GET") as "GET" | "POST",
+          url: url.pathname,
+          headers: init?.headers as Record<string, string>,
+          payload,
+        });
+
+        const responseHeaders = Object.fromEntries(
+          Object.entries(response.headers).map(([key, value]) => [key, String(value)]),
+        );
+        return new Response(response.rawPayload, {
+          status: response.statusCode,
+          headers: responseHeaders,
+        });
+      });
+
+      return {
+        WORKER_SECRET: h.config.workerSecret,
+        VPS_URL: PUBLIC_BASE_URL,
+      };
+    }
+
+    it("accepts a hosted message through real Worker WebCrypto signing, raw route, and async delivery", async () => {
+      await h.seedAlias();
+      const env = wireWorkerFetch();
+      const rawMail = await buildMail({
+        from: ALLOWED_SENDER,
+        to: ALIAS_ADDRESS,
+        subject: "Worker E2E",
+        text: "Hello from the real Worker",
+        signAs: ALLOWED_DOMAIN,
+      });
+      const message = createWorkerMessage(rawMail);
+
+      await emailWorker.email(message, env, createWorkerContext());
+      await h.waitForSettledDeliveries();
+
+      expect(message.setReject).not.toHaveBeenCalled();
+      const sends = h.telegram.callsTo("sendMessage", ALIAS_CHAT);
+      expect(sends).toHaveLength(1);
+      expect(String(sends[0].payload["text"])).toContain("Hello from the real Worker");
+
+      const logs = await h.deliveryLogs();
+      expect(logs).toHaveLength(1);
+      expect(logs[0].final_status).toBe("delivered");
+      expect(await h.attempts(logs[0].id)).toHaveLength(1);
+      expect((await h.usage()).delivered).toBe(1);
+      expect(await h.rawFiles()).toHaveLength(1);
+    });
+
+    it("permanently rejects and leaves no raw files when storage quota denies the raw upload", async () => {
+      await h.seedAlias();
+      // Preflight checks monthly count only (not storage); raw pre-check/queue
+      // enforce storage limits, so filling storage lets preflight pass and fails raw.
+      await h.query(
+        `insert into user_storage_usage (user_id, raw_email_bytes, attachment_bytes)
+         values ($1, $2, 0)`,
+        [OWNER.toString(), String(10 * 1024 * 1024 * 1024)],
+      );
+      const env = wireWorkerFetch();
+      const rawMail = await buildMail({
+        from: ALLOWED_SENDER,
+        to: ALIAS_ADDRESS,
+        subject: "Over storage",
+        text: "Should be permanently rejected at raw upload",
+        signAs: ALLOWED_DOMAIN,
+      });
+      const message = createWorkerMessage(rawMail);
+
+      await emailWorker.email(message, env, createWorkerContext());
+      await h.waitForSettledDeliveries();
+
+      expect(message.setReject).toHaveBeenCalledWith("550 Mailbox unavailable");
+      expect(h.telegram.callsTo("sendMessage", ALIAS_CHAT)).toHaveLength(0);
+      expect(await h.deliveryLogs()).toHaveLength(0);
+      expect(await h.rawFiles()).toEqual([]);
+      expect((await h.usage()).rejected).toBe(1);
+    });
+
+    it("permanently rejects at preflight when hosted inbound blocklist matches, without uploading raw mail", async () => {
+      await h.seedAlias();
+      await h.query(
+        `insert into hosted_inbound_blocks (block_type, value, reason)
+         values ('sender_domain', $1, 'abuse')`,
+        [ALLOWED_DOMAIN],
+      );
+      const env = wireWorkerFetch();
+      const rawMail = await buildMail({
+        from: ALLOWED_SENDER,
+        to: ALIAS_ADDRESS,
+        subject: "Blocked",
+        text: "Should never be uploaded",
+        signAs: ALLOWED_DOMAIN,
+      });
+      const message = createWorkerMessage(rawMail);
+
+      await emailWorker.email(message, env, createWorkerContext());
+
+      expect(message.setReject).toHaveBeenCalledWith("550 Mailbox unavailable");
+      expect(h.telegram.calls).toEqual([]);
+      expect(await h.deliveryLogs()).toHaveLength(0);
+      expect(await h.usage()).toEqual({ delivered: 0, rejected: 0, egressBytes: 0 });
+      expect(await h.rawFiles()).toEqual([]);
+    });
+  },
+);

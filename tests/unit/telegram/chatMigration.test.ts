@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { PgDialect } from "drizzle-orm/pg-core";
+import type { SQL } from "drizzle-orm";
 
 const execute = vi.fn().mockResolvedValue(undefined);
 const fakeDb = {
@@ -142,6 +144,11 @@ describe("repairChatMigration", () => {
     // Chat lock first, then one lock per distinct owner. The repo returned
     // them as [8n, 7n]; lockOrder sorts before they are acquired.
     expect(execute).toHaveBeenCalledTimes(3);
+    const dialect = new PgDialect();
+    const ownerLocks = execute.mock.calls
+      .slice(1)
+      .map(([sqlArg]) => dialect.sqlToQuery(sqlArg as SQL).params[0]);
+    expect(ownerLocks).toEqual([7n, 8n]);
     expect(mockListAliasOwnersByChat).toHaveBeenCalledWith(expect.anything(), OLD_ID);
   });
 

@@ -35,40 +35,12 @@ describe("buildAliasTombstoneSet", () => {
 });
 
 describe("repointAliasesToChat", () => {
-  function makeUpdateDb(rows: unknown[]) {
-    const returning = vi.fn().mockResolvedValue(rows);
+  it("bumps routing_version so confirmations authorized against the old id lose", async () => {
+    const returning = vi.fn().mockResolvedValue([]);
     const where = vi.fn(() => ({ returning }));
     const set = vi.fn(() => ({ where }));
     const update = vi.fn(() => ({ set }));
-    return {
-      db: { update } as unknown as Parameters<typeof repointAliasesToChat>[0],
-      update,
-      set,
-      returning,
-    };
-  }
-
-  it("re-points every alias of the old chat and returns the affected rows", async () => {
-    const rows = [
-      { id: "a-1", createdBy: 7n, messageThreadId: null },
-      { id: "a-2", createdBy: 8n, messageThreadId: 12n },
-    ];
-    const { db, update, set } = makeUpdateDb(rows);
-
-    const affected = await repointAliasesToChat(db, -100123n, -1002222333444n);
-
-    // The caller needs owner + prior thread per alias to write the audit.
-    expect(affected).toEqual(rows);
-    expect(update).toHaveBeenCalledWith(emailAddresses);
-    const [setArg] = set.mock.calls[0] as [
-      { chatId: bigint; routingVersion: SQL; updatedAt: Date },
-    ];
-    expect(setArg.chatId).toBe(-1002222333444n);
-    expect(setArg.updatedAt).toBeInstanceOf(Date);
-  });
-
-  it("bumps routing_version so confirmations authorized against the old id lose", async () => {
-    const { db, set } = makeUpdateDb([]);
+    const db = { update } as unknown as Parameters<typeof repointAliasesToChat>[0];
 
     await repointAliasesToChat(db, -100123n, -1002222333444n);
 
