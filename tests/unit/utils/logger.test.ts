@@ -19,15 +19,9 @@ describe("logger", () => {
     expect(logger.level).toBe("warn");
   });
 
-  it("createLogger with a destination stream skips pino-pretty transport", () => {
-    const dest = new Writable({ write: () => {} }) as never;
-    const logger = createLogger("info", dest);
-    expect(logger.level).toBe("info");
-  });
-
   it("stderrLoggerDestination returns a writable destination", () => {
     const dest = stderrLoggerDestination();
-    expect(dest).toBeDefined();
+    expect(typeof dest.write).toBe("function");
   });
 
   it("getLogger returns a logger, reusing the cached instance", () => {

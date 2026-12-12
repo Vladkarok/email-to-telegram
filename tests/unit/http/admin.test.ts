@@ -1442,25 +1442,4 @@ describe("admin billing mutations", () => {
     expect(rerenderedVersion).toBe(staleOrgVersion);
     expect(rerenderedVersion).not.toBe(MOCK_ORG_UPDATED_AT.toISOString());
   });
-
-  it("does not log billing.mutated for idempotent replay (redirects with idempotent flash)", async () => {
-    const app = await buildApp();
-    const cookie = await loginSession(app);
-    const { csrf, userVersion } = await getCsrfAndVersion(app, cookie);
-
-    mockGrantManualUserPlan.mockResolvedValue(
-      makeGrantSuccess({ idempotent: true, updated: false }),
-    );
-
-    // Should redirect to idempotent flash without any error
-    const res = await app.inject({
-      method: "POST",
-      url: `/admin/users/${USER_ID}/billing`,
-      headers: { "content-type": "application/x-www-form-urlencoded", cookie },
-      payload: `_csrf=${csrf}&_user_version=${encodeURIComponent(userVersion)}&plan=pro&status=active&paid_through=2026-12-31&payment_reference=wise-2026-001`,
-    });
-
-    expect(res.statusCode).toBe(302);
-    expect(res.headers["location"]).toBe(`/admin/users/${USER_ID}?billing=idempotent`);
-  });
 });

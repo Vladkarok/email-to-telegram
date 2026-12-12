@@ -95,8 +95,15 @@ describe("isHostedMode", () => {
   });
 });
 
+const CONSUMER_MODES: Array<[Mode, boolean]> = [
+  ["env hosted", true],
+  ["env self-hosted", false],
+  ["config hosted", true],
+  ["no config", false],
+];
+
 // Each former copy of the predicate, observed through its own behaviour.
-describe.each(MODES)("the hosted-only checks follow isHostedMode: %s", (mode, hosted) => {
+describe.each(CONSUMER_MODES)("the hosted-only checks follow isHostedMode: %s", (mode, hosted) => {
   beforeEach(() => enter(mode));
 
   it("plan limits", async () => {

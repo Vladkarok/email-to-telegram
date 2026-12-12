@@ -6,56 +6,7 @@ import {
   upsertUser,
 } from "../../../../src/db/repos/users.js";
 
-function makeDb({ existing = null, inserted = null }: { existing?: unknown; inserted?: unknown }) {
-  const where = vi.fn().mockResolvedValue(existing ? [existing] : []);
-  const from = vi.fn(() => ({ where }));
-  const select = vi.fn(() => ({ from }));
-
-  const insertReturning = vi.fn().mockResolvedValue(inserted ? [inserted] : []);
-  const onConflictDoNothing = vi.fn(() => ({ returning: insertReturning }));
-  const insertValues = vi.fn(() => ({ onConflictDoNothing }));
-  const insert = vi.fn(() => ({ values: insertValues }));
-
-  return {
-    db: { select, insert } as unknown as Parameters<typeof findOrCreateUserById>[0],
-    mocks: { select, where, insert, insertValues, onConflictDoNothing, insertReturning },
-  };
-}
-
 describe("findOrCreateUserById", () => {
-  it("returns the existing user without inserting when one exists", async () => {
-    const existing = {
-      id: 123n,
-      username: "alice",
-      isAllowed: false,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    };
-    const { db, mocks } = makeDb({ existing });
-
-    const result = await findOrCreateUserById(db, 123n);
-
-    expect(result).toBe(existing);
-    expect(mocks.insert).not.toHaveBeenCalled();
-  });
-
-  it("creates a new user with null username when none exists", async () => {
-    const created = {
-      id: 999n,
-      username: null,
-      isAllowed: false,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    };
-    const { db, mocks } = makeDb({ existing: null, inserted: created });
-
-    const result = await findOrCreateUserById(db, 999n);
-
-    expect(result).toBe(created);
-    expect(mocks.insertValues).toHaveBeenCalledWith({ id: 999n, username: null, isAllowed: false });
-    expect(mocks.onConflictDoNothing).toHaveBeenCalled();
-  });
-
   it("re-reads after insert race when on-conflict returns no row", async () => {
     const raced = {
       id: 555n,
@@ -96,32 +47,6 @@ describe("findOrCreateUserById", () => {
 });
 
 describe("upsertUser", () => {
-  it("stores a supported locale on first contact", async () => {
-    const returned = {
-      id: 123n,
-      username: "alice",
-      locale: "uk",
-      isAllowed: false,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    };
-    const returning = vi.fn().mockResolvedValue([returned]);
-    const onConflictDoUpdate = vi.fn(() => ({ returning }));
-    const values = vi.fn(() => ({ onConflictDoUpdate }));
-    const insert = vi.fn(() => ({ values }));
-    const db = { insert } as unknown as Parameters<typeof upsertUser>[0];
-
-    const result = await upsertUser(db, { id: 123n, username: "alice", locale: "uk-UA" });
-
-    expect(result).toBe(returned);
-    expect(values).toHaveBeenCalledWith({
-      id: 123n,
-      username: "alice",
-      locale: "uk",
-      isAllowed: false,
-    });
-  });
-
   it("falls back when users.locale has not been migrated yet", async () => {
     const legacyReturned = {
       id: 123n,

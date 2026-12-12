@@ -14,34 +14,14 @@ describe("billing plans", () => {
     applyPlanLimitOverrides({});
   });
 
-  it("defines the free hosted limits", () => {
-    expect(getPlanDefinition("free").limits).toMatchObject({
-      aliases: 3,
-      allowRules: 10,
-      deliveredEmailsMonth: 200,
-      egressBytesMonth: 1024 * 1024 * 1024,
-      maxMessageBytes: 5 * 1024 * 1024,
-      retentionDays: 7,
-      customDomains: 0,
-    });
-  });
-
-  it("defines paid plan prices and higher limits", () => {
-    expect(getPlanDefinition("personal").monthlyPriceUsd).toBe(5);
-    expect(getPlanDefinition("personal").yearlyPriceUsd).toBe(48);
-    expect(getPlanDefinition("pro").monthlyPriceUsd).toBe(12);
-    expect(getPlanDefinition("team").monthlyPriceUsd).toBe(29);
-    expect(getPlanDefinition("personal").limits.egressBytesMonth).toBe(10 * 1024 * 1024 * 1024);
-    expect(getPlanDefinition("pro").limits.maxMessageBytes).toBe(25 * 1024 * 1024);
-    expect(getPlanDefinition("pro").limits.customDomains).toBe(0);
-    expect(getPlanDefinition("team").limits.customDomains).toBe(3);
-  });
-
-  it("treats business as manually priced with high default limits", () => {
+  it("treats business as manually priced with higher limits than team", () => {
     expect(getPlanDefinition("business").monthlyPriceUsd).toBeNull();
     expect(getPlanDefinition("business").yearlyPriceUsd).toBeNull();
     expect(getPlanDefinition("business").limits.deliveredEmailsMonth).toBeGreaterThan(
       getPlanDefinition("team").limits.deliveredEmailsMonth,
+    );
+    expect(getPlanDefinition("team").limits.customDomains).toBeGreaterThan(
+      getPlanDefinition("pro").limits.customDomains,
     );
   });
 

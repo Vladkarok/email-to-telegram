@@ -76,22 +76,26 @@ describe("session", () => {
       expect(getPending(50)).toBeUndefined();
     });
 
-    it("startSessionSweep is idempotent (second call is a no-op)", () => {
-      startSessionSweep();
-      startSessionSweep(); // should not throw or add a second timer
-      destroySessionStore();
-    });
+    it("startSessionSweep registers one timer idempotently and destroySessionStore clears both timer and state", () => {
+      expect(vi.getTimerCount()).toBe(0);
 
-    it("destroySessionStore clears pending and stops sweep", () => {
       startSessionSweep();
+      expect(vi.getTimerCount()).toBe(1);
+
+      startSessionSweep();
+      expect(vi.getTimerCount()).toBe(1);
+
       setPending(60, { action: "newemail", chatId: -600n, chatTitle: "W" });
       destroySessionStore();
+
+      expect(vi.getTimerCount()).toBe(0);
       expect(getPending(60)).toBeUndefined();
     });
 
-    it("destroySessionStore is a no-op when sweep was never started", () => {
+    it("destroySessionStore clears state when sweep was never started", () => {
       setPending(70, { action: "newemail", chatId: -700n, chatTitle: "V" });
-      destroySessionStore(); // sweepTimer is null here
+      destroySessionStore();
+      expect(vi.getTimerCount()).toBe(0);
       expect(getPending(70)).toBeUndefined();
     });
   });
