@@ -3,6 +3,7 @@
  * tests/helpers/pgTestDb.ts): the filter is on chat type, so it has to be
  * checked where the SQL actually runs.
  */
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as schema from "../../src/db/schema.js";
 import { createPgTestDatabase, hasTestDatabase, type PgTestDatabase } from "../helpers/pgTestDb.js";
@@ -53,19 +54,34 @@ describe.skipIf(!hasTestDatabase)("findActiveChatsForUser (postgres)", () => {
     expect(await idsFor(9999n)).toEqual([GROUP, SUPERGROUP, POSITIVE_NON_PRIVATE].sort());
   });
 
-  it("upsertChat updates title, type, and reactivates an inactive chat on conflict", async () => {
-    await upsertChat(testDb.db, {
-      id: INACTIVE_GROUP,
-      title: "Upgraded Supergroup",
-      type: "supergroup",
-    });
+  describe("upsertChat", () => {
+    const UPGRADED_GROUP = -8099n;
 
-    const row = await findChatById(testDb.db, INACTIVE_GROUP);
-    expect(row).toMatchObject({
-      id: INACTIVE_GROUP,
-      title: "Upgraded Supergroup",
-      type: "supergroup",
-      isActive: true,
+    it("updates title, type, and reactivates an inactive chat on conflict without mutating shared fixtures", async () => {
+      try {
+        await testDb.db.insert(schema.chats).values({
+          id: UPGRADED_GROUP,
+          title: "Old Group",
+          type: "group",
+          isActive: false,
+        });
+
+        await upsertChat(testDb.db, {
+          id: UPGRADED_GROUP,
+          title: "Upgraded Supergroup",
+          type: "supergroup",
+        });
+
+        const row = await findChatById(testDb.db, UPGRADED_GROUP);
+        expect(row).toMatchObject({
+          id: UPGRADED_GROUP,
+          title: "Upgraded Supergroup",
+          type: "supergroup",
+          isActive: true,
+        });
+      } finally {
+        await testDb.db.delete(schema.chats).where(eq(schema.chats.id, UPGRADED_GROUP));
+      }
     });
   });
 });

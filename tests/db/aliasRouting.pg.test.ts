@@ -35,6 +35,7 @@ describe("lockOrder", () => {
 describe.skipIf(!hasTestDatabase)("aliasRouting version-CAS (postgres)", () => {
   let testDb: PgTestDatabase;
   let aliasId: string;
+  let siblingAliasId: string;
 
   beforeAll(async () => {
     testDb = await createPgTestDatabase();
@@ -62,19 +63,31 @@ describe.skipIf(!hasTestDatabase)("aliasRouting version-CAS (postgres)", () => {
       .insert(schema.inboundDomains)
       .values({ domain: "mail.example.net", kind: "shared", status: "active" })
       .returning();
-    const [alias] = await testDb.db
+    const [alias, sibling] = await testDb.db
       .insert(schema.emailAddresses)
-      .values({
-        localPart: "alerts",
-        fullAddress: "alerts@mail.example.net",
-        domainId: domain.id,
-        chatId: CHAT_A,
-        messageThreadId: 42n,
-        createdBy: OWNER,
-        status: "active",
-      })
+      .values([
+        {
+          localPart: "alerts",
+          fullAddress: "alerts@mail.example.net",
+          domainId: domain.id,
+          chatId: CHAT_A,
+          messageThreadId: 42n,
+          createdBy: OWNER,
+          status: "active",
+        },
+        {
+          localPart: "sibling",
+          fullAddress: "sibling@mail.example.net",
+          domainId: domain.id,
+          chatId: CHAT_A,
+          messageThreadId: 7n,
+          createdBy: OWNER,
+          status: "active",
+        },
+      ])
       .returning();
     aliasId = alias.id;
+    siblingAliasId = sibling.id;
   });
 
   const moveParams = (expectedVersion: number, newChatId: bigint, overrides = {}) => ({
@@ -89,12 +102,16 @@ describe.skipIf(!hasTestDatabase)("aliasRouting version-CAS (postgres)", () => {
     ...overrides,
   });
 
-  async function currentAlias() {
+  async function aliasById(id: string) {
     const [row] = await testDb.db
       .select()
       .from(schema.emailAddresses)
-      .where(eq(schema.emailAddresses.id, aliasId));
+      .where(eq(schema.emailAddresses.id, id));
     return row;
+  }
+
+  async function currentAlias() {
+    return aliasById(aliasId);
   }
 
   async function auditRows() {
@@ -127,6 +144,14 @@ describe.skipIf(!hasTestDatabase)("aliasRouting version-CAS (postgres)", () => {
       newChatId: CHAT_B,
       newThreadId: null,
       outcome: "succeeded",
+    });
+
+    // Sibling alias at the same initial routing_version must stay untouched.
+    expect(await aliasById(siblingAliasId)).toMatchObject({
+      chatId: CHAT_A,
+      messageThreadId: 7n,
+      routingVersion: 0,
+      status: "active",
     });
   });
 
@@ -243,12 +268,13 @@ describe.skipIf(!hasTestDatabase)("aliasRouting version-CAS (postgres)", () => {
     });
   });
 
-  it("acquires per-user advisory locks for both actor and owner before mutating", async () => {
+  it("acquires actor then owner advisory locks in ascending order BEFORE taking the alias row lock", async () => {
     const holder = await testDb.client();
     try {
       await holder.query("begin");
-      // Hold the actor's advisory lock (ACTOR < OWNER, so actor is locked first).
-      await holder.query("select pg_advisory_xact_lock($1::bigint)", [ACTOR.toString()]);
+      // ACTOR (3001) < OWNER (7001). Holding OWNER lets moveAliasWithCas take
+      // ACTOR first, then block on OWNER before reaching the UPDATE.
+      await holder.query("select pg_advisory_xact_lock($1::bigint)", [OWNER.toString()]);
 
       const pendingMove = moveAliasWithCas(
         testDb.db,
@@ -256,8 +282,19 @@ describe.skipIf(!hasTestDatabase)("aliasRouting version-CAS (postgres)", () => {
       );
       await waitForAdvisoryLockWaiters(holder, 1);
 
-      // While blocked on actor's lock, the alias has not been updated yet.
-      expect((await currentAlias()).chatId).toBe(CHAT_A);
+      // 1. Proves ACTOR lock is already held by moveAliasWithCas (ascending order).
+      const { rows: tryActor } = await holder.query<{ acquired: boolean }>(
+        "select pg_try_advisory_xact_lock($1::bigint) as acquired",
+        [ACTOR.toString()],
+      );
+      expect(tryActor[0].acquired).toBe(false);
+
+      // 2. Proves the alias row lock has NOT been taken yet (locks precede UPDATE).
+      const { rows: lockedRow } = await holder.query<{ id: string }>(
+        "select id from email_addresses where id = $1 for update nowait",
+        [aliasId],
+      );
+      expect(lockedRow).toHaveLength(1);
 
       await holder.query("commit");
       const res = await pendingMove;

@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import * as schema from "../../src/db/schema.js";
 import { countActiveAliasesByUser } from "../../src/db/repos/aliases.js";
 import { countAllowRulesByUser } from "../../src/db/repos/allowRules.js";
+import { summarizeDeliveryBacklog } from "../../src/db/repos/deliveryLogs.js";
 import {
   createDeliveryViewLink,
   findDeliveryViewLinkByTokenHash,
@@ -33,6 +34,7 @@ import {
   listManualBillingEventsForUser,
 } from "../../src/db/repos/manualBillingEvents.js";
 import { countUsersEverDelivered, incrementUserUsageMonth } from "../../src/db/repos/usage.js";
+import { findOrCreateUserById, upsertUser } from "../../src/db/repos/users.js";
 import { createPgTestDatabase, hasTestDatabase, type PgTestDatabase } from "../helpers/pgTestDb.js";
 
 describe.skipIf(!hasTestDatabase)("db repos (postgres)", () => {
@@ -196,7 +198,7 @@ describe.skipIf(!hasTestDatabase)("db repos (postgres)", () => {
         await findManualBillingEventByUserAndPaymentReference(testDb.db, 301n, "missing"),
       ).toBeNull();
 
-      // Add a newer event with a later timestamp and verify descending order.
+      // Assign explicit timestamps on both events so descending order is deterministic.
       const second = await createManualBillingEvent(testDb.db, {
         ...base,
         paymentReference: "wise-2026-002",
@@ -204,7 +206,11 @@ describe.skipIf(!hasTestDatabase)("db repos (postgres)", () => {
       });
       await testDb.db
         .update(schema.manualBillingEvents)
-        .set({ createdAt: new Date("2030-01-01T00:00:00.000Z") })
+        .set({ createdAt: new Date("2026-04-01T00:00:00.000Z") })
+        .where(eq(schema.manualBillingEvents.id, first.event.id));
+      await testDb.db
+        .update(schema.manualBillingEvents)
+        .set({ createdAt: new Date("2026-05-01T00:00:00.000Z") })
         .where(eq(schema.manualBillingEvents.id, second.id));
 
       const listed = await listManualBillingEventsForUser(testDb.db, 301n);
@@ -403,6 +409,99 @@ describe.skipIf(!hasTestDatabase)("db repos (postgres)", () => {
       });
 
       expect(await countUsersEverDelivered(testDb.db)).toBe(2);
+    });
+  });
+
+  describe("deliveryLogs backlog", () => {
+    it("summarizes empty and non-final backlog counts with global oldest timestamp", async () => {
+      expect(await summarizeDeliveryBacklog(testDb.db)).toEqual({
+        counts: {},
+        oldestReceivedAt: null,
+      });
+
+      await testDb.db.insert(schema.users).values({ id: 601n, isAllowed: true });
+      await testDb.db
+        .insert(schema.chats)
+        .values({ id: 601n, title: "DM", type: "private", isActive: true });
+      const [domain] = await testDb.db
+        .insert(schema.inboundDomains)
+        .values({ domain: "backlog.example.net", kind: "shared", status: "active" })
+        .returning();
+      const [alias] = await testDb.db
+        .insert(schema.emailAddresses)
+        .values({
+          localPart: "b",
+          fullAddress: "b@backlog.example.net",
+          domainId: domain.id,
+          chatId: 601n,
+          createdBy: 601n,
+          status: "active",
+        })
+        .returning();
+
+      await testDb.db.insert(schema.deliveryLogs).values([
+        // Terminal delivered log is older but must be excluded from backlog.
+        {
+          emailAddressId: alias.id,
+          userId: 601n,
+          finalStatus: "delivered",
+          receivedAt: new Date("2026-10-06T07:00:00.000Z"),
+        },
+        {
+          emailAddressId: alias.id,
+          userId: 601n,
+          finalStatus: "failed",
+          receivedAt: new Date("2026-10-06T09:00:00.000Z"),
+        },
+        {
+          emailAddressId: alias.id,
+          userId: 601n,
+          finalStatus: "failed",
+          receivedAt: new Date("2026-10-06T09:15:00.000Z"),
+        },
+        {
+          emailAddressId: alias.id,
+          userId: 601n,
+          finalStatus: "received",
+          receivedAt: new Date("2026-10-06T08:30:00.000Z"),
+        },
+        {
+          emailAddressId: alias.id,
+          userId: 601n,
+          finalStatus: "processing",
+          receivedAt: new Date("2026-10-06T09:59:00.000Z"),
+        },
+      ]);
+
+      const summary = await summarizeDeliveryBacklog(testDb.db);
+      expect(summary.counts).toEqual({ failed: 2, received: 1, processing: 1 });
+      expect(summary.oldestReceivedAt?.toISOString()).toBe("2026-10-06T08:30:00.000Z");
+    });
+  });
+
+  describe("users", () => {
+    it("creates default user, preserves existing rows, and normalizes locale on first contact", async () => {
+      const created = await findOrCreateUserById(testDb.db, 701n);
+      expect(created).toMatchObject({ id: 701n, username: null, isAllowed: false });
+
+      await testDb.db
+        .update(schema.users)
+        .set({ username: "alice", isAllowed: true })
+        .where(eq(schema.users.id, 701n));
+      const existing = await findOrCreateUserById(testDb.db, 701n);
+      expect(existing).toMatchObject({ id: 701n, username: "alice", isAllowed: true });
+
+      const upserted = await upsertUser(testDb.db, {
+        id: 702n,
+        username: "oleh",
+        locale: "uk-UA",
+      });
+      expect(upserted).toMatchObject({
+        id: 702n,
+        username: "oleh",
+        locale: "uk",
+        isAllowed: false,
+      });
     });
   });
 });

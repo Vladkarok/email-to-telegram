@@ -10,6 +10,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import workerModule from "../../cloudflare-worker/src/worker.ts";
 import { hasTestDatabase } from "../helpers/pgTestDb.js";
+import { getPlanDefinition } from "./entrypoints.js";
 import {
   ALIAS_ADDRESS,
   ALIAS_CHAT,
@@ -89,9 +90,11 @@ describe.skipIf(!hasTestDatabase)(
       vi.unstubAllGlobals();
     });
 
-    function wireWorkerFetch(): WorkerEnv {
+    function wireWorkerFetch(): { env: WorkerEnv; paths: string[] } {
+      const paths: string[] = [];
       vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
         const url = new URL(toRequestUrl(input));
+        paths.push(url.pathname);
         const body = init?.body as unknown;
         let payload: Buffer | string | undefined;
         if (body instanceof Uint8Array) {
@@ -119,14 +122,17 @@ describe.skipIf(!hasTestDatabase)(
       });
 
       return {
-        WORKER_SECRET: h.config.workerSecret,
-        VPS_URL: PUBLIC_BASE_URL,
+        env: {
+          WORKER_SECRET: h.config.workerSecret,
+          VPS_URL: PUBLIC_BASE_URL,
+        },
+        paths,
       };
     }
 
     it("accepts a hosted message through real Worker WebCrypto signing, raw route, and async delivery", async () => {
       await h.seedAlias();
-      const env = wireWorkerFetch();
+      const { env, paths } = wireWorkerFetch();
       const rawMail = await buildMail({
         from: ALLOWED_SENDER,
         to: ALIAS_ADDRESS,
@@ -139,6 +145,7 @@ describe.skipIf(!hasTestDatabase)(
       await emailWorker.email(message, env, createWorkerContext());
       await h.waitForSettledDeliveries();
 
+      expect(paths).toEqual(["/inbound/preflight", "/inbound/raw"]);
       expect(message.setReject).not.toHaveBeenCalled();
       const sends = h.telegram.callsTo("sendMessage", ALIAS_CHAT);
       expect(sends).toHaveLength(1);
@@ -150,30 +157,45 @@ describe.skipIf(!hasTestDatabase)(
       expect(await h.attempts(logs[0].id)).toHaveLength(1);
       expect((await h.usage()).delivered).toBe(1);
       expect(await h.rawFiles()).toHaveLength(1);
+      const [storage] = await h.query<{ raw_email_bytes: string }>(
+        "select raw_email_bytes::text as raw_email_bytes from user_storage_usage where user_id = $1",
+        [OWNER.toString()],
+      );
+      expect(BigInt(storage.raw_email_bytes)).toBeGreaterThan(0n);
     });
 
-    it("permanently rejects and leaves no raw files when storage quota denies the raw upload", async () => {
+    it("permanently rejects and cleans up disk files when queue-time storage quota denies the raw upload", async () => {
       await h.seedAlias();
-      // Preflight checks monthly count only (not storage); raw pre-check/queue
-      // enforce storage limits, so filling storage lets preflight pass and fails raw.
-      await h.query(
-        `insert into user_storage_usage (user_id, raw_email_bytes, attachment_bytes)
-         values ($1, $2, 0)`,
-        [OWNER.toString(), String(10 * 1024 * 1024 * 1024)],
-      );
-      const env = wireWorkerFetch();
+      const { env, paths } = wireWorkerFetch();
       const rawMail = await buildMail({
         from: ALLOWED_SENDER,
         to: ALIAS_ADDRESS,
-        subject: "Over storage",
-        text: "Should be permanently rejected at raw upload",
+        subject: "Over storage at queue time",
+        text: "Passes raw pre-check, fails queue admission once attachment bytes are counted.",
         signAs: ALLOWED_DOMAIN,
+        attachments: [
+          {
+            filename: "payload.bin",
+            contentType: "application/octet-stream",
+            content: Buffer.alloc(4096, 0x41),
+          },
+        ],
       });
+      // Leave room for rawMail.length so admitRawPrecheck passes and writes the
+      // .eml to disk; queue admission adds parsed attachment bytes and exceeds the
+      // storage cap, exercising terminal rejection + raw-file cleanup.
+      const storageLimit = getPlanDefinition("free").limits.storageBytes;
+      await h.query(
+        `insert into user_storage_usage (user_id, raw_email_bytes, attachment_bytes)
+         values ($1, $2, 0)`,
+        [OWNER.toString(), String(storageLimit - rawMail.length)],
+      );
       const message = createWorkerMessage(rawMail);
 
       await emailWorker.email(message, env, createWorkerContext());
       await h.waitForSettledDeliveries();
 
+      expect(paths).toEqual(["/inbound/preflight", "/inbound/raw"]);
       expect(message.setReject).toHaveBeenCalledWith("550 Mailbox unavailable");
       expect(h.telegram.callsTo("sendMessage", ALIAS_CHAT)).toHaveLength(0);
       expect(await h.deliveryLogs()).toHaveLength(0);
@@ -188,7 +210,7 @@ describe.skipIf(!hasTestDatabase)(
          values ('sender_domain', $1, 'abuse')`,
         [ALLOWED_DOMAIN],
       );
-      const env = wireWorkerFetch();
+      const { env, paths } = wireWorkerFetch();
       const rawMail = await buildMail({
         from: ALLOWED_SENDER,
         to: ALIAS_ADDRESS,
@@ -200,6 +222,7 @@ describe.skipIf(!hasTestDatabase)(
 
       await emailWorker.email(message, env, createWorkerContext());
 
+      expect(paths).toEqual(["/inbound/preflight"]);
       expect(message.setReject).toHaveBeenCalledWith("550 Mailbox unavailable");
       expect(h.telegram.calls).toEqual([]);
       expect(await h.deliveryLogs()).toHaveLength(0);

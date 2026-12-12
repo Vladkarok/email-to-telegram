@@ -62,15 +62,20 @@ describe("RateLimiter", () => {
     expect(limiter.check("k")).toBe(true);
   });
 
-  it("startSweep registers one timer idempotently and destroy clears it", () => {
-    const limiter = new RateLimiter(5, 60_000);
+  it("startSweep registers one timer idempotently, runs sweep, and destroy clears it", () => {
+    const limiter = new RateLimiter(2, 1_000);
     expect(vi.getTimerCount()).toBe(0);
 
+    limiter.check("k1");
     limiter.startSweep(500);
     expect(vi.getTimerCount()).toBe(1);
 
     limiter.startSweep(500);
     expect(vi.getTimerCount()).toBe(1);
+
+    // Execute the sweep callback after entries expire.
+    vi.advanceTimersByTime(1_500);
+    expect(limiter.check("k1")).toBe(true);
 
     limiter.destroy();
     expect(vi.getTimerCount()).toBe(0);
