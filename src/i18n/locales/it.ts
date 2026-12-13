@@ -480,7 +480,7 @@ L'azione <b>non è reversibile</b>. Conferma per procedere.`,
     confirmButton: "🗑 Sì, elimina tutto",
     cancelButton: "✖ Annulla",
     activeSubscription: (contact: string) =>
-      `⛔ Hai un abbonamento a pagamento attivo. Scrivi a ${contact} per annullarlo, poi riesegui /delete_me.`,
+      `⛔ Il tuo account ha vecchi record di fatturazione che richiedono una verifica dell'operatore prima dell'eliminazione. Scrivi a ${contact} per rimuoverli, poi riesegui /delete_me.`,
     success: "✅ I tuoi dati sono stati eliminati. Grazie per aver usato il bot — arrivederci 👋",
     cancelled: "Eliminazione annullata. I dati non sono stati modificati.",
     failed: "❌ Eliminazione non riuscita. Contatta l'operatore.",

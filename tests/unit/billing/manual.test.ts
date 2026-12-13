@@ -3,11 +3,17 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mockFindOrCreateUserById = vi.fn();
 const mockFindUserByIdForUpdate = vi.fn();
 const mockUpdateUserBillingState = vi.fn();
-vi.mock("../../../src/db/repos/users.js", () => ({
-  findOrCreateUserById: (...args: unknown[]): unknown => mockFindOrCreateUserById(...args),
-  findUserByIdForUpdate: (...args: unknown[]): unknown => mockFindUserByIdForUpdate(...args),
-  updateUserBillingState: (...args: unknown[]): unknown => mockUpdateUserBillingState(...args),
-}));
+vi.mock("../../../src/db/repos/users.js", async () => {
+  const actual = await vi.importActual<typeof import("../../../src/db/repos/users.js")>(
+    "../../../src/db/repos/users.js",
+  );
+  return {
+    ...actual,
+    findOrCreateUserById: (...args: unknown[]): unknown => mockFindOrCreateUserById(...args),
+    findUserByIdForUpdate: (...args: unknown[]): unknown => mockFindUserByIdForUpdate(...args),
+    updateUserBillingState: (...args: unknown[]): unknown => mockUpdateUserBillingState(...args),
+  };
+});
 
 const mockFindManualBillingEventByUserAndPaymentReference = vi.fn();
 const mockFindOrCreateManualBillingEvent = vi.fn();
@@ -245,11 +251,47 @@ describe("grantManualUserPlan", () => {
     expect(mockUpdateUserBillingState).not.toHaveBeenCalled();
   });
 
-  it("reconciles a matching replay when the user still carries a legacy Stripe link", async () => {
+  it("refuses to reconcile a stale replay when the user carries a live legacy Stripe link", async () => {
+    mockFindUserByIdForUpdate.mockResolvedValue(
+      user({
+        planCode: "pro",
+        subscriptionStatus: "active",
+        stripeCustomerId: "cus_legacy",
+        stripeSubscriptionId: "sub_legacy",
+      }),
+    );
+    mockFindManualBillingEventByUserAndPaymentReference.mockResolvedValue({
+      id: "event-1",
+      telegramUserId: 123n,
+      planCode: "free",
+      subscriptionStatus: "free",
+      paidThroughAt: null,
+      paymentReference: "wise-old",
+      note: null,
+      keptStripeLink: false,
+      operatorSource: "cli",
+    });
+
+    const { db } = buildDb();
+    await expect(
+      grantManualUserPlan(db, {
+        telegramUserId: 123n,
+        planCode: "free",
+        subscriptionStatus: "free",
+        paidThroughAt: null,
+        paymentReference: "wise-old",
+        note: null,
+        operatorSource: "cli",
+      }),
+    ).resolves.toEqual({ ok: false, code: "payment_reference_conflict" });
+    expect(mockUpdateUserBillingState).not.toHaveBeenCalled();
+  });
+
+  it("reconciles a matching replay when a legacy Stripe link is already canceled", async () => {
     mockFindUserByIdForUpdate.mockResolvedValue(
       user({
         planCode: "business",
-        subscriptionStatus: "active",
+        subscriptionStatus: "canceled",
         stripeCustomerId: "cus_legacy",
       }),
     );

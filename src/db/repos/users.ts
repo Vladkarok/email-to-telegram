@@ -228,22 +228,6 @@ export async function updateUserBillingState(
   return user ?? null;
 }
 
-export async function updateUserPaidThroughAtIfLater(
-  db: Db,
-  id: bigint,
-  paidThroughAt: Date,
-): Promise<User | null> {
-  const [user] = await db
-    .update(users)
-    .set({
-      paidThroughAt: sql`case when ${users.paidThroughAt} is null or ${users.paidThroughAt} < ${paidThroughAt} then ${paidThroughAt} else ${users.paidThroughAt} end`,
-      updatedAt: new Date(),
-    })
-    .where(eq(users.id, id))
-    .returning();
-  return user ?? null;
-}
-
 export async function allowUser(db: Db, id: bigint): Promise<void> {
   await db.update(users).set({ isAllowed: true, updatedAt: new Date() }).where(eq(users.id, id));
 }

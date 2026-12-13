@@ -474,7 +474,7 @@ This action <b>cannot be undone</b>. Confirm to proceed.`,
     confirmButton: "🗑 Yes, delete everything",
     cancelButton: "✖ Cancel",
     activeSubscription: (contact: string) =>
-      `⛔ You have an active paid subscription. Message ${contact} to cancel it, then run /delete_me again.`,
+      `⛔ Your account has legacy billing records that need operator review before deletion. Message ${contact} to clear them, then run /delete_me again.`,
     success: "✅ Your data has been deleted. Thanks for using the bot — goodbye 👋",
     cancelled: "Deletion cancelled. Your data is unchanged.",
     failed: "❌ Deletion failed. Please contact the operator.",

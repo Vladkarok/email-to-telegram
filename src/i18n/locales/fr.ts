@@ -480,7 +480,7 @@ Cette action est <b>irréversible</b>. Confirmez pour continuer.`,
     confirmButton: "🗑 Oui, tout supprimer",
     cancelButton: "✖ Annuler",
     activeSubscription: (contact: string) =>
-      `⛔ Vous avez un abonnement payant actif. Écrivez à ${contact} pour l'annuler, puis relancez /delete_me.`,
+      `⛔ Votre compte contient d'anciens enregistrements de facturation qui doivent être vérifiés par l'opérateur avant suppression. Écrivez à ${contact} pour les effacer, puis relancez /delete_me.`,
     success: "✅ Vos données ont été supprimées. Merci d'avoir utilisé le bot — au revoir 👋",
     cancelled: "Suppression annulée. Vos données sont inchangées.",
     failed: "❌ Échec de la suppression. Veuillez contacter l'opérateur.",

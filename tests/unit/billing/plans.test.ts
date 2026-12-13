@@ -6,7 +6,6 @@ import {
   listPlanDefinitions,
   NON_FREE_PLAN_CODES,
   PLAN_CODES,
-  SELF_SERVE_PLAN_CODES,
 } from "../../../src/billing/plans.js";
 
 describe("billing plans", () => {
@@ -32,8 +31,7 @@ describe("billing plans", () => {
     expect(isPlanCode("__proto__")).toBe(false);
   });
 
-  it("separates self-serve and manual non-free plan codes", () => {
-    expect(SELF_SERVE_PLAN_CODES).toEqual(["personal", "pro", "team"]);
+  it("lists non-free plan codes", () => {
     expect(NON_FREE_PLAN_CODES).toEqual(["personal", "pro", "team", "business"]);
   });
 

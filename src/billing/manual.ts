@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 import {
   findOrCreateUserById,
   findUserByIdForUpdate,
+  hasLivePaidSubscription,
   updateUserBillingState,
 } from "../db/repos/users.js";
 import {
@@ -267,6 +268,11 @@ export async function grantManualUserPlan(
         }
         let reconciled = false;
         if (!userMatchesStoredEvent(user, existingEvent)) {
+          // Never let a stale payment-reference replay silently clear a live
+          // legacy Stripe linkage (which would bypass the /delete_me guard).
+          if (hasLivePaidSubscription(user)) {
+            return { ok: false, code: "payment_reference_conflict" };
+          }
           await updateUserBillingState(tx, input.telegramUserId, buildBillingPatch(input));
           reconciled = true;
         }
@@ -295,6 +301,9 @@ export async function grantManualUserPlan(
         }
         let reconciled = false;
         if (!userMatchesStoredEvent(user, event)) {
+          if (hasLivePaidSubscription(user)) {
+            return { ok: false, code: "payment_reference_conflict" };
+          }
           await updateUserBillingState(tx, input.telegramUserId, buildBillingPatch(input));
           reconciled = true;
         }

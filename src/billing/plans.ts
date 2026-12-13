@@ -133,11 +133,6 @@ const PLAN_DEFAULTS = {
 } as const satisfies Record<PlanCode, PlanDefinition>;
 
 export const PLAN_CODES = Object.keys(PLAN_DEFAULTS) as PlanCode[];
-export const SELF_SERVE_PLAN_CODES = [
-  "personal",
-  "pro",
-  "team",
-] as const satisfies readonly Exclude<PlanCode, "free" | "business">[];
 export const NON_FREE_PLAN_CODES = PLAN_CODES.filter((code) => code !== "free");
 
 export type PlanLimitOverrides = Partial<Record<PlanCode, Partial<PlanLimits>>>;
