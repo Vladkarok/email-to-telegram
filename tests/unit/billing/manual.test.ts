@@ -77,7 +77,6 @@ describe("grantManualUserPlan", () => {
       paidThroughAt,
       paymentReference: " wise-123 ",
       note: " paid by Wise ",
-      keptStripeLink: false,
       operatorSource: "cli",
       expectedUpdatedAt: "2026-05-18T10:00:00.000Z",
     });
@@ -108,7 +107,13 @@ describe("grantManualUserPlan", () => {
         paidThroughAt,
         stripeCustomerId: null,
         stripeSubscriptionId: null,
+        trialEndsAt: null,
+        currentPeriodStart: null,
+        currentPeriodEnd: null,
       }),
+    );
+    expect(mockFindOrCreateManualBillingEvent.mock.calls[0]?.[1]).not.toHaveProperty(
+      "keptStripeLink",
     );
     expect(mockRecordManualPlanGrant).toHaveBeenCalledWith("pro");
   });
@@ -134,7 +139,6 @@ describe("grantManualUserPlan", () => {
         paidThroughAt: new Date("2026-06-30T00:00:00.000Z"),
         paymentReference: "wise-123",
         note: null,
-        keptStripeLink: false,
         operatorSource: "cli",
       }),
     ).resolves.toEqual({ ok: false, code: "payment_reference_conflict" });
@@ -166,7 +170,6 @@ describe("grantManualUserPlan", () => {
       paidThroughAt,
       paymentReference: "wise-123",
       note: null,
-      keptStripeLink: false,
       operatorSource: "cli",
     });
 
@@ -186,7 +189,6 @@ describe("grantManualUserPlan", () => {
         paidThroughAt: new Date("2026-06-30T00:00:00.000Z"),
         paymentReference: "wise-123",
         note: null,
-        keptStripeLink: false,
         operatorSource: "cli",
         expectedUpdatedAt: "2026-05-18T09:59:00.000Z",
       }),
@@ -208,12 +210,78 @@ describe("grantManualUserPlan", () => {
         paidThroughAt: null,
         paymentReference: "",
         note: null,
-        keptStripeLink: false,
         operatorSource: "cli",
       }),
     ).resolves.toEqual({ ok: false, code: "paid_through_required" });
 
     expect(mockFindOrCreateUserById).not.toHaveBeenCalled();
     expect(mockFindOrCreateManualBillingEvent).not.toHaveBeenCalled();
+  });
+
+  it("rejects replaying a historical event that kept the Stripe link", async () => {
+    mockFindManualBillingEventByUserAndPaymentReference.mockResolvedValue({
+      id: "event-1",
+      telegramUserId: 123n,
+      planCode: "business",
+      subscriptionStatus: "active",
+      paidThroughAt: null,
+      paymentReference: "wise-123",
+      note: null,
+      keptStripeLink: true,
+    });
+
+    const { db } = buildDb();
+    await expect(
+      grantManualUserPlan(db, {
+        telegramUserId: 123n,
+        planCode: "business",
+        subscriptionStatus: "active",
+        paidThroughAt: null,
+        paymentReference: "wise-123",
+        note: null,
+        operatorSource: "cli",
+      }),
+    ).resolves.toEqual({ ok: false, code: "payment_reference_conflict" });
+    expect(mockUpdateUserBillingState).not.toHaveBeenCalled();
+  });
+
+  it("reconciles a matching replay when the user still carries a legacy Stripe link", async () => {
+    mockFindUserByIdForUpdate.mockResolvedValue(
+      user({
+        planCode: "business",
+        subscriptionStatus: "active",
+        stripeCustomerId: "cus_legacy",
+      }),
+    );
+    mockFindManualBillingEventByUserAndPaymentReference.mockResolvedValue({
+      id: "event-1",
+      telegramUserId: 123n,
+      planCode: "business",
+      subscriptionStatus: "active",
+      paidThroughAt: null,
+      paymentReference: "wise-123",
+      note: null,
+      keptStripeLink: false,
+      operatorSource: "cli",
+    });
+
+    const { db } = buildDb();
+    const result = await grantManualUserPlan(db, {
+      telegramUserId: 123n,
+      planCode: "business",
+      subscriptionStatus: "active",
+      paidThroughAt: null,
+      paymentReference: "wise-123",
+      note: null,
+      operatorSource: "cli",
+    });
+
+    expect(result).toMatchObject({ ok: true, idempotent: true, reconciled: true });
+    expect(result).not.toHaveProperty("keptStripeLink");
+    expect(mockUpdateUserBillingState).toHaveBeenCalledWith(
+      expect.anything(),
+      123n,
+      expect.objectContaining({ stripeCustomerId: null, stripeSubscriptionId: null }),
+    );
   });
 });

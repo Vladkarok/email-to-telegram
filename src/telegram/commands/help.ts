@@ -1,7 +1,7 @@
 import type { Context } from "grammy";
 import { settingsHelpText, safetyDisclaimerText } from "../renderModeGuidance.js";
 import { loadConfig } from "../../config.js";
-import { isSelfServeBillingEnabled, resolveSupportContact } from "../../billing/selfServe.js";
+import { resolveSupportContact } from "../../billing/selfServe.js";
 import { getDb } from "../../db/client.js";
 import { getMessages, resolveLocale, type Messages } from "../../i18n/index.js";
 import { escapeHtml } from "../../utils/html.js";
@@ -27,12 +27,11 @@ export async function helpHandler(ctx: Context): Promise<void> {
 }
 
 /**
- * Stripe self-serve lists the purchase commands. Donation mode sells nothing,
- * so it lists plan/usage commands and names the operator for higher limits,
- * the same line the quota notices use. Anything else shows no billing section.
+ * Donation mode sells nothing, so it lists plan/usage commands and names the
+ * operator for higher limits, the same line the quota notices use. Anything
+ * else shows no billing section.
  */
 function billingHelpSection(config: ReturnType<typeof loadConfig>, messages: Messages): string {
-  if (isSelfServeBillingEnabled(config)) return messages.help.billingStripe;
   if (config.appMode === "hosted" && config.billingProvider === "donation") {
     const contact = escapeHtml(resolveSupportContact(config));
     return `${messages.help.billingManual}\n${messages.quotaNotice.higherLimitsContact(contact)}`;

@@ -54,12 +54,6 @@ export const en = {
   help: {
     support: (contact: string, issuesUrl: string) =>
       `Problems or ideas? Message ${contact} or open an issue: ${issuesUrl}`,
-    billingStripe: `<b>Billing (hosted only)</b>
-/billing — account billing status with Upgrade and Manage Billing buttons
-/plan — show your current plan and limits
-/usage — show this month's accepted/delivered/failed/rejected counts and quotas
-/upgrade — choose a plan and get a Stripe checkout link
-/portal — open the Stripe billing portal to manage your subscription`,
     billingManual: `<b>Plan and usage</b>
 /billing — account plan and quota status
 /plan — show your current plan and limits
@@ -159,8 +153,6 @@ ${safetyNotes}
     deliveringTo: (chatTitle: string) => `\nDelivering to: <b>${chatTitle}</b>`,
     aliasLimitReached: (used: number | undefined, limit: number, more: string) =>
       `📦 Plan limit reached: ${used ?? limit}/${limit} aliases used. ${more}`,
-    aliasLimitUpgrade: "Upgrade to create more aliases.",
-    upgradePlanButton: "⬆️ Upgrade Plan",
     cancelledToast: "Cancelled.",
     invalidAllowFormat:
       "❌ Invalid format. Use a domain (e.g. <code>github.com</code>) or email (e.g. <code>user@example.com</code>).",
@@ -401,9 +393,7 @@ Examples:
       `⛔ <code>${address}</code> is not attached to an active hosted account.`,
     limitReached: (address: string, used: number | undefined, limit: number, more: string) =>
       `📦 Plan limit reached for <code>${address}</code>: ${used ?? limit}/${limit} allow rules used. ${more}`,
-    limitUpgrade: "Upgrade to add more.",
     createUnavailable: "❌ Allow rule creation is not available right now. Please try again later.",
-    upgradePlanButton: "⬆️ Upgrade Plan",
     addRulePrompt: (fullAddress: string) =>
       `📋 Add allow rule for <code>${fullAddress}</code>\n\nA rule matches the address in the email's From line. A domain rule covers that exact domain only: <code>github.com</code> does not cover <code>mail.github.com</code>. Tap a quick pick, or send a domain (e.g. <code>github.com</code>) or email (e.g. <code>user@example.com</code>).`,
     addingToast: "Adding…",
@@ -424,38 +414,6 @@ Examples:
     cancelledToast: "Cancelled.",
     emptyInput: "❌ Label cannot be empty. Try again or tap Cancel.",
   },
-  portal: {
-    selfHosted:
-      "ℹ️ Billing is not enabled in self-hosted mode. /portal is only available on the hosted service.",
-    forbidden: "❌ Billing management requires an active hosted account.",
-    noCustomer:
-      "ℹ️ You don't have an active billing account yet.\n\nUse /upgrade to choose a plan and start a subscription.\n\n<b>Choose a plan:</b>",
-    text: "<b>🧾 Billing Portal</b>\n\nTap below to manage your subscription, view invoices, or update payment details. This link expires in 5 minutes.",
-    openButton: "Open Billing Portal →",
-    unavailable: "❌ Unable to open the billing portal. Please try again shortly.",
-  },
-  upgrade: {
-    selfHosted:
-      "ℹ️ Billing is not enabled in self-hosted mode. /upgrade is only available on the hosted service.",
-    forbidden: "❌ Billing changes require an active hosted account.",
-    header: "<b>⬆️ Upgrade your plan</b>\n\nSelect a plan to start your upgrade:",
-    invalidPlan: "❌ Invalid plan selection.",
-    loadFailed: "❌ Unable to load upgrade options. Please try again shortly.",
-    checkoutFailed: "❌ Unable to create checkout session. Please try again shortly.",
-    activeSubscriptionConflict:
-      "You already have an active subscription. Use /portal to manage it.",
-    checkoutText: (label: string) =>
-      `<b>⬆️ ${label}</b>\n\nTap the button below to complete your upgrade. This link expires in 30 minutes.`,
-    completeButton: "Complete Checkout →",
-    planLabels: {
-      personal_monthly: "Personal — Monthly",
-      personal_yearly: "Personal — Yearly",
-      pro_monthly: "Pro — Monthly",
-      pro_yearly: "Pro — Yearly",
-      team_monthly: "Team — Monthly",
-      team_yearly: "Team — Yearly",
-    },
-  },
   billingCommands: {
     planSelfHosted:
       "ℹ️ Billing is not enabled in self-hosted mode. /plan is only available on the hosted service.",
@@ -465,9 +423,6 @@ Examples:
       "ℹ️ Billing is not enabled in self-hosted mode. /billing is only available on the hosted service.",
     usageUnavailable: "❌ Usage data is temporarily unavailable. Please try again shortly.",
     billingUnavailable: "❌ Billing data is temporarily unavailable. Please try again shortly.",
-    upgradeButton: "⬆️ Upgrade",
-    manageBillingButton: "🧾 Manage Billing",
-    manualBillingAlert: "Plans are not sold on this instance — run /upgrade for details.",
     manualBilling: (contact: string) =>
       `ℹ️ Self-serve payments are unavailable on your account.\n\n` +
       `Your plan is managed personally by the operator — contact ${contact} to upgrade, renew, cancel, or ask billing questions.`,
@@ -518,8 +473,8 @@ This will permanently remove:
 This action <b>cannot be undone</b>. Confirm to proceed.`,
     confirmButton: "🗑 Yes, delete everything",
     cancelButton: "✖ Cancel",
-    activeSubscription:
-      "⛔ You have an active paid subscription. Cancel it first via /portal, then run /delete_me again.",
+    activeSubscription: (contact: string) =>
+      `⛔ You have an active paid subscription. Message ${contact} to cancel it, then run /delete_me again.`,
     success: "✅ Your data has been deleted. Thanks for using the bot — goodbye 👋",
     cancelled: "Deletion cancelled. Your data is unchanged.",
     failed: "❌ Deletion failed. Please contact the operator.",
@@ -611,7 +566,6 @@ This action <b>cannot be undone</b>. Confirm to proceed.`,
     turnedOffToast: "Notices about rejected senders are off. Turn them back on in /settings.",
   },
   quotaNotice: {
-    higherLimitsUpgrade: "Use /upgrade for higher limits.",
     higherLimitsContact: (contact: string) => `Need higher limits? Message ${contact}.`,
     monthlyEmailLimit: (planName: string, limit: number, higherLimits: string) =>
       `⚠️ <b>Your inbox reached the ${planName} plan's monthly limit of ${limit} emails.</b>\n` +

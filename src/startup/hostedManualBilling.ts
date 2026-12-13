@@ -35,7 +35,6 @@ export function buildManualBillingUserInput(startup: StartupOptions): GrantManua
     paidThroughAt: startup.manualPaidThroughAt,
     paymentReference: startup.manualPaymentReference,
     note: startup.manualNote,
-    keptStripeLink: startup.manualKeepStripeLink,
     operatorSource: "cli",
   };
 }

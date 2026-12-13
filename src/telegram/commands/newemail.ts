@@ -1,16 +1,10 @@
 import { InlineKeyboard } from "grammy";
-import {
-  CB_BILLING_UPGRADE,
-  CB_ADD_RULE,
-  CB_SKIP_ALIAS,
-  CB_NEW_CANCEL,
-  CB_QUICK_ALLOW_RULES,
-} from "../callbacks.js";
+import { CB_ADD_RULE, CB_SKIP_ALIAS, CB_NEW_CANCEL, CB_QUICK_ALLOW_RULES } from "../callbacks.js";
 import type { CommandContext, Context } from "grammy";
 import { getDb } from "../../db/client.js";
 import { findChatById } from "../../db/repos/chats.js";
 import { loadConfig } from "../../config.js";
-import { limitReplyUpsell } from "../../billing/selfServe.js";
+import { higherLimitsContactLine } from "../../billing/selfServe.js";
 import { hasActiveHostedUser, type LimitResult } from "../../billing/limits.js";
 import { afterRejection, clearPromptEnded, setPending, type PendingNewEmail } from "../session.js";
 import { canManageChat } from "../authorization.js";
@@ -279,21 +273,12 @@ async function replyForAliasLimitFailure(ctx: Context, limit: LimitResult): Prom
 
   if (limit.code === "alias_limit") {
     const messages = getMessages(await resolveLocale(ctx, getDb()));
-    const { upgrade, contactLine } = limitReplyUpsell(loadConfig(), messages);
     const text = messages.newemail.aliasLimitReached(
       limit.used,
       limit.limit ?? 0,
-      upgrade ? messages.newemail.aliasLimitUpgrade : contactLine,
+      higherLimitsContactLine(loadConfig(), messages),
     );
-    await ctx.reply(text, {
-      parse_mode: "HTML",
-      ...(upgrade && {
-        reply_markup: new InlineKeyboard().text(
-          messages.newemail.upgradePlanButton,
-          CB_BILLING_UPGRADE,
-        ),
-      }),
-    });
+    await ctx.reply(text, { parse_mode: "HTML" });
     return;
   }
 

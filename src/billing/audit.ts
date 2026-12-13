@@ -32,7 +32,6 @@ export interface RedactedBillingLog {
   paidThroughAt: string | null;
   paymentReferencePresent: boolean;
   notePresent: boolean;
-  keptStripeLink: boolean;
   manualBillingEventId: string;
   operatorSource: string;
 }
@@ -53,7 +52,6 @@ export function redactManualBillingForLog(
     paidThroughAt: summary.paidThroughAt,
     paymentReferencePresent: summary.paymentReference != null && summary.paymentReference !== "",
     notePresent: summary.note != null && summary.note !== "",
-    keptStripeLink: summary.keptStripeLink,
     manualBillingEventId: summary.manualBillingEventId,
     operatorSource: summary.operatorSource ?? "cli",
   };

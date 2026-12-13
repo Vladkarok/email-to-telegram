@@ -159,7 +159,6 @@ function makeGrantSuccess(overrides: Record<string, unknown> = {}): Record<strin
     paidThroughAt: "2026-12-31T00:00:00.000Z",
     paymentReference: null,
     note: null,
-    keptStripeLink: false,
     manualBillingEventId: "evt-1",
     operatorSource: "admin:abcdef1234567890",
     ...overrides,
@@ -1122,63 +1121,24 @@ describe("admin billing mutations", () => {
     expect(mockGrantManualUserPlan).not.toHaveBeenCalled();
   });
 
-  it("rejects malformed keep_stripe_link=1 instead of silently clearing Stripe link", async () => {
+  it("ignores a keep_stripe_link field from a stale form: grants always clear the link", async () => {
     const app = await buildApp();
     const cookie = await loginSession(app);
-    const csrf = await getCsrfToken(app, cookie);
+    const { csrf, userVersion } = await getCsrfAndVersion(app, cookie);
 
     mockFindUserById.mockResolvedValue(MOCK_USER);
+    mockGrantManualUserPlan.mockResolvedValue(makeGrantSuccess());
 
     const res = await app.inject({
       method: "POST",
       url: `/admin/users/${USER_ID}/billing`,
       headers: { "content-type": "application/x-www-form-urlencoded", cookie },
-      payload: `_csrf=${csrf}&plan=business&status=active&payment_reference=ref-001&keep_stripe_link=1`,
+      payload: `_csrf=${csrf}&_user_version=${encodeURIComponent(userVersion)}&plan=business&status=active&payment_reference=ref-001&keep_stripe_link=on`,
     });
 
-    expect(res.statusCode).toBe(200);
-    expect(res.body).toContain("unexpected value for keep_stripe_link");
-    expect(mockGrantManualUserPlan).not.toHaveBeenCalled();
-  });
-
-  it("rejects duplicate keep_stripe_link fields instead of silently clearing Stripe link", async () => {
-    const app = await buildApp();
-    const cookie = await loginSession(app);
-    const csrf = await getCsrfToken(app, cookie);
-
-    mockFindUserById.mockResolvedValue(MOCK_USER);
-
-    const res = await app.inject({
-      method: "POST",
-      url: `/admin/users/${USER_ID}/billing`,
-      headers: { "content-type": "application/x-www-form-urlencoded", cookie },
-      payload: `_csrf=${csrf}&plan=business&status=active&payment_reference=ref-001&keep_stripe_link=on&keep_stripe_link=on`,
-    });
-
-    expect(res.statusCode).toBe(200);
-    expect(res.body).toContain("duplicate form fields");
-    expect(mockGrantManualUserPlan).not.toHaveBeenCalled();
-  });
-
-  it("preserves keep_stripe_link=checked state on validation error re-render", async () => {
-    const app = await buildApp();
-    const cookie = await loginSession(app);
-    const csrf = await getCsrfToken(app, cookie);
-
-    mockFindUserById.mockResolvedValue(MOCK_USER);
-
-    // Submit with keep_stripe_link=on but trigger a validation error (missing payment_reference)
-    const res = await app.inject({
-      method: "POST",
-      url: `/admin/users/${USER_ID}/billing`,
-      headers: { "content-type": "application/x-www-form-urlencoded", cookie },
-      payload: `_csrf=${csrf}&plan=business&status=active&paid_through=2026-12-31&keep_stripe_link=on`,
-    });
-
-    expect(res.statusCode).toBe(200);
-    expect(res.body).toContain("Payment reference is required");
-    // Checkbox should be rendered as checked to avoid accidental Stripe-link loss on retry
-    expect(res.body).toContain('name="keep_stripe_link" checked');
+    expect(res.statusCode).toBe(302);
+    const callArgs = mockGrantManualUserPlan.mock.calls[0][1] as Record<string, unknown>;
+    expect(callArgs).not.toHaveProperty("keptStripeLink");
   });
 
   it("preserves submitted plan, status, paid_through, payment_reference, note on validation error re-render", async () => {
@@ -1207,39 +1167,18 @@ describe("admin billing mutations", () => {
     expect(res.body).toContain("my note");
   });
 
-  it("renders keep_stripe_link unchecked on error re-render when not submitted", async () => {
-    const app = await buildApp();
-    const cookie = await loginSession(app);
-    const csrf = await getCsrfToken(app, cookie);
-
-    mockFindUserById.mockResolvedValue(MOCK_USER);
-
-    const res = await app.inject({
-      method: "POST",
-      url: `/admin/users/${USER_ID}/billing`,
-      headers: { "content-type": "application/x-www-form-urlencoded", cookie },
-      payload: `_csrf=${csrf}&plan=pro&status=active&paid_through=2026-12-31`,
-    });
-
-    expect(res.statusCode).toBe(200);
-    expect(res.body).toContain("Payment reference is required");
-    // Checkbox must NOT be checked when it was not submitted
-    expect(res.body).not.toContain('name="keep_stripe_link" checked');
-  });
-
-  it("defaults keep_stripe_link checkbox to checked only for business plan with Stripe IDs", async () => {
+  it("warns that a grant clears a legacy Stripe link, with no keep-link checkbox", async () => {
     const app = await buildApp();
     const cookie = await loginSession(app);
 
-    const bizOrgWithStripe = {
+    mockFindUserById.mockResolvedValueOnce({
       ...MOCK_USER,
       planCode: "business",
       subscriptionStatus: "active",
       paidThroughAt: null,
       stripeCustomerId: "cus_abc123",
       stripeSubscriptionId: "sub_xyz",
-    };
-    mockFindUserById.mockResolvedValueOnce(bizOrgWithStripe);
+    });
 
     const res = await app.inject({
       method: "GET",
@@ -1248,33 +1187,12 @@ describe("admin billing mutations", () => {
     });
 
     expect(res.statusCode).toBe(200);
-    expect(res.body).toContain('name="keep_stripe_link" checked');
-    expect(res.body).toContain("current: ");
+    expect(res.body).not.toContain("keep_stripe_link");
+    expect(res.body).toContain("<dt>Legacy Stripe Link</dt><dd>linked</dd>");
+    expect(res.body).toContain("Applying a plan clears it");
   });
 
-  it("defaults keep_stripe_link checkbox to unchecked for non-business plan with Stripe IDs", async () => {
-    const app = await buildApp();
-    const cookie = await loginSession(app);
-
-    const nonBizOrgWithStripe = {
-      ...MOCK_USER, // planCode: "personal"
-      stripeCustomerId: "cus_abc123",
-      stripeSubscriptionId: "sub_xyz",
-    };
-    mockFindUserById.mockResolvedValueOnce(nonBizOrgWithStripe);
-
-    const res = await app.inject({
-      method: "GET",
-      url: `/admin/users/${USER_ID}`,
-      headers: { cookie },
-    });
-
-    expect(res.statusCode).toBe(200);
-    expect(res.body).not.toContain('name="keep_stripe_link" checked');
-    expect(res.body).toContain("current: ");
-  });
-
-  it("defaults keep_stripe_link checkbox to unchecked when org has no Stripe IDs", async () => {
+  it("shows no legacy Stripe notice when the user has no Stripe ids", async () => {
     const app = await buildApp();
     const cookie = await loginSession(app);
 
@@ -1287,10 +1205,11 @@ describe("admin billing mutations", () => {
     });
 
     expect(res.statusCode).toBe(200);
-    expect(res.body).not.toContain('name="keep_stripe_link" checked');
+    expect(res.body).not.toContain("keep_stripe_link");
+    expect(res.body).not.toContain("Applying a plan clears it");
   });
 
-  it("renders Stripe-managed status as a disabled selected option in billing form", async () => {
+  it("renders a legacy Stripe status as a disabled selected option in billing form", async () => {
     const app = await buildApp();
     const cookie = await loginSession(app);
 
@@ -1307,7 +1226,7 @@ describe("admin billing mutations", () => {
     });
 
     expect(res.statusCode).toBe(200);
-    // Current Stripe-managed status shown as a disabled read-only option
+    // A status left by the retired Stripe integration is shown read-only
     expect(res.body).toContain('value="past_due" selected disabled');
     // Manual-edit options still present
     expect(res.body).toContain('value="active"');
@@ -1351,27 +1270,6 @@ describe("admin billing mutations", () => {
 
     expect(res.statusCode).toBe(200);
     expect(res.body).toContain("updated since this page was loaded");
-  });
-
-  it("concurrent_update re-render does not preserve submitted keep_stripe_link", async () => {
-    const app = await buildApp();
-    const cookie = await loginSession(app);
-    const { csrf, userVersion } = await getCsrfAndVersion(app, cookie);
-
-    mockGrantManualUserPlan.mockResolvedValue({ ok: false, code: "concurrent_update" });
-    mockFindUserById.mockResolvedValue(MOCK_USER);
-
-    const res = await app.inject({
-      method: "POST",
-      url: `/admin/users/${USER_ID}/billing`,
-      headers: { "content-type": "application/x-www-form-urlencoded", cookie },
-      payload: `_csrf=${csrf}&_user_version=${encodeURIComponent(userVersion)}&plan=business&status=active&payment_reference=wise-test-001&keep_stripe_link=on`,
-    });
-
-    expect(res.statusCode).toBe(200);
-    expect(res.body).toContain("updated since this page was loaded");
-    // Must NOT preserve submitted checkbox — the user must reload to see current org state first.
-    expect(res.body).not.toContain('name="keep_stripe_link" checked');
   });
 
   it("concurrent_update re-render shows org state, not submitted plan/payment_reference", async () => {

@@ -12,7 +12,7 @@ import { DEFAULT_LOCALE, getMessages, normalizeLocale } from "../i18n/index.js";
 import { getLogger } from "../utils/logger.js";
 import { loadConfig } from "../config.js";
 import type { Messages } from "../i18n/index.js";
-import { limitReplyUpsell } from "./selfServe.js";
+import { higherLimitsContactLine } from "./selfServe.js";
 
 type Db = NodePgDatabase<typeof schema>;
 
@@ -20,14 +20,12 @@ type Db = NodePgDatabase<typeof schema>;
 export const APPROACHING_LIMIT_THRESHOLD = 0.8;
 
 /**
- * The "how to get more" line of every quota notice: /upgrade only where plans
- * are sold self-serve. Anywhere else, donation mode included (donations are
- * gifts, the legal basis of the model), it names the operator contact, as the
- * limit replies do.
+ * The "how to get more" line of every quota notice. Plans are not sold
+ * self-serve, so it names the operator contact (donation mode included:
+ * donations are gifts, the legal basis of the model), as the limit replies do.
  */
 function higherLimitsLine(messages: Messages): string {
-  const { upgrade, contactLine } = limitReplyUpsell(loadConfig(), messages);
-  return upgrade ? messages.quotaNotice.higherLimitsUpgrade : contactLine;
+  return higherLimitsContactLine(loadConfig(), messages);
 }
 
 /**

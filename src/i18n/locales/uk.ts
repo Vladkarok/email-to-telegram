@@ -63,12 +63,6 @@ export const uk = {
   help: {
     support: (contact: string, issuesUrl: string) =>
       `Проблеми чи ідеї? Напишіть ${contact} або відкрийте issue: ${issuesUrl}`,
-    billingStripe: `<b>Білінг (лише hosted)</b>
-/billing — статус білінгу акаунта з кнопками оновлення плану та керування білінгом
-/plan — показати поточний план і ліміти
-/usage — показати прийняті/доставлені/невдалі/відхилені листи та квоти за місяць
-/upgrade — обрати план і отримати посилання Stripe Checkout
-/portal — відкрити Stripe billing portal для керування підпискою`,
     billingManual: `<b>План і використання</b>
 /billing — план акаунта та статус квот
 /plan — показати поточний план і ліміти
@@ -170,8 +164,6 @@ ${safetyNotes}
     deliveringTo: (chatTitle: string) => `\nДоставка в: <b>${chatTitle}</b>`,
     aliasLimitReached: (used: number | undefined, limit: number, more: string) =>
       `📦 Досягнуто ліміт плану: використано аліасів ${used ?? limit}/${limit}. ${more}`,
-    aliasLimitUpgrade: "Оновіть план, щоб створити більше аліасів.",
-    upgradePlanButton: "⬆️ Оновити план",
     cancelledToast: "Скасовано.",
     invalidAllowFormat:
       "❌ Невірний формат. Введіть домен (наприклад <code>github.com</code>) або email (наприклад <code>user@example.com</code>).",
@@ -409,9 +401,7 @@ ${safetyNotes}
       `⛔ <code>${address}</code> не прив'язаний до активного hosted-акаунта.`,
     limitReached: (address: string, used: number | undefined, limit: number, more: string) =>
       `📦 Досягнуто ліміт плану для <code>${address}</code>: ${used ?? limit}/${limit} allow rules. ${more}`,
-    limitUpgrade: "Оновіть план, щоб додати більше.",
     createUnavailable: "❌ Створення allow rules зараз недоступне. Спробуйте пізніше.",
-    upgradePlanButton: "⬆️ Оновити план",
     addRulePrompt: (fullAddress: string) =>
       `📋 Додати allow rule для <code>${fullAddress}</code>\n\nПравило звіряється з адресою в полі From листа. Правило для домену охоплює лише цей точний домен: <code>github.com</code> не охоплює <code>mail.github.com</code>. Натисніть швидкий варіант або надішліть домен (наприклад <code>github.com</code>) чи email (наприклад <code>user@example.com</code>).`,
     addingToast: "Додаю…",
@@ -432,38 +422,6 @@ ${safetyNotes}
     cancelledToast: "Скасовано.",
     emptyInput: "❌ Мітка не може бути порожньою. Спробуйте ще раз або натисніть Скасувати.",
   },
-  portal: {
-    selfHosted:
-      "ℹ️ Білінг не увімкнено в self-hosted режимі. /portal доступна лише в hosted-сервісі.",
-    forbidden: "❌ Керування білінгом доступне лише для активного hosted-акаунта.",
-    noCustomer:
-      "ℹ️ У вас ще немає активного білінгового акаунта.\n\nВикористайте /upgrade, щоб обрати план і почати підписку.\n\n<b>Оберіть план:</b>",
-    text: "<b>🧾 Білінг-портал</b>\n\nНатисніть нижче, щоб керувати підпискою, переглянути рахунки або оновити платіжні реквізити. Це посилання діє 5 хвилин.",
-    openButton: "Відкрити білінг-портал →",
-    unavailable: "❌ Не вдалося відкрити білінг-портал. Спробуйте трохи пізніше.",
-  },
-  upgrade: {
-    selfHosted:
-      "ℹ️ Білінг не увімкнено в self-hosted режимі. /upgrade доступна лише в hosted-сервісі.",
-    forbidden: "❌ Зміни білінгу доступні лише для активного hosted-акаунта.",
-    header: "<b>⬆️ Оновіть свій план</b>\n\nОберіть план, щоб почати оновлення:",
-    invalidPlan: "❌ Невірний вибір плану.",
-    loadFailed: "❌ Не вдалося завантажити опції оновлення. Спробуйте трохи пізніше.",
-    checkoutFailed: "❌ Не вдалося створити сесію Checkout. Спробуйте трохи пізніше.",
-    activeSubscriptionConflict:
-      "У вас уже є активна підписка. Використайте /portal, щоб керувати нею.",
-    checkoutText: (label: string) =>
-      `<b>⬆️ ${label}</b>\n\nНатисніть кнопку нижче, щоб завершити оновлення. Посилання діє 30 хвилин.`,
-    completeButton: "Завершити оплату →",
-    planLabels: {
-      personal_monthly: "Personal — Monthly",
-      personal_yearly: "Personal — Yearly",
-      pro_monthly: "Pro — Monthly",
-      pro_yearly: "Pro — Yearly",
-      team_monthly: "Team — Monthly",
-      team_yearly: "Team — Yearly",
-    },
-  },
   billingCommands: {
     planSelfHosted:
       "ℹ️ Білінг не увімкнено в self-hosted режимі. /plan доступна лише в hosted-сервісі.",
@@ -473,9 +431,6 @@ ${safetyNotes}
       "ℹ️ Білінг не увімкнено в self-hosted режимі. /billing доступна лише в hosted-сервісі.",
     usageUnavailable: "❌ Дані використання тимчасово недоступні. Спробуйте трохи пізніше.",
     billingUnavailable: "❌ Дані білінгу тимчасово недоступні. Спробуйте трохи пізніше.",
-    upgradeButton: "⬆️ Оновити",
-    manageBillingButton: "🧾 Керувати білінгом",
-    manualBillingAlert: "Підписки на цьому сервері не продаються — деталі за командою /upgrade.",
     manualBilling: (contact: string) =>
       `ℹ️ Self-serve платежі недоступні для вашого акаунта.\n\n` +
       `Вашим планом особисто керує оператор — зверніться до ${contact}, щоб оновити, продовжити, скасувати план або поставити питання щодо білінгу.`,
@@ -526,8 +481,8 @@ ${policyUrl ? `Повна політика: ${policyUrl}\n` : ""}${supportContac
 Цю дію <b>неможливо скасувати</b>. Підтвердіть, щоб продовжити.`,
     confirmButton: "🗑 Так, видалити все",
     cancelButton: "✖ Скасувати",
-    activeSubscription:
-      "⛔ У вас активна платна підписка. Спочатку скасуйте її через /portal, потім знову виконайте /delete_me.",
+    activeSubscription: (contact: string) =>
+      `⛔ У вас активна платна підписка. Напишіть ${contact}, щоб її скасувати, потім знову виконайте /delete_me.`,
     success: "✅ Ваші дані видалено. Дякуємо за використання бота — до зустрічі 👋",
     cancelled: "Видалення скасовано. Дані не змінено.",
     failed: "❌ Не вдалося видалити. Зверніться до оператора.",
@@ -620,7 +575,6 @@ ${policyUrl ? `Повна політика: ${policyUrl}\n` : ""}${supportContac
       "Сповіщення про відхилених відправників вимкнено. Увімкнути їх знову можна в /settings.",
   },
   quotaNotice: {
-    higherLimitsUpgrade: "Скористайтеся /upgrade, щоб отримати вищі ліміти.",
     higherLimitsContact: (contact: string) => `Потрібні вищі ліміти? Напишіть ${contact}.`,
     monthlyEmailLimit: (planName: string, limit: number, higherLimits: string) =>
       `⚠️ <b>Ваша скринька досягла місячного ліміту плану ${planName} — ${limit} листів.</b>\n` +

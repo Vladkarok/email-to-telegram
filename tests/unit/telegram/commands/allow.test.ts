@@ -6,9 +6,9 @@ vi.mock("../../../../src/db/client.js", () => ({ getDb: vi.fn(() => ({})) }));
 
 vi.mock("../../../../src/config.js", () => ({ loadConfig: (): unknown => ({}) }));
 
-const mockLimitReplyUpsell = vi.fn();
+const mockHigherLimitsContactLine = vi.fn();
 vi.mock("../../../../src/billing/selfServe.js", () => ({
-  limitReplyUpsell: (...args: unknown[]): unknown => mockLimitReplyUpsell(...args),
+  higherLimitsContactLine: (...args: unknown[]): unknown => mockHigherLimitsContactLine(...args),
 }));
 
 const mockFindAliasByLocalPartAnyDomain = vi.fn();
@@ -192,40 +192,12 @@ describe("/allow command", () => {
       ]);
     });
 
-    it("the allow-rule limit offers an upgrade", async () => {
+    it("the allow-rule limit names the operator, with no upgrade button", async () => {
       mockAddAllowRuleForOwner.mockResolvedValueOnce({
         kind: "limit",
         limit: { ok: false, code: "allow_rule_limit", limit: 10, used: 10 },
       });
-      mockLimitReplyUpsell.mockReturnValueOnce({ upgrade: true, contactLine: "unused" });
-      const ctx = createMockCtx({ commandMatch: "add alerts-ab12cd github.com" });
-
-      await allowHandler(ctx);
-
-      const [text, opts] = (ctx.reply as ReturnType<typeof vi.fn>).mock.calls[0] as [
-        string,
-        { parse_mode: string; reply_markup: { inline_keyboard: unknown[][] } },
-      ];
-      expect(text).toBe(
-        en.allowCommand.limitReached(
-          "alerts-ab12cd@tgmail.example.com",
-          10,
-          10,
-          en.allowCommand.limitUpgrade,
-        ),
-      );
-      expect(opts.parse_mode).toBe("HTML");
-      expect(opts.reply_markup.inline_keyboard).toEqual([
-        [{ text: en.allowCommand.upgradePlanButton, callback_data: "bill:upgrade" }],
-      ]);
-    });
-
-    it("the allow-rule limit names the operator, with no upgrade, where plans are not sold", async () => {
-      mockAddAllowRuleForOwner.mockResolvedValueOnce({
-        kind: "limit",
-        limit: { ok: false, code: "allow_rule_limit", limit: 10, used: 10 },
-      });
-      mockLimitReplyUpsell.mockReturnValueOnce({ upgrade: false, contactLine: "Ask @op." });
+      mockHigherLimitsContactLine.mockReturnValueOnce("Ask @op.");
       const ctx = createMockCtx({ commandMatch: "add alerts-ab12cd github.com" });
 
       await allowHandler(ctx);

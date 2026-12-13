@@ -203,25 +203,6 @@ export async function findUserByIdForUpdate(db: Db, id: bigint): Promise<User | 
   return user ?? null;
 }
 
-export async function findUserByStripeCustomerId(
-  db: Db,
-  stripeCustomerId: string,
-): Promise<User | null> {
-  const [user] = await db.select().from(users).where(eq(users.stripeCustomerId, stripeCustomerId));
-  return user ?? null;
-}
-
-export async function findUserByStripeSubscriptionId(
-  db: Db,
-  stripeSubscriptionId: string,
-): Promise<User | null> {
-  const [user] = await db
-    .select()
-    .from(users)
-    .where(eq(users.stripeSubscriptionId, stripeSubscriptionId));
-  return user ?? null;
-}
-
 export async function updateUserBillingState(
   db: Db,
   id: bigint,
@@ -408,15 +389,15 @@ export async function getUserDeletionSummary(db: Db, userId: bigint): Promise<Us
 }
 
 /**
- * True iff the user has any Stripe billing linkage that would be orphaned by
- * deleting the user row. Deletion must be refused until the user clears this
- * state via /portal — otherwise later Stripe webhook events arrive with no
- * matching user/customer/subscription row.
+ * True iff the user still carries Stripe linkage from the retired self-serve
+ * billing integration with a non-terminal status. The app can no longer
+ * cancel that subscription, so self-service deletion is refused until the
+ * operator cancels it in Stripe and clears the link (a manual plan grant
+ * clears it); deleting first would leave a subscription billing a user who
+ * no longer exists here.
  *
- * We block on EITHER a customer id or a subscription id whose status is not
- * terminal. A customer id with status=free is still blocked: checkout creation
- * stores stripeCustomerId before Stripe returns a subscription/webhook, so that
- * state can represent an open checkout session.
+ * Either id blocks: checkout stored the customer id before Stripe confirmed a
+ * subscription, so a customer id with status=free may still be live.
  */
 export function hasLivePaidSubscription(user: User): boolean {
   const TERMINAL_STATUSES = new Set(["canceled", "incomplete_expired"]);

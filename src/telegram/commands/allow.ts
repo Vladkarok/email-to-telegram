@@ -1,9 +1,7 @@
-import { InlineKeyboard } from "grammy";
 import type { CommandContext, Context } from "grammy";
-import { CB_BILLING_UPGRADE } from "../callbacks.js";
 import { loadConfig } from "../../config.js";
 import { bounceAwaitsResend } from "../../db/repos/aliasActivation.js";
-import { limitReplyUpsell } from "../../billing/selfServe.js";
+import { higherLimitsContactLine } from "../../billing/selfServe.js";
 import { getDb } from "../../db/client.js";
 import type { EmailAddress } from "../../db/schema.js";
 import { removeAllowRule, listAllowRules } from "../../db/repos/allowRules.js";
@@ -161,23 +159,14 @@ export async function replyForAllowRuleLimitFailure(
   }
 
   if (limit.code === "allow_rule_limit") {
-    const { upgrade, contactLine } = limitReplyUpsell(loadConfig(), messages);
     const limitValue = limit.limit ?? 0;
     const text = messages.allowCommand.limitReached(
       escapeHtml(address),
       limit.used ?? limitValue,
       limitValue,
-      upgrade ? messages.allowCommand.limitUpgrade : contactLine,
+      higherLimitsContactLine(loadConfig(), messages),
     );
-    await ctx.reply(text, {
-      parse_mode: "HTML",
-      ...(upgrade && {
-        reply_markup: new InlineKeyboard().text(
-          messages.allowCommand.upgradePlanButton,
-          CB_BILLING_UPGRADE,
-        ),
-      }),
-    });
+    await ctx.reply(text, { parse_mode: "HTML" });
     return;
   }
 

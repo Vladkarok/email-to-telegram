@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  limitReplyUpsell,
+  higherLimitsContactLine,
   manualBillingMessage,
   resolveSupportContact,
 } from "../../../src/billing/selfServe.js";
@@ -21,7 +21,7 @@ describe("manualBillingMessage", () => {
     expect(text).not.toMatch(/\$\d/);
   });
 
-  it("uses the operator-managed copy for other providers without self-serve", () => {
+  it("uses the operator-managed copy without a billing provider", () => {
     const text = manualBillingMessage(
       { supportContact: "@operator", billingProvider: "none" },
       messages,
@@ -45,24 +45,21 @@ describe("resolveSupportContact", () => {
   });
 });
 
-describe("limitReplyUpsell", () => {
-  it("offers an upgrade only where plans are sold self-serve", () => {
-    expect(
-      limitReplyUpsell({ appMode: "hosted", billingProvider: "stripe" } as never, messages).upgrade,
-    ).toBe(true);
-    for (const billingProvider of ["donation", "none"]) {
-      expect(
-        limitReplyUpsell({ appMode: "hosted", billingProvider } as never, messages).upgrade,
-      ).toBe(false);
+describe("higherLimitsContactLine", () => {
+  it("names the operator contact, escaped, whatever the provider", () => {
+    for (const billingProvider of ["donation", "none"] as const) {
+      const line = higherLimitsContactLine(
+        { supportContact: "a<b", billingProvider } as never,
+        messages,
+      );
+      expect(line).toBe(messages.quotaNotice.higherLimitsContact("a&lt;b"));
+      expect(line).not.toMatch(/upgrade|\/donate/i);
     }
   });
 
-  it("names the operator contact, escaped", () => {
-    expect(
-      limitReplyUpsell(
-        { appMode: "hosted", billingProvider: "donation", supportContact: "a<b" } as never,
-        messages,
-      ).contactLine,
-    ).toBe(messages.quotaNotice.higherLimitsContact("a&lt;b"));
+  it("falls back to the generic contact", () => {
+    expect(higherLimitsContactLine({ supportContact: undefined }, messages)).toBe(
+      messages.quotaNotice.higherLimitsContact("support"),
+    );
   });
 });

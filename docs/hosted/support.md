@@ -96,7 +96,7 @@ to prevent impersonation. Pick a personal or project-specific name like
 **Plan limit reached** — free accounts have a cap on the number of active
 aliases. Use `/plan` to see your limit and `/listemail` to see how many you
 have. Delete unused aliases with `/deleteemail <alias>` to free a slot, or
-upgrade your plan.
+ask support about higher limits (see [Still stuck?](#still-stuck)).
 
 ---
 
@@ -111,7 +111,7 @@ period shown in `/plan`.
 **Storage quota exhausted.** Once your storage quota is full, new
 attachments cannot be stored and are skipped. Check with `/usage`. Delete
 old aliases you no longer need (this also frees their stored attachments),
-or upgrade your plan.
+or ask support about higher limits.
 
 **Link has expired.** Attachment download links are time-limited. If a
 link has expired, the original stored attachment is still accessible

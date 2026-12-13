@@ -60,7 +60,7 @@ describe("/donate command", () => {
   });
 
   it("replies with unavailable when DONATION_URL is set but provider is not donation", async () => {
-    mockLoadConfig.mockReturnValue({ billingProvider: "stripe", donationUrl: DONATION_URL });
+    mockLoadConfig.mockReturnValue({ billingProvider: "none", donationUrl: DONATION_URL });
     const ctx = createMockCtx({ chatType: "private" });
 
     await donateHandler(ctx);

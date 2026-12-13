@@ -1,4 +1,4 @@
-import { InlineKeyboard, type Context } from "grammy";
+import type { Context } from "grammy";
 import { loadConfig } from "../../config.js";
 import { getDb } from "../../db/client.js";
 import { getEffectivePlan } from "../../billing/limits.js";
@@ -8,8 +8,7 @@ import { countActiveAliasesByUser } from "../../db/repos/aliases.js";
 import { getUserStorageUsage } from "../../db/repos/storageUsage.js";
 import { getUserUsageMonth, usageMonthForDate } from "../../db/repos/usage.js";
 import { getLogger } from "../../utils/logger.js";
-import { CB_BILLING_UPGRADE, CB_BILLING_PORTAL } from "../callbacks.js";
-import { canUseSelfServeBilling, manualBillingMessage } from "../../billing/selfServe.js";
+import { manualBillingMessage } from "../../billing/selfServe.js";
 import { getMessages, resolveLocale } from "../../i18n/index.js";
 
 export async function billingHandler(ctx: Context): Promise<void> {
@@ -57,18 +56,9 @@ export async function billingHandler(ctx: Context): Promise<void> {
       locale,
     );
 
-    if (!canUseSelfServeBilling(config, user)) {
-      await ctx.reply(`${text}\n\n${manualBillingMessage(config, messages)}`, {
-        parse_mode: "HTML",
-      });
-      return;
-    }
-
-    const keyboard = new InlineKeyboard()
-      .text(messages.billingCommands.upgradeButton, CB_BILLING_UPGRADE)
-      .text(messages.billingCommands.manageBillingButton, CB_BILLING_PORTAL);
-
-    await ctx.reply(text, { parse_mode: "HTML", reply_markup: keyboard });
+    await ctx.reply(`${text}\n\n${manualBillingMessage(config, messages)}`, {
+      parse_mode: "HTML",
+    });
   } catch (err: unknown) {
     getLogger().error({ err }, "billingHandler: failed to fetch billing data");
     await ctx.reply(messages.billingCommands.billingUnavailable);

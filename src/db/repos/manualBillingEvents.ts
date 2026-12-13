@@ -17,7 +17,6 @@ export type ManualBillingEventInput = Pick<
   | "paidThroughAt"
   | "paymentReference"
   | "note"
-  | "keptStripeLink"
 > &
   Pick<Required<NewManualBillingEvent>, "operatorSource">;
 

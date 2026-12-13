@@ -10,7 +10,6 @@ function makeSummary(overrides: Partial<ManualGrantSummary> = {}): ManualGrantSu
     paidThroughAt: "2025-12-31T00:00:00.000Z",
     paymentReference: "inv-001",
     note: "manual upgrade",
-    keptStripeLink: false,
     manualBillingEventId: "evt-abc",
     operatorSource: "cli",
     ...overrides,
@@ -76,7 +75,6 @@ describe("redactManualBillingForLog", () => {
         planCode: "team",
         subscriptionStatus: "canceled",
         paidThroughAt: null,
-        keptStripeLink: true,
         manualBillingEventId: "evt-xyz",
       }),
     );
@@ -84,7 +82,6 @@ describe("redactManualBillingForLog", () => {
     expect(result.planCode).toBe("team");
     expect(result.subscriptionStatus).toBe("canceled");
     expect(result.paidThroughAt).toBeNull();
-    expect(result.keptStripeLink).toBe(true);
     expect(result.manualBillingEventId).toBe("evt-xyz");
   });
 

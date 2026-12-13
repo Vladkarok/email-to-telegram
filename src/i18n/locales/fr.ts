@@ -57,12 +57,6 @@ export const fr = {
   help: {
     support: (contact: string, issuesUrl: string) =>
       `Un problème ou une idée ? Écrivez à ${contact} ou ouvrez une issue : ${issuesUrl}`,
-    billingStripe: `<b>Facturation (hosted uniquement)</b>
-/billing — statut de facturation avec boutons Upgrade et Manage Billing
-/plan — afficher votre plan actuel et ses limites
-/usage — afficher les compteurs acceptés/livrés/échoués/rejetés du mois et les quotas
-/upgrade — choisir un plan et obtenir un lien Stripe Checkout
-/portal — ouvrir le portail Stripe pour gérer votre abonnement`,
     billingManual: `<b>Plan et usage</b>
 /billing — plan et statut des quotas du compte
 /plan — afficher votre plan actuel et ses limites
@@ -165,8 +159,6 @@ ${safetyNotes}
     deliveringTo: (chatTitle: string) => `\nLivraison vers : <b>${chatTitle}</b>`,
     aliasLimitReached: (used: number | undefined, limit: number, more: string) =>
       `📦 Limite du plan atteinte : ${used ?? limit}/${limit} alias utilisés. ${more}`,
-    aliasLimitUpgrade: "Mettez à niveau pour en créer davantage.",
-    upgradePlanButton: "⬆️ Mettre à niveau",
     cancelledToast: "Annulé.",
     invalidAllowFormat:
       "❌ Format invalide. Utilisez un domaine (ex. <code>github.com</code>) ou un e-mail (ex. <code>user@example.com</code>).",
@@ -404,10 +396,8 @@ Exemples :
       `⛔ <code>${address}</code> n'est pas attaché à un compte hosted actif.`,
     limitReached: (address: string, used: number | undefined, limit: number, more: string) =>
       `📦 Limite du plan atteinte pour <code>${address}</code> : ${used ?? limit}/${limit} allow rules utilisées. ${more}`,
-    limitUpgrade: "Mettez à niveau pour en ajouter davantage.",
     createUnavailable:
       "❌ La création d'allow rules n'est pas disponible pour le moment. Réessayez plus tard.",
-    upgradePlanButton: "⬆️ Mettre à niveau",
     addRulePrompt: (fullAddress: string) =>
       `📋 Ajouter une allow rule pour <code>${fullAddress}</code>\n\nUne règle porte sur l'adresse de la ligne From (De) de l'e-mail. Une règle de domaine couvre uniquement ce domaine exact : <code>github.com</code> ne couvre pas <code>mail.github.com</code>. Tapez un choix rapide, ou envoyez un domaine (ex. <code>github.com</code>) ou e-mail (ex. <code>user@example.com</code>).`,
     addingToast: "Ajout en cours…",
@@ -428,39 +418,6 @@ Exemples :
     cancelledToast: "Annulé.",
     emptyInput: "❌ L'étiquette ne peut pas être vide. Réessayez ou tapez Annuler.",
   },
-  portal: {
-    selfHosted:
-      "ℹ️ La facturation n'est pas activée en mode self-hosted. /portal n'est disponible que sur le service hosted.",
-    forbidden: "❌ La gestion de la facturation requiert un compte hosted actif.",
-    noCustomer:
-      "ℹ️ Vous n'avez pas encore de compte de facturation actif.\n\nUtilisez /upgrade pour choisir un plan et démarrer un abonnement.\n\n<b>Choisissez un plan :</b>",
-    text: "<b>🧾 Portail de facturation</b>\n\nTapez ci-dessous pour gérer votre abonnement, voir les factures ou mettre à jour vos moyens de paiement. Ce lien expire dans 5 minutes.",
-    openButton: "Ouvrir le portail →",
-    unavailable: "❌ Impossible d'ouvrir le portail de facturation. Réessayez sous peu.",
-  },
-  upgrade: {
-    selfHosted:
-      "ℹ️ La facturation n'est pas activée en mode self-hosted. /upgrade n'est disponible que sur le service hosted.",
-    forbidden:
-      "❌ Les changements de facturation requièrent les droits propriétaire ou administrateur.",
-    header: "<b>⬆️ Mettre à niveau votre plan</b>\n\nChoisissez un plan pour démarrer :",
-    invalidPlan: "❌ Sélection de plan invalide.",
-    loadFailed: "❌ Impossible de charger les options de mise à niveau. Réessayez sous peu.",
-    checkoutFailed: "❌ Impossible de créer la session Checkout. Réessayez sous peu.",
-    activeSubscriptionConflict:
-      "Vous avez déjà un abonnement actif. Utilisez /portal pour le gérer.",
-    checkoutText: (label: string) =>
-      `<b>⬆️ ${label}</b>\n\nTapez le bouton ci-dessous pour finaliser la mise à niveau. Ce lien expire dans 30 minutes.`,
-    completeButton: "Finaliser le paiement →",
-    planLabels: {
-      personal_monthly: "Personal — Mensuel",
-      personal_yearly: "Personal — Annuel",
-      pro_monthly: "Pro — Mensuel",
-      pro_yearly: "Pro — Annuel",
-      team_monthly: "Team — Mensuel",
-      team_yearly: "Team — Annuel",
-    },
-  },
   billingCommands: {
     planSelfHosted:
       "ℹ️ La facturation n'est pas activée en mode self-hosted. /plan n'est disponible que sur le service hosted.",
@@ -472,10 +429,6 @@ Exemples :
       "❌ Les données d'usage sont temporairement indisponibles. Réessayez sous peu.",
     billingUnavailable:
       "❌ Les données de facturation sont temporairement indisponibles. Réessayez sous peu.",
-    upgradeButton: "⬆️ Mettre à niveau",
-    manageBillingButton: "🧾 Gérer la facturation",
-    manualBillingAlert:
-      "Aucun abonnement n'est vendu sur cette instance — tapez /upgrade pour les détails.",
     manualBilling: (contact: string) =>
       `ℹ️ Les paiements self-serve sont indisponibles pour votre compte.\n\n` +
       `Votre plan est géré personnellement par l'opérateur — contactez ${contact} pour mettre à niveau, renouveler, annuler ou pour toute question de facturation.`,
@@ -526,8 +479,8 @@ Ceci supprimera définitivement :
 Cette action est <b>irréversible</b>. Confirmez pour continuer.`,
     confirmButton: "🗑 Oui, tout supprimer",
     cancelButton: "✖ Annuler",
-    activeSubscription:
-      "⛔ Vous avez un abonnement payant actif. Annulez-le via /portal, puis relancez /delete_me.",
+    activeSubscription: (contact: string) =>
+      `⛔ Vous avez un abonnement payant actif. Écrivez à ${contact} pour l'annuler, puis relancez /delete_me.`,
     success: "✅ Vos données ont été supprimées. Merci d'avoir utilisé le bot — au revoir 👋",
     cancelled: "Suppression annulée. Vos données sont inchangées.",
     failed: "❌ Échec de la suppression. Veuillez contacter l'opérateur.",
@@ -620,7 +573,6 @@ Cette action est <b>irréversible</b>. Confirmez pour continuer.`,
       "Les notifications sur les expéditeurs rejetés sont désactivées. Réactivez-les dans /settings.",
   },
   quotaNotice: {
-    higherLimitsUpgrade: "Utilisez /upgrade pour des limites plus élevées.",
     higherLimitsContact: (contact: string) =>
       `Besoin de limites plus élevées ? Écrivez à ${contact}.`,
     monthlyEmailLimit: (planName: string, limit: number, higherLimits: string) =>

@@ -12,6 +12,10 @@ vi.mock("../../../../src/i18n/index.js", async () => {
   return { ...actual, resolveLocale: vi.fn(() => Promise.resolve("en")) };
 });
 
+vi.mock("../../../../src/config.js", () => ({
+  loadConfig: (): unknown => ({ supportContact: "@op<x>" }),
+}));
+
 const mockFindUserById = vi.fn();
 const mockGetSummary = vi.fn();
 vi.mock("../../../../src/db/repos/users.js", async () => {
@@ -82,8 +86,39 @@ describe("/delete_me command", () => {
     await deleteMeHandler(ctx);
 
     expect(mockGetSummary).not.toHaveBeenCalled();
+    const [text, options] = ctx.reply.mock.calls[0] as [string, { parse_mode?: string }];
+    // The bot can no longer cancel a Stripe subscription: send the user to
+    // the operator (escaped for HTML), never to the retired /portal.
+    expect(text).toContain("@op&lt;x&gt;");
+    expect(text).not.toContain("/portal");
+    expect(options.parse_mode).toBe("HTML");
+  });
+
+  it("refuses for a legacy Stripe customer id even with status free (open checkout)", async () => {
+    mockFindUserById.mockResolvedValue(baseUser({ stripeCustomerId: "cus_1" }));
+    const ctx = createMockCtx({ chatType: "private" });
+
+    await deleteMeHandler(ctx);
+
+    expect(mockGetSummary).not.toHaveBeenCalled();
     const [text] = ctx.reply.mock.calls[0] as [string];
-    expect(text).toContain("/portal");
+    expect(text).toContain("@op&lt;x&gt;");
+  });
+
+  it("allows deletion once the legacy Stripe subscription is canceled", async () => {
+    mockFindUserById.mockResolvedValue(
+      baseUser({
+        stripeCustomerId: "cus_1",
+        stripeSubscriptionId: "sub_1",
+        subscriptionStatus: "canceled",
+      }),
+    );
+    mockGetSummary.mockResolvedValue({ aliasCount: 0, deliveryLogCount: 0, billingEventCount: 0 });
+    const ctx = createMockCtx({ chatType: "private" });
+
+    await deleteMeHandler(ctx);
+
+    expect(mockGetSummary).toHaveBeenCalledOnce();
   });
 
   it("shows a confirmation prompt with counts and confirm/cancel buttons", async () => {
@@ -152,8 +187,9 @@ describe("/delete_me command", () => {
     await deleteMeConfirmCallback(ctx);
 
     expect(mockDeleteHostedUser).not.toHaveBeenCalled();
-    const [text] = ctx.editMessageText.mock.calls[0] as [string];
-    expect(text).toContain("/portal");
+    const [text, options] = ctx.editMessageText.mock.calls[0] as [string, { parse_mode?: string }];
+    expect(text).toContain("@op&lt;x&gt;");
+    expect(options.parse_mode).toBe("HTML");
   });
 
   it("confirm callback shows failure when deletion throws", async () => {

@@ -476,7 +476,6 @@ function renderBillingForm(
   csrfToken: string,
   user: UserDetail,
   flash?: BillingFlash,
-  submittedKeptStripeLink?: boolean,
   submittedValues?: BillingFormOverrides,
 ): string {
   const flashHtml = flash
@@ -509,11 +508,11 @@ function renderBillingForm(
   const paymentReferenceValue = escapeHtmlAttribute(submittedValues?.paymentReference ?? "");
   const noteValue = escapeHtml(submittedValues?.note ?? "");
 
-  const keepStripeLinkChecked =
-    submittedKeptStripeLink ?? (user.hasStripeLink && activePlan === "business");
-  const stripeLinkStatus = user.hasStripeLink
-    ? `<span class="status-ok">linked</span>`
-    : `<span class="muted">none</span>`;
+  // Self-serve billing is gone; a grant clears any legacy Stripe link so
+  // /delete_me is no longer blocked by it.
+  const legacyStripeLinkNotice = user.hasStripeLink
+    ? `<p class="muted">This user has a legacy Stripe link. Applying a plan clears it — cancel any live Stripe subscription in the Stripe dashboard first.</p>`
+    : "";
 
   return `<div class="panel">
     <h2>Grant / Update Plan</h2>
@@ -541,9 +540,7 @@ function renderBillingForm(
         <label for="bf-note" style="display:block;margin-bottom:4px;" class="muted">Note</label>
         <textarea id="bf-note" name="note" rows="2" maxlength="1000">${noteValue}</textarea>
       </div>
-      <div style="margin-bottom:8px;">
-        <label><input type="checkbox" name="keep_stripe_link"${keepStripeLinkChecked ? " checked" : ""} /> Keep Stripe link (business plan only) — current: ${stripeLinkStatus}</label>
-      </div>
+      ${legacyStripeLinkNotice}
       <div style="margin-bottom:16px;">
         <label><input type="checkbox" name="_confirm_downgrade" value="yes" /> Confirm downgrade to free plan or cancellation</label>
       </div>
@@ -556,7 +553,6 @@ export function renderUserDetailPage(
   csrfToken: string,
   user: UserDetail,
   flash?: BillingFlash,
-  submittedKeptStripeLink?: boolean,
   submittedValues?: BillingFormOverrides,
 ): string {
   const billingHtml = user.latestBillingEvents
@@ -582,7 +578,7 @@ export function renderUserDetailPage(
         <dt>Status</dt><dd>${escapeHtml(user.subscriptionStatus)}</dd>
         <dt>Paid Through</dt><dd>${user.paidThroughAt ? escapeHtml(user.paidThroughAt) : '<span class="muted">-</span>'}</dd>
         <dt>Created</dt><dd>${escapeHtml(user.createdAt)}</dd>
-        <dt>Stripe Link</dt><dd>${user.hasStripeLink ? "linked" : '<span class="muted">none</span>'}</dd>
+        <dt>Legacy Stripe Link</dt><dd>${user.hasStripeLink ? "linked" : '<span class="muted">none</span>'}</dd>
         <dt>Aliases</dt><dd>${user.aliasCount}</dd>
         ${
           user.currentMonthUsage
@@ -599,7 +595,7 @@ export function renderUserDetailPage(
           : '<p class="muted">No billing events.</p>'
       }
     </div>
-    ${renderBillingForm(csrfToken, user, flash, submittedKeptStripeLink, submittedValues)}`,
+    ${renderBillingForm(csrfToken, user, flash, submittedValues)}`,
     csrfToken,
   );
 }
