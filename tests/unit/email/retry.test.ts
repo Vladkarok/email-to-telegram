@@ -653,7 +653,7 @@ describe("runRetryWorker", () => {
     expect(mockResetLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
   });
 
-  it("gives back reserved attachment storage when the alias is gone before an unprepared retry", async () => {
+  it("gives back reserved attachment storage and removes leftover dir atomically when the alias is gone before an unprepared retry", async () => {
     mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
     mockFindAliasById.mockResolvedValue({ ...fakeAlias, status: "paused" });
     mockReadPreparation.mockResolvedValue({ prepared: false });
@@ -661,12 +661,18 @@ describe("runRetryWorker", () => {
 
     await runRetryWorker(fakeDb, fakeApi, { settings });
 
+    expect(mockCloseLog).toHaveBeenCalledOnce();
+    expect(mockCloseLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
     expect(mockMarkPrepared).toHaveBeenCalledWith(fakeDb, fakeLog.id);
+    expect(mockCloseLog.mock.invocationCallOrder[0]).toBeLessThan(
+      mockMarkPrepared.mock.invocationCallOrder[0] ?? 0,
+    );
+    expect(mockDeleteDir).toHaveBeenCalledWith(`/data/attachments/${fakeLog.id}`);
     expect(mockDecrementStorage).toHaveBeenCalledWith(fakeDb, 7n, {
       attachmentBytes: BigInt(PDF_CONTENT.length),
     });
     expect(mockWriteAttachment).not.toHaveBeenCalled();
-    expect(mockCloseLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
+    expect(mockRefundAcceptedEmail).toHaveBeenCalledOnce();
     expect(mockSendTelegramMessage).not.toHaveBeenCalled();
   });
 
@@ -682,19 +688,35 @@ describe("runRetryWorker", () => {
     expect(mockCloseLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
   });
 
-  it("closes the log even when the raw email for the release cannot be read", async () => {
+  it("closes the log when the raw email for an unavailable-alias release is missing (ENOENT)", async () => {
     mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
     mockFindAliasById.mockResolvedValue({ ...fakeAlias, status: "deleted" });
     mockReadPreparation.mockResolvedValue({ prepared: false });
-    mockReadRawEmail.mockRejectedValue(new Error("decrypt failed"));
+    mockReadRawEmail.mockRejectedValue(
+      Object.assign(new Error("ENOENT: no such file"), { code: "ENOENT" }),
+    );
 
     await runRetryWorker(fakeDb, fakeApi, { settings });
 
     expect(mockDecrementStorage).not.toHaveBeenCalled();
     expect(mockCloseLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
+    expect(mockResetLog).not.toHaveBeenCalled();
   });
 
-  it("gives back reserved storage when the locked recheck aborts an unprepared retry", async () => {
+  it("keeps the log retryable instead of leaking bytes when a release fails transiently", async () => {
+    mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
+    mockFindAliasById.mockResolvedValue({ ...fakeAlias, status: "paused" });
+    mockReadPreparation.mockResolvedValue({ prepared: false });
+    mockReadRawEmail.mockResolvedValue(MAIL_WITH_PDF);
+    mockDecrementStorage.mockRejectedValueOnce(new Error("db connection lost"));
+
+    await runRetryWorker(fakeDb, fakeApi, { settings });
+
+    expect(mockRefundAcceptedEmail).not.toHaveBeenCalled();
+    expect(mockResetLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
+  });
+
+  it("gives back reserved storage and removes leftover dir when the locked recheck aborts an unprepared retry", async () => {
     mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
     mockFindAliasById
       .mockResolvedValueOnce(fakeAlias)
@@ -704,12 +726,18 @@ describe("runRetryWorker", () => {
 
     await runRetryWorker(fakeDb, fakeApi, { settings });
 
+    expect(mockCloseLog).toHaveBeenCalledOnce();
+    expect(mockCloseLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
     expect(mockMarkPrepared).toHaveBeenCalledWith(fakeDb, fakeLog.id);
+    expect(mockCloseLog.mock.invocationCallOrder[0]).toBeLessThan(
+      mockMarkPrepared.mock.invocationCallOrder[0] ?? 0,
+    );
+    expect(mockDeleteDir).toHaveBeenCalledWith(`/data/attachments/${fakeLog.id}`);
     expect(mockDecrementStorage).toHaveBeenCalledWith(fakeDb, 7n, {
       attachmentBytes: BigInt(PDF_CONTENT.length),
     });
     expect(mockWriteAttachment).not.toHaveBeenCalled();
-    expect(mockCloseLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
+    expect(mockRefundAcceptedEmail).toHaveBeenCalledOnce();
   });
 
   it("removes files a rolled-back preparation left before storing again", async () => {

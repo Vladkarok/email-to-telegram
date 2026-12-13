@@ -26,6 +26,7 @@ import type { Attachment, EmailAddress } from "../db/schema.js";
 import type { DeliveryPath } from "../observability/metrics.js";
 import { findAliasById } from "../db/repos/aliases.js";
 import {
+  closeDeliveryLogPermanentlyFailed,
   markDeliveryLogPrepared,
   markDeliveryLogProcessing,
   readDeliveryLogPreparation,
@@ -55,7 +56,7 @@ export interface PreparedAttachments {
 export type AttachmentPreparationResult =
   | ({ ok: true } & PreparedAttachments)
   /** The alias is gone, paused or no longer the owner's (`/delete_me`). */
-  | { ok: false; reason: "user_deleted" }
+  | { ok: false; reason: "user_deleted"; closed?: boolean }
   /**
    * First attempt only: the log left `received` before this attempt reached
    * it (the retry worker claimed or delivered it). The attempt must not send.
@@ -80,7 +81,8 @@ export interface AttachmentPreparationInput {
 }
 
 type LockedPreparation =
-  | { kind: "aborted"; reason: "user_deleted" | "already_claimed" }
+  | { kind: "aborted"; reason: "user_deleted"; closed?: boolean }
+  | { kind: "aborted"; reason: "already_claimed" }
   | { kind: "ready"; rows: Attachment[]; described?: PreparedAttachments };
 
 export async function prepareDeliveryAttachments(
@@ -102,12 +104,17 @@ export async function prepareDeliveryAttachments(
         { deliveryLogId, aliasId, userId: ownerId.toString() },
         "delivery.aborted_after_user_deletion",
       );
-      // The retry closes the log next, and no attempt will store these
-      // attachments: give their reserved storage back now. A first attempt
-      // leaves the log queued for the retry worker, which stores them if the
-      // alias comes back and releases them when it closes the log.
+      // Atomically close the log, remove any rolled-back files, stamp it
+      // prepared, and return reserved storage in one transaction so a crash
+      // can never leave a non-final log stamped prepared. A first attempt
+      // leaves the log queued for the retry worker, which stores attachments
+      // if the alias comes back and releases them when it closes the log.
       if (input.path === "retry" && preparation && !preparation.prepared) {
-        await releaseReservation(workDb, input);
+        const closed = await closeAndReleaseUnprepared(workDb, {
+          ...input,
+          attachmentDir: input.settings.attachmentDir,
+        });
+        return { kind: "aborted", reason: "user_deleted", closed };
       }
       return { kind: "aborted", reason: "user_deleted" };
     }
@@ -144,47 +151,71 @@ export async function prepareDeliveryAttachments(
     return { kind: "ready", rows };
   });
 
-  if (locked.kind === "aborted") return { ok: false, reason: locked.reason };
+  if (locked.kind === "aborted") {
+    return locked.reason === "user_deleted"
+      ? { ok: false, reason: "user_deleted", closed: locked.closed }
+      : { ok: false, reason: "already_claimed" };
+  }
   const described = locked.described ?? (await describeStoredAttachments(db, input, locked.rows));
   return { ok: true, ...described };
 }
 
 /**
- * Gives back the attachment storage the queue stage reserved for a log no
- * attempt prepared, and stamps the log prepared so it is given back once.
- * The retry worker calls it before closing a log whose alias is gone; the
- * owner's lock serializes it with preparation and `/delete_me`. False when
- * the log is gone or already prepared (its rows own their bytes).
+ * Atomically closes an unprepared delivery log as `permanently_failed`,
+ * removes any leftover directory from a rolled-back preparation, stamps the
+ * log prepared, and returns its reserved attachment bytes — all in one
+ * transaction under the owner's advisory lock.
+ *
+ * Returns `{ handled: false, closed: false }` when the log is missing or
+ * already prepared (its rows own their bytes), so the caller closes it
+ * normally.
  */
-export async function releaseUnpreparedAttachmentReservation(
+export async function closeUnpreparedDeliveryLog(
   db: Db,
-  input: Pick<AttachmentPreparationInput, "log" | "deliveryLogId" | "ownerId" | "attachments">,
-): Promise<boolean> {
+  input: Pick<AttachmentPreparationInput, "log" | "deliveryLogId" | "ownerId" | "attachments"> & {
+    attachmentDir: string;
+  },
+): Promise<{ handled: boolean; closed: boolean }> {
   return db.transaction(async (tx) => {
     const workDb = tx as Db;
     await tx.execute(sql`select pg_advisory_xact_lock(${input.ownerId})`);
     const preparation = await readDeliveryLogPreparation(workDb, input.deliveryLogId);
-    if (!preparation || preparation.prepared) return false;
-    await releaseReservation(workDb, input);
-    return true;
+    if (!preparation || preparation.prepared) return { handled: false, closed: false };
+    const closed = await closeAndReleaseUnprepared(workDb, input);
+    return { handled: true, closed };
   });
 }
 
-async function releaseReservation(
+async function closeAndReleaseUnprepared(
   tx: Db,
-  input: Pick<AttachmentPreparationInput, "log" | "deliveryLogId" | "ownerId" | "attachments">,
-): Promise<void> {
-  const { log, deliveryLogId, ownerId } = input;
+  input: Pick<AttachmentPreparationInput, "log" | "deliveryLogId" | "ownerId" | "attachments"> & {
+    attachmentDir: string;
+  },
+): Promise<boolean> {
+  const { log, deliveryLogId, ownerId, attachmentDir } = input;
+  const closed = await closeDeliveryLogPermanentlyFailed(tx, deliveryLogId);
+  if (!closed) return false;
   await markDeliveryLogPrepared(tx, deliveryLogId);
+  await deleteDir(join(attachmentDir, deliveryLogId)).catch((err: unknown) => {
+    log.warn({ err, deliveryLogId }, "failed to remove leftover attachment directory");
+  });
   const attachmentBytes = input.attachments.reduce(
     (sum, att) => (att.sizeBytes > 0 ? sum + BigInt(att.sizeBytes) : sum),
     0n,
   );
-  if (attachmentBytes === 0n) return;
-  // No usage row means the user is gone (`/delete_me`): nothing to give back.
-  await decrementUserStorageUsage(tx, ownerId, { attachmentBytes }).catch((err: unknown) => {
-    log.warn({ err, deliveryLogId }, "failed to release reserved attachment storage");
-  });
+  if (attachmentBytes === 0n) return true;
+  try {
+    await decrementUserStorageUsage(tx, ownerId, { attachmentBytes });
+  } catch (err: unknown) {
+    // Missing usage row means the user is already gone (`/delete_me`); any
+    // other DB error propagates so the transaction rolls back and retries.
+    if (err instanceof Error && err.message === "decrementUserStorageUsage: no row returned") {
+      log.warn({ deliveryLogId }, "no storage usage row when releasing reserved attachments");
+    } else {
+      throw err;
+    }
+  }
+  return true;
 }
 
 function isOwnersActiveAlias(alias: EmailAddress | null, ownerId: bigint): boolean {

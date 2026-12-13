@@ -8,10 +8,7 @@ import { notifyApproachingMonthlyLimit } from "../billing/quotaNotifier.js";
 import { parseEmail } from "./parser.js";
 import { cleanEmailBody } from "./cleaner.js";
 import type { DeliverySettings } from "./deliverySettings.js";
-import {
-  prepareDeliveryAttachments,
-  releaseUnpreparedAttachmentReservation,
-} from "./deliveryAttachments.js";
+import { closeUnpreparedDeliveryLog, prepareDeliveryAttachments } from "./deliveryAttachments.js";
 import {
   findLogsNeedingRetry,
   claimDeliveryLogForRetry,
@@ -313,9 +310,7 @@ async function retryDelivery(
   // acceptance path took: the user never received this email, so it must not
   // count against their plan. Counted only when this close ended the log:
   // a log another writer already closed was counted there.
-  const closePermanentlyFailed = async (): Promise<void> => {
-    const closed = await closeDeliveryLogPermanentlyFailed(db, deliveryLog.id);
-    if (!closed) return;
+  const afterClosedPermanentlyFailed = async (): Promise<void> => {
     recordRetryAttempt("permanently_failed");
     recordDeliveryLost("retry");
     await refundAcceptedEmail(db, {
@@ -323,6 +318,11 @@ async function retryDelivery(
       userId: deliveryLog.userId,
       receivedAt: deliveryLog.receivedAt,
     });
+  };
+  const closePermanentlyFailed = async (): Promise<void> => {
+    const closed = await closeDeliveryLogPermanentlyFailed(db, deliveryLog.id);
+    if (!closed) return;
+    await afterClosedPermanentlyFailed();
   };
 
   if (!deliveryLog.rawEmailPath) {
@@ -355,13 +355,12 @@ async function retryDelivery(
       { deliveryLogId: deliveryLog.id, aliasStatus: attemptRoute.aliasStatus ?? undefined },
       "retry worker: alias unavailable, giving up",
     );
-    await releaseReservedAttachments(db, deliveryLog).catch((err: unknown) => {
-      log.warn(
-        { err, deliveryLogId: deliveryLog.id },
-        "retry worker: failed to release reserved attachment storage",
-      );
-    });
-    await closePermanentlyFailed();
+    const released = await closeUnavailableUnpreparedLog(db, deliveryLog, settings.attachmentDir);
+    if (released.handled) {
+      if (released.closed) await afterClosedPermanentlyFailed();
+    } else {
+      await closePermanentlyFailed();
+    }
     return;
   }
   const { alias, route } = attemptRoute;
@@ -401,7 +400,11 @@ async function retryDelivery(
   });
   if (!prepared.ok) {
     log.warn({ deliveryLogId: deliveryLog.id }, "retry worker: alias unavailable, giving up");
-    await closePermanentlyFailed();
+    if (prepared.reason === "user_deleted" && prepared.closed) {
+      await afterClosedPermanentlyFailed();
+    } else {
+      await closePermanentlyFailed();
+    }
     return;
   }
 
@@ -479,12 +482,12 @@ async function retryDelivery(
 }
 
 /**
- * Gives back the attachment storage the queue stage reserved for a log that
- * is about to close before any attempt prepared it. The reserved amount is
- * the parsed attachments' sizes, so it needs the raw email; without it (or
- * without an owner) there is nothing to compute and the reservation stays.
+ * Atomically closes an unprepared log whose alias is unavailable and releases
+ * its reserved attachment storage. Only a missing raw file (`ENOENT`) falls
+ * back to closing without releasing; transient read or DB errors propagate so
+ * the retry worker leaves the log retryable instead of leaking bytes.
  */
-async function releaseReservedAttachments(
+async function closeUnavailableUnpreparedLog(
   db: Db,
   deliveryLog: {
     id: string;
@@ -494,8 +497,11 @@ async function releaseReservedAttachments(
     rawEmailWrappedDek: string | null;
     rawEmailKekKeyId: string | null;
   },
-): Promise<void> {
-  if (deliveryLog.userId == null || !deliveryLog.rawEmailPath) return;
+  attachmentDir: string,
+): Promise<{ handled: boolean; closed: boolean }> {
+  if (deliveryLog.userId == null || !deliveryLog.rawEmailPath) {
+    return { handled: false, closed: false };
+  }
   let rawEmail: Buffer;
   try {
     rawEmail = await readRawEmail(deliveryLog.rawEmailPath, {
@@ -503,15 +509,17 @@ async function releaseReservedAttachments(
       rawEmailWrappedDek: deliveryLog.rawEmailWrappedDek,
       rawEmailKekKeyId: deliveryLog.rawEmailKekKeyId,
     });
-  } catch {
-    return;
+  } catch (err: unknown) {
+    if (isMissingFileError(err)) return { handled: false, closed: false };
+    throw err;
   }
   const parsed = await parseEmail(rawEmail, rawEmail.length);
-  if (parsed.attachments.length === 0) return;
-  await releaseUnpreparedAttachmentReservation(db, {
+  if (parsed.attachments.length === 0) return { handled: false, closed: false };
+  return closeUnpreparedDeliveryLog(db, {
     log: getLogger(),
     deliveryLogId: deliveryLog.id,
     ownerId: deliveryLog.userId,
     attachments: parsed.attachments,
+    attachmentDir,
   });
 }
