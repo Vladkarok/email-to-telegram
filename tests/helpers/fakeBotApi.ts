@@ -63,7 +63,7 @@ export class FakeBotApi {
   /** Queues an update and returns its id (ids count up from 10). */
   enqueue(update: Omit<Update, "update_id">): number {
     const updateId = this.nextUpdateId++;
-    this.queue.push({ ...update, update_id: updateId } as Update);
+    this.queue.push({ ...update, update_id: updateId });
     this.notify();
     return updateId;
   }
@@ -83,7 +83,7 @@ export class FakeBotApi {
         text,
         ...(entities ? { entities } : {}),
       },
-    } as Omit<Update, "update_id">);
+    });
   }
 
   /** The updates Telegram would still deliver, without confirming any. */

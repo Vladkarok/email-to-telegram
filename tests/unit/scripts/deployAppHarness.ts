@@ -337,14 +337,15 @@ export function deploy(
     // it leaves behind, afterEach reports and kills.
     killSignal: "SIGKILL",
   });
-  const error = result.error as NodeJS.ErrnoException | undefined;
+  const error = result.error;
+  const code = error && "code" in error && typeof error.code === "string" ? error.code : undefined;
   return {
     status: result.status,
     signal: result.signal,
     out: `${result.stdout}${result.stderr}`,
     stdout: result.stdout,
     calls: calls(),
-    error: error && { code: error.code, message: error.message },
+    error: error && { code, message: error.message },
     stdoutBytes: Buffer.byteLength(result.stdout ?? ""),
     stderrBytes: Buffer.byteLength(result.stderr ?? ""),
   };

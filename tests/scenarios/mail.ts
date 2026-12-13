@@ -82,8 +82,9 @@ function answer(name: string, rrtype: string): string[][] {
 
 /** Answers every `dns.promises.resolve` from the table above. Restore with vi.restoreAllMocks(). */
 export function stubSenderDns(): void {
-  vi.spyOn(dns.promises, "resolve").mockImplementation(((name: string, rrtype: string = "A") =>
-    Promise.resolve().then(() => answer(name, rrtype))) as typeof dns.promises.resolve);
+  vi.spyOn(dns.promises, "resolve").mockImplementation((name: string, rrtype: string = "A") =>
+    Promise.resolve().then(() => answer(name, rrtype)),
+  );
 }
 
 function base64Lines(content: Buffer): string {

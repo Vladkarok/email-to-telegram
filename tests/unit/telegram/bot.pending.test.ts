@@ -184,17 +184,15 @@ async function senderIntentCount(choice: string, step: string): Promise<number> 
 
 const mockAnswerCallbackQuery = vi
   .spyOn(Context.prototype, "answerCallbackQuery")
-  .mockResolvedValue(true as never);
+  .mockResolvedValue(true);
 const mockEditMessageText = vi
   .spyOn(Context.prototype, "editMessageText")
   .mockResolvedValue({} as never);
 const mockReply = vi.spyOn(Context.prototype, "reply").mockResolvedValue({} as never);
-const mockDeleteMessage = vi
-  .spyOn(Context.prototype, "deleteMessage")
-  .mockResolvedValue(true as never);
+const mockDeleteMessage = vi.spyOn(Context.prototype, "deleteMessage").mockResolvedValue(true);
 const mockEditReplyMarkup = vi
   .spyOn(Context.prototype, "editMessageReplyMarkup")
-  .mockResolvedValue(true as never);
+  .mockResolvedValue(true);
 
 function buildCallbackUpdate(
   data: string,

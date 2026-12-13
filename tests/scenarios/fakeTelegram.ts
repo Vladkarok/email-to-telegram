@@ -64,9 +64,7 @@ export class FakeTelegram {
 
   constructor() {
     this.api = new Api("123456:scenario-fake-token");
-    this.api.config.use((_prev, method, payload) =>
-      this.handle(method, payload as Record<string, unknown>),
-    );
+    this.api.config.use((_prev, method, payload) => this.handle(method, payload));
   }
 
   /** Answers the next `times` calls to `method` (optionally only for `chatId`) with `reply`. */

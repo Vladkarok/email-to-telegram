@@ -79,7 +79,7 @@ export async function deliverQueuedEmail(
       const stillActive = await db.transaction(async (tx) => {
         await tx.execute(sql`select pg_advisory_xact_lock(${alias.createdBy})`);
 
-        const currentAlias = await findAliasById(tx as Db, alias.id);
+        const currentAlias = await findAliasById(tx, alias.id);
         if (
           !currentAlias ||
           currentAlias.status !== "active" ||

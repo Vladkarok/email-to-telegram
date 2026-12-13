@@ -51,7 +51,7 @@ export async function withChatMigrationLock<T>(
 ): Promise<T> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(${chatId})`);
-    return work(tx as Db);
+    return work(tx);
   });
 }
 

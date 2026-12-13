@@ -138,7 +138,7 @@ export async function moveAliasWithCas(
 
     if (!alias) return { ok: false, reason: "version_conflict" };
 
-    await insertAliasMoveEvent(tx as Db, {
+    await insertAliasMoveEvent(tx, {
       operationId: params.operationId ?? randomUUID(),
       aliasId: params.aliasId,
       aliasOwnerId: params.aliasOwnerId,

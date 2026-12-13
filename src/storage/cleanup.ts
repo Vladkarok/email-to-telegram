@@ -215,7 +215,7 @@ async function cleanAttachments(
         const result = await tx.delete(attachments).where(eq(attachments.id, row.id));
         const rowCount = (result as unknown as { rowCount?: number }).rowCount ?? 0;
         if (rowCount > 0 && row.userId && row.sizeBytes != null && row.sizeBytes > 0) {
-          await decrementUserStorageUsage(tx as Db, row.userId, {
+          await decrementUserStorageUsage(tx, row.userId, {
             attachmentBytes: BigInt(row.sizeBytes),
           });
         }
@@ -319,7 +319,7 @@ async function cleanRawEmails(
       const outcome = await db.transaction(async (tx) => {
         // The raw file is the only retry source; once it expires an
         // undelivered log can never deliver, so close it out.
-        const closed = await closeDeliveryLogOnRawExpiry(tx as Db, row.id, clearedRaw);
+        const closed = await closeDeliveryLogOnRawExpiry(tx, row.id, clearedRaw);
         // A retry that claimed the log after the selection above keeps its
         // raw columns: it closes the log itself when the file is gone, and a
         // later run clears them and gives the storage back.
@@ -332,7 +332,7 @@ async function cleanRawEmails(
                 .where(and(eq(deliveryLogs.id, row.id), ne(deliveryLogs.finalStatus, "retrying"))),
             );
         if (rowCount > 0 && row.userId && row.rawSizeBytes != null && row.rawSizeBytes > 0) {
-          await decrementUserStorageUsage(tx as Db, row.userId, {
+          await decrementUserStorageUsage(tx, row.userId, {
             rawEmailBytes: BigInt(row.rawSizeBytes),
           });
         }

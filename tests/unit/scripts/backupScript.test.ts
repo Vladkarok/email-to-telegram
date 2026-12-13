@@ -141,7 +141,7 @@ const OUTPUT_TAIL_CHARS = 2_000;
 // How a runBackup() run ended, for a failed exit assertion: a status of null
 // alone does not say which signal or spawn error (ENOBUFS, ETIMEDOUT) ended it.
 function describeExit(result: SpawnSyncReturns<string>): string {
-  const error = result.error as NodeJS.ErrnoException | undefined;
+  const error = result.error;
   const stdout = result.stdout ?? "";
   const stderr = result.stderr ?? "";
   return [

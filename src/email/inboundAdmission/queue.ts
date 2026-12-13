@@ -93,9 +93,9 @@ async function queueAllowedInboundEmail(
 
     // One plan for the quota check and the hourly cap, read under the locks
     // (this also covers recovery, which queues through here too).
-    const inboundPlan = await resolveInboundPlan(tx as Db, alias.createdBy);
+    const inboundPlan = await resolveInboundPlan(tx, alias.createdBy);
     const inboundLimit = await checkInboundLimitForPlan(
-      tx as Db,
+      tx,
       inboundPlan,
       rawEmail.length,
       BigInt(rawEmail.length) + reservedAttachmentBytes,
@@ -106,7 +106,7 @@ async function queueAllowedInboundEmail(
       // (size, rate, duplicate) do not. The route notifies after commit, so
       // the reminder it may send already sees this increment.
       if (isQuotaRejection(inboundLimit.code)) {
-        await incrementUserUsageMonth(tx as Db, {
+        await incrementUserUsageMonth(tx, {
           userId: alias.createdBy,
           month,
           rejectedCount: 1,
@@ -115,7 +115,7 @@ async function queueAllowedInboundEmail(
       return { kind: "inbound_limit" as const, limit: inboundLimit };
     }
 
-    const dup = await isDuplicate(tx as Db, {
+    const dup = await isDuplicate(tx, {
       messageId: parsed.messageId,
       bodySha256: parsed.bodySha256,
       aliasId: alias.id,
@@ -126,7 +126,7 @@ async function queueAllowedInboundEmail(
     }
 
     // The hour is measured after the locks, which may have waited.
-    if (await isOverHourlyCap(tx as Db, alias.id, inboundPlan)) {
+    if (await isOverHourlyCap(tx, alias.id, inboundPlan)) {
       return { kind: "rate_limited" as const };
     }
 
@@ -138,7 +138,7 @@ async function queueAllowedInboundEmail(
     });
 
     // 5. Create delivery log — null means a concurrent pipeline beat us (race dedup)
-    const deliveryLog = await createDeliveryLog(tx as Db, {
+    const deliveryLog = await createDeliveryLog(tx, {
       id: deliveryLogId,
       emailAddressId: alias.id,
       userId: alias.createdBy,
@@ -168,12 +168,12 @@ async function queueAllowedInboundEmail(
 
     // Hosted monthly usage is charged once the email is accepted into durable processing.
     // This intentionally counts later Telegram send failures because infrastructure was used.
-    const usageAfterCharge = await incrementUserUsageMonth(tx as Db, {
+    const usageAfterCharge = await incrementUserUsageMonth(tx, {
       userId: alias.createdBy,
       month,
       deliveredCount: 1,
     });
-    await incrementUserStorageUsage(tx as Db, alias.createdBy, {
+    await incrementUserStorageUsage(tx, alias.createdBy, {
       rawEmailBytes: BigInt(rawEmail.length),
       attachmentBytes: reservedAttachmentBytes,
     });
