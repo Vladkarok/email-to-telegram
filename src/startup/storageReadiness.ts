@@ -4,6 +4,7 @@ import type * as schema from "../db/schema.js";
 import { listPendingRawEmails, readAttachmentBytes, readRawEmail } from "../storage/disk.js";
 import type { AppConfig } from "../config.js";
 import { readDeliveryLogMetadata } from "../security/deliveryLogMetadata.js";
+import { parseStorageEncryptionMode } from "../security/encryption.js";
 
 type Db = NodePgDatabase<typeof schema>;
 
@@ -180,8 +181,10 @@ export async function assertStorageEncryptionReadiness(
         headerFrom: sampleMetadataLog.header_from,
         subject: sampleMetadataLog.subject,
         metadataCiphertext: sampleMetadataLog.metadata_ciphertext,
-        metadataEncryptionMode:
-          sampleMetadataLog.metadata_encryption_mode === "local-v1" ? "local-v1" : "none",
+        metadataEncryptionMode: parseStorageEncryptionMode(
+          sampleMetadataLog.metadata_encryption_mode,
+          "delivery-log metadata",
+        ),
         metadataWrappedDek: sampleMetadataLog.metadata_wrapped_dek,
         metadataKekKeyId: sampleMetadataLog.metadata_kek_key_id,
         metadataEncryptedAt: sampleMetadataLog.metadata_encrypted_at,

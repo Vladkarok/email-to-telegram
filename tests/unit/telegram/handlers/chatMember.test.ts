@@ -2,9 +2,9 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("../../../../src/db/client.js", () => ({ getDb: vi.fn(() => ({})) }));
 
-const mockLoadConfig = vi.fn(() => ({ appMode: "self-hosted" }));
+const mockGetConfig = vi.fn(() => ({ appMode: "self-hosted" }));
 vi.mock("../../../../src/config.js", () => ({
-  loadConfig: (): unknown => mockLoadConfig(),
+  getConfig: (): unknown => mockGetConfig(),
 }));
 
 const mockUpsertChat = vi.fn().mockResolvedValue(undefined);
@@ -54,7 +54,7 @@ function makeCtx(
 describe("chatMemberHandler", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockLoadConfig.mockReturnValue({ appMode: "self-hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "self-hosted" });
     mockUpsertUser.mockResolvedValue({
       id: 123456789n,
       username: "adder",
@@ -84,7 +84,7 @@ describe("chatMemberHandler", () => {
   });
 
   it("in hosted mode: onboards the acting user before registering the group chat", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
 
     await chatMemberHandler(makeCtx("supergroup", "member", undefined, undefined, "uk"));
 
@@ -100,7 +100,7 @@ describe("chatMemberHandler", () => {
     // Telegram membership is the source of truth for chat access, so the
     // chat row is created even if the inviting user hit their onboarding
     // rate limit (their own quota work just gets skipped).
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockEnsurePersonalOrganizationForUserWithOnboardingLimit.mockRejectedValue(
       new MockHostedOnboardingRateLimitError(),
     );

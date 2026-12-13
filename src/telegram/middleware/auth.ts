@@ -1,5 +1,5 @@
 import type { Context, NextFunction } from "grammy";
-import { loadConfig } from "../../config.js";
+import { getConfig } from "../../config.js";
 import { getDb } from "../../db/client.js";
 import { upsertChat } from "../../db/repos/chats.js";
 import { upsertUser } from "../../db/repos/users.js";
@@ -32,7 +32,7 @@ export async function authMiddleware(ctx: Context, next: NextFunction): Promise<
     locale: localeFromTelegram(ctx.from.language_code),
   };
 
-  if (loadConfig().appMode === "hosted") {
+  if (getConfig().appMode === "hosted") {
     try {
       await ensureUserWithOnboardingLimit(db, userData);
     } catch (err: unknown) {

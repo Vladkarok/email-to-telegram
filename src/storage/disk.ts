@@ -19,6 +19,7 @@ import {
   decryptStreamFromStorage,
   decryptBufferFromStorage,
   encryptBufferForStorage,
+  parseStorageEncryptionMode,
   type StorageEncryptionMetadata,
 } from "../security/encryption.js";
 
@@ -72,7 +73,8 @@ export async function openAttachmentStream(attachment: {
   wrappedDek: string | null;
   kekKeyId: string | null;
 }): Promise<{ stream: Readable; size: number; dispose?: () => Promise<void> }> {
-  if ((attachment.encryptionMode ?? "none") === "none") {
+  const encryptionMode = parseStorageEncryptionMode(attachment.encryptionMode, "attachment");
+  if (encryptionMode === "none") {
     const { size } = await stat(attachment.storagePath);
     const stream = createReadStream(attachment.storagePath);
     return { stream, size };
@@ -87,7 +89,7 @@ export async function openAttachmentStream(attachment: {
     const decryptedStream = await decryptStreamFromStorage(
       source,
       {
-        encryptionMode: attachment.encryptionMode === "local-v1" ? "local-v1" : "none",
+        encryptionMode,
         wrappedDek: attachment.wrappedDek,
         kekKeyId: attachment.kekKeyId,
       },
@@ -134,14 +136,7 @@ export async function readAttachmentBytes(attachment: {
   kekKeyId: string | null;
 }): Promise<Buffer> {
   const raw = await readFile(attachment.storagePath);
-  const encryptionMode =
-    attachment.encryptionMode === "local-v1"
-      ? "local-v1"
-      : attachment.encryptionMode === "none" || attachment.encryptionMode == null
-        ? "none"
-        : (() => {
-            throw new Error(`Unsupported attachment encryption mode: ${attachment.encryptionMode}`);
-          })();
+  const encryptionMode = parseStorageEncryptionMode(attachment.encryptionMode, "attachment");
 
   return decryptBufferFromStorage(
     raw,
@@ -304,16 +299,10 @@ export async function readRawEmail(
   },
 ): Promise<Buffer> {
   const raw = await readFile(storagePath);
-  const encryptionMode: StorageEncryptionMetadata["encryptionMode"] =
-    encryption?.rawEmailEncryptionMode === "local-v1"
-      ? "local-v1"
-      : encryption?.rawEmailEncryptionMode === "none" || encryption?.rawEmailEncryptionMode == null
-        ? "none"
-        : (() => {
-            throw new Error(
-              `Unsupported raw email encryption mode: ${encryption?.rawEmailEncryptionMode}`,
-            );
-          })();
+  const encryptionMode = parseStorageEncryptionMode(
+    encryption?.rawEmailEncryptionMode,
+    "raw email",
+  );
 
   const metadata: Pick<StorageEncryptionMetadata, "encryptionMode" | "wrappedDek" | "kekKeyId"> = {
     encryptionMode,
@@ -393,16 +382,6 @@ export async function deleteDir(dirPath: string): Promise<void> {
 
 export async function clearStorageBackfillMeta(filePath: string): Promise<void> {
   await deleteFile(storageBackfillMetaPath(filePath));
-}
-
-/** Return mtime of a file, or null if it doesn't exist. */
-export async function fileMtime(filePath: string): Promise<Date | null> {
-  try {
-    const s = await stat(filePath);
-    return s.mtime;
-  } catch {
-    return null;
-  }
 }
 
 async function writeStorageBackfillMeta(

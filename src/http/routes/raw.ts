@@ -63,7 +63,8 @@ export function rawRoute(
       const sigVersion = req.headers["x-worker-sig-v"] as string | undefined;
       const localPart = req.headers["x-local-part"] as string | undefined;
       // SMTP envelope sender supplied by the Cloudflare Worker (message.from = MAIL FROM).
-      // Used as the authoritative sender for allow-rule enforcement.
+      // Claimed, not authenticated: stored for logs and fed to the SPF check only.
+      // Allow rules match the authenticated From: header identity (see queue.ts).
       const envelopeFrom = req.headers["x-envelope-from"] as string | undefined;
       const recipientDomain = req.headers["x-recipient-domain"] as string | undefined;
 

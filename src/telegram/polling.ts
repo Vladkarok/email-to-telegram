@@ -1,7 +1,6 @@
 import type { Bot } from "grammy";
 import type { Logger } from "pino";
 import { markBotHealthy, markBotUnhealthy } from "./health.js";
-import { nextPollingStartOptions } from "../startup/runtime.js";
 
 export interface PollingController {
   /** Starts long polling unless shutdown has begun; restarts after an error. */
@@ -30,14 +29,10 @@ export function createPollingController({
   restartDelayMs?: number;
 }): PollingController {
   let restartTimer: ReturnType<typeof setTimeout> | null = null;
-  let isInitialPollingStart = true;
   let run: Promise<void> | null = null;
 
   const start = async (): Promise<void> => {
     if (isShuttingDown()) return; // guard against already-queued setTimeout callbacks
-    const pollingStart = nextPollingStartOptions(isInitialPollingStart);
-    isInitialPollingStart = pollingStart.nextIsInitialPollingStart;
-
     try {
       await bot.api.getMe();
       await syncCommands(bot).catch((err: unknown) => {
@@ -58,7 +53,10 @@ export function createPollingController({
       if (isShuttingDown()) return;
       logger.info({ pending_update_count: pendingUpdateCount }, "telegram.polling.started");
       const current = bot.start({
-        drop_pending_updates: pollingStart.dropPendingUpdates,
+        // Never drop pending updates, the first start included: updates sent
+        // while no process was polling (a deploy, a restart) are handled after
+        // start, within Telegram's 24-h retention.
+        drop_pending_updates: false,
         // grammY runs onStart once deleteWebhook has succeeded, right before
         // the first getUpdates: healthy means polling.
         onStart: () => {

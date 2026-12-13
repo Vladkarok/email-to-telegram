@@ -1293,9 +1293,9 @@ describe.skipIf(!hasTestDatabase)("first-bounce notice on real Postgres", () => 
     it("two rejections from different domains moments apart both reach the owner", async () => {
       const aliasId = await workingAlias();
       const { api, sent } = fakeApi();
-      // a.example's job authenticates only once b.example's job has claimed
-      // (it authenticates after its claim commits), so b's claim replaces
-      // a's token before a revalidates.
+      // a.example's job authenticates only once b.example's job has claimed, so
+      // both claims land moments apart and the later one replaces the earlier
+      // token. Which job claims first is not fixed.
       let bClaimed: () => void = () => {};
       const afterB = new Promise<void>((resolve) => {
         bClaimed = resolve;
@@ -1320,16 +1320,17 @@ describe.skipIf(!hasTestDatabase)("first-bounce notice on real Postgres", () => 
       });
       await queue.whenIdle();
       expect(await rejectionCount("sent")).toBe(2);
-      // Only the live token's notice (b's) keeps a one-tap; a's still says
-      // which sender was rejected.
+      // The two jobs run concurrently, so either may claim second and hold the
+      // live token. Whichever it is keeps the one-tap; the other notice still
+      // says which sender was rejected, without a stale token.
       const live = (await activation(aliasId)).token;
-      expect(sent.map((m) => [m.text.includes("a.example"), tokenOf(m)])).toEqual(
-        expect.arrayContaining([
-          [true, null],
-          [false, live],
-        ]),
-      );
+      expect(live).not.toBeNull();
       expect(sent).toHaveLength(2);
+      const noticeFor = (domain: string) => sent.filter((m) => m.text.includes(domain));
+      expect(noticeFor("a.example")).toHaveLength(1);
+      expect(noticeFor("b.example")).toHaveLength(1);
+      const tokens = sent.map((m) => tokenOf(m));
+      expect(tokens).toEqual(expect.arrayContaining([live, null]));
     });
 
     it("issues a fresh token without touching the first-bounce budget", async () => {

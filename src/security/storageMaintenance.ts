@@ -10,7 +10,11 @@ import {
   overwritePendingRawEmailMeta,
   type PendingRawEmailMeta,
 } from "../storage/disk.js";
-import { rewrapStorageEncryptionMetadata, type StorageEncryptionMetadata } from "./encryption.js";
+import {
+  parseStorageEncryptionMode,
+  rewrapStorageEncryptionMetadata,
+  type StorageEncryptionMetadata,
+} from "./encryption.js";
 import { backfillDeliveryLogMetadata, rewrapDeliveryLogMetadata } from "./deliveryLogMetadata.js";
 
 type Db = NodePgDatabase<typeof schema>;
@@ -122,8 +126,10 @@ export async function rewrapStoredEncryptionKeys(
     const next = await rewrapDeliveryLogMetadata({
       id: deliveryLog.id,
       metadataCiphertext: deliveryLog.metadataCiphertext,
-      metadataEncryptionMode:
-        deliveryLog.metadataEncryptionMode === "local-v1" ? "local-v1" : "none",
+      metadataEncryptionMode: parseStorageEncryptionMode(
+        deliveryLog.metadataEncryptionMode,
+        "delivery-log metadata",
+      ),
       metadataWrappedDek: deliveryLog.metadataWrappedDek,
       metadataKekKeyId: deliveryLog.metadataKekKeyId,
       metadataEncryptedAt: deliveryLog.metadataEncryptedAt,
@@ -149,7 +155,11 @@ export async function rewrapStoredEncryptionKeys(
 
   const pendingRawEmails = await listPendingRawEmails(rawEmailDir);
   for (const pendingRawEmail of pendingRawEmails) {
-    if ((pendingRawEmail.rawEmailEncryptionMode ?? "none") !== "local-v1") continue;
+    const pendingMode = parseStorageEncryptionMode(
+      pendingRawEmail.rawEmailEncryptionMode,
+      "pending raw email",
+    );
+    if (pendingMode !== "local-v1") continue;
     const next = await rewrapStorageEncryptionMetadata({
       encryptionMode: "local-v1",
       wrappedDek: pendingRawEmail.rawEmailWrappedDek ?? null,
@@ -283,8 +293,10 @@ export async function backfillStoredEncryption(
       headerFrom: deliveryLog.headerFrom,
       subject: deliveryLog.subject,
       metadataCiphertext: deliveryLog.metadataCiphertext,
-      metadataEncryptionMode:
-        deliveryLog.metadataEncryptionMode === "local-v1" ? "local-v1" : "none",
+      metadataEncryptionMode: parseStorageEncryptionMode(
+        deliveryLog.metadataEncryptionMode,
+        "delivery-log metadata",
+      ),
       metadataWrappedDek: deliveryLog.metadataWrappedDek,
       metadataKekKeyId: deliveryLog.metadataKekKeyId,
       metadataEncryptedAt: deliveryLog.metadataEncryptedAt,

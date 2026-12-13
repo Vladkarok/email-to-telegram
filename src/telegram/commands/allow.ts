@@ -1,5 +1,5 @@
 import type { CommandContext, Context } from "grammy";
-import { loadConfig } from "../../config.js";
+import { getConfig } from "../../config.js";
 import { bounceAwaitsResend } from "../../db/repos/aliasActivation.js";
 import { higherLimitsContactLine } from "../../billing/selfServe.js";
 import { getDb } from "../../db/client.js";
@@ -164,7 +164,7 @@ export async function replyForAllowRuleLimitFailure(
       escapeHtml(address),
       limit.used ?? limitValue,
       limitValue,
-      higherLimitsContactLine(loadConfig(), messages),
+      higherLimitsContactLine(getConfig(), messages),
     );
     await ctx.reply(text, { parse_mode: "HTML" });
     return;

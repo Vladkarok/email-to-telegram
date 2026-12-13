@@ -132,8 +132,9 @@ function extractRecipientParts(address: string): { localPart: string; domain: st
   return local.length > 0 && domain.length > 0 ? { localPart: local, domain } : null;
 }
 
+/** The raw route rejects with 403 or 413 (REJECTION_POLICY); anything else may be retried. */
 function isPermanentRawUploadFailure(status: number): boolean {
-  return status === 402 || status === 403 || status === 413;
+  return status === 403 || status === 413;
 }
 
 function logSpfObservation(headers: Headers): void {

@@ -9,12 +9,12 @@ import { applyPlanLimitOverrides } from "../../../src/billing/plans.js";
 
 const mockClaimQuotaNotification = vi.fn();
 const mockFindUserById = vi.fn();
-const mockLoadConfig = vi.fn();
+const mockGetConfig = vi.fn();
 
 vi.mock("../../../src/config.js", async () => {
   const actual =
     await vi.importActual<typeof import("../../../src/config.js")>("../../../src/config.js");
-  return { ...actual, loadConfig: (): unknown => mockLoadConfig() };
+  return { ...actual, getConfig: (): unknown => mockGetConfig() };
 });
 
 const HOSTED_CONFIG = { appMode: "hosted", billingProvider: "none", supportContact: undefined };
@@ -60,7 +60,7 @@ describe("notifyQuotaExhausted", () => {
     vi.clearAllMocks();
     mockClaimQuotaNotification.mockResolvedValue(true);
     mockFindUserById.mockResolvedValue(FREE_USER);
-    mockLoadConfig.mockReturnValue(HOSTED_CONFIG);
+    mockGetConfig.mockReturnValue(HOSTED_CONFIG);
   });
 
   it("sends one Telegram notice to the owner's private chat when the claim wins", async () => {
@@ -147,7 +147,7 @@ describe("notifyQuotaExhausted", () => {
   });
 
   it("names the operator contact in donation mode, never a sale or /donate", async () => {
-    mockLoadConfig.mockReturnValue({
+    mockGetConfig.mockReturnValue({
       appMode: "hosted",
       billingProvider: "donation",
       supportContact: "@op<x>",
@@ -162,7 +162,7 @@ describe("notifyQuotaExhausted", () => {
   });
 
   it("names the operator contact with manual billing", async () => {
-    mockLoadConfig.mockReturnValue({
+    mockGetConfig.mockReturnValue({
       appMode: "hosted",
       billingProvider: "none",
       supportContact: "@op",
@@ -182,7 +182,7 @@ describe("notifyApproachingMonthlyLimit", () => {
     vi.stubEnv("APP_MODE", "hosted");
     mockClaimQuotaNotification.mockResolvedValue(true);
     mockFindUserById.mockResolvedValue(FREE_USER);
-    mockLoadConfig.mockReturnValue(HOSTED_CONFIG);
+    mockGetConfig.mockReturnValue(HOSTED_CONFIG);
   });
 
   afterEach(() => {

@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockCtx } from "../../../helpers/mockContext.js";
 
-const mockLoadConfig = vi.fn();
+const mockGetConfig = vi.fn();
 vi.mock("../../../../src/config.js", () => ({
-  loadConfig: (): unknown => mockLoadConfig(),
+  getConfig: (): unknown => mockGetConfig(),
 }));
 
 vi.mock("../../../../src/db/client.js", () => ({
@@ -23,7 +23,7 @@ describe("/privacy command", () => {
   beforeEach(() => vi.clearAllMocks());
 
   it("renders the policy with support contact and policy URL when configured", async () => {
-    mockLoadConfig.mockReturnValue({
+    mockGetConfig.mockReturnValue({
       supportContact: "@admin",
       privacyPolicyUrl: "https://example.com/privacy",
     });
@@ -40,7 +40,7 @@ describe("/privacy command", () => {
   });
 
   it("omits contact and URL lines when neither is configured", async () => {
-    mockLoadConfig.mockReturnValue({ supportContact: undefined, privacyPolicyUrl: undefined });
+    mockGetConfig.mockReturnValue({ supportContact: undefined, privacyPolicyUrl: undefined });
     const ctx = createMockCtx({ chatType: "private" });
 
     await privacyHandler(ctx);

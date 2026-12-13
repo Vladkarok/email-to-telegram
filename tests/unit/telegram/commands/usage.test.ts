@@ -3,9 +3,9 @@ import { createMockCtx } from "../../../helpers/mockContext.js";
 
 vi.mock("../../../../src/db/client.js", () => ({ getDb: vi.fn(() => ({})) }));
 
-const mockLoadConfig = vi.fn(() => ({ appMode: "hosted" }));
+const mockGetConfig = vi.fn(() => ({ appMode: "hosted" }));
 vi.mock("../../../../src/config.js", () => ({
-  loadConfig: (): unknown => mockLoadConfig(),
+  getConfig: (): unknown => mockGetConfig(),
 }));
 
 const mockFindUserById = vi.fn();
@@ -51,7 +51,7 @@ const { usageHandler } = await import("../../../../src/telegram/commands/usage.j
 describe("/usage command", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockUsageMonthForDate.mockReturnValue("2026-04");
     mockGetUserUsageMonth.mockResolvedValue({
       organizationId: "org-1",
@@ -71,7 +71,7 @@ describe("/usage command", () => {
   });
 
   it("in self-hosted mode replies with billing-disabled message", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "self-hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "self-hosted" });
     const ctx = createMockCtx({ chatType: "private" });
 
     await usageHandler(ctx);

@@ -29,7 +29,12 @@ vi.mock("../../../src/observability/metrics.js", () => ({
   recordManualPlanGrant: (...args: unknown[]): unknown => mockRecordManualPlanGrant(...args),
 }));
 
-const { grantManualUserPlan } = await import("../../../src/billing/manual.js");
+const {
+  grantManualUserPlan,
+  parseManualPlanCode,
+  parseManualSubscriptionStatus,
+  parsePaidThroughDate,
+} = await import("../../../src/billing/manual.js");
 
 function buildDb() {
   const execute = vi.fn().mockResolvedValue(undefined);
@@ -224,6 +229,39 @@ describe("grantManualUserPlan", () => {
     expect(mockFindOrCreateManualBillingEvent).not.toHaveBeenCalled();
   });
 
+  // The CLI and admin panel only parse input; these rules exist only here.
+  it.each([
+    [{ planCode: "free", subscriptionStatus: "active" }, "free_status_required"],
+    [{ planCode: "pro", subscriptionStatus: "free" }, "free_status_not_allowed_for_paid_plan"],
+    [
+      { planCode: "pro", subscriptionStatus: "canceled", paidThroughAt: new Date() },
+      "paid_through_not_allowed",
+    ],
+    [{ planCode: "business", subscriptionStatus: "canceled" }, "canceled_not_allowed_for_business"],
+    [{ paymentReference: "   " }, "payment_reference_required"],
+    [{ paymentReference: "x".repeat(256) }, "payment_reference_too_long"],
+    [{ note: "x".repeat(1001) }, "note_too_long"],
+    [{ planCode: "platinum" }, "invalid_plan"],
+    [{ subscriptionStatus: "trialing" }, "invalid_status"],
+  ] as const)("rejects %o with %s before writing", async (overrides, code) => {
+    const { db } = buildDb();
+
+    await expect(
+      grantManualUserPlan(db, {
+        telegramUserId: 123n,
+        planCode: "business",
+        subscriptionStatus: "active",
+        paidThroughAt: null,
+        paymentReference: "wise-001",
+        note: null,
+        operatorSource: "cli",
+        ...(overrides as object),
+      }),
+    ).resolves.toEqual({ ok: false, code });
+
+    expect(mockFindOrCreateUserById).not.toHaveBeenCalled();
+  });
+
   it("rejects replaying a historical event that kept the Stripe link", async () => {
     mockFindManualBillingEventByUserAndPaymentReference.mockResolvedValue({
       id: "event-1",
@@ -325,5 +363,60 @@ describe("grantManualUserPlan", () => {
       123n,
       expect.objectContaining({ stripeCustomerId: null, stripeSubscriptionId: null }),
     );
+  });
+});
+
+describe("parsePaidThroughDate", () => {
+  it("resolves a calendar date to the end of that UTC day", () => {
+    expect(parsePaidThroughDate("2026-06-30")).toEqual({
+      ok: true,
+      paidThroughAt: new Date("2026-06-30T23:59:59.999Z"),
+    });
+  });
+
+  it("keeps an explicit ISO timestamp as given", () => {
+    expect(parsePaidThroughDate("2026-06-30T00:00:00Z")).toEqual({
+      ok: true,
+      paidThroughAt: new Date("2026-06-30T00:00:00.000Z"),
+    });
+    expect(parsePaidThroughDate("2026-06-30T12:00:00.5+02:00")).toEqual({
+      ok: true,
+      paidThroughAt: new Date("2026-06-30T10:00:00.500Z"),
+    });
+  });
+
+  it("rejects impossible calendar dates", () => {
+    expect(parsePaidThroughDate("2026-02-31")).toEqual({
+      ok: false,
+      reason: "invalid_calendar_date",
+    });
+    expect(parsePaidThroughDate("2026-02-31T00:00:00Z")).toEqual({
+      ok: false,
+      reason: "invalid_calendar_date",
+    });
+  });
+
+  it("rejects other formats", () => {
+    for (const raw of ["", "05/30/2026", "December 31 2026", "2026-06-30T00:00", "2026-6-30"]) {
+      expect(parsePaidThroughDate(raw)).toEqual({ ok: false, reason: "invalid_format" });
+    }
+  });
+});
+
+describe("manual plan/status parsers", () => {
+  it("accepts every plan code and rejects anything else", () => {
+    for (const code of ["free", "personal", "pro", "team", "business"]) {
+      expect(parseManualPlanCode(code)).toBe(code);
+    }
+    expect(parseManualPlanCode("platinum")).toBeNull();
+    expect(parseManualPlanCode("")).toBeNull();
+  });
+
+  it("accepts only manual statuses", () => {
+    for (const status of ["free", "active", "canceled"]) {
+      expect(parseManualSubscriptionStatus(status)).toBe(status);
+    }
+    expect(parseManualSubscriptionStatus("trialing")).toBeNull();
+    expect(parseManualSubscriptionStatus("past_due")).toBeNull();
   });
 });

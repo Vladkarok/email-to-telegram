@@ -1,5 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
 import { parseStartupOptions } from "../../src/cli.js";
+import { grantManualUserPlan } from "../../src/billing/manual.js";
+import { buildManualBillingUserInput } from "../../src/startup/hostedManualBilling.js";
+
+// Business rules are rejected before grantManualUserPlan opens a transaction,
+// so a db that throws on use proves the rejection happened in validation.
+const unusedDb = {
+  transaction: () => {
+    throw new Error("validation should reject before touching the db");
+  },
+} as never;
+
+async function grantFromArgv(argv: string[]) {
+  const opts = parseStartupOptions([...argv, "--manual-payment-reference", "wise-cli-001"]);
+  return grantManualUserPlan(unusedDb, buildManualBillingUserInput(opts));
+}
 
 const FUTURE_DATE = "2099-01-01";
 
@@ -114,7 +129,7 @@ describe("parseStartupOptions: manual billing", () => {
       expect(opts.hostedSetUserPlanTelegramUserId).toBe("123");
       expect(opts.manualPlanCode).toBe("pro");
       expect(opts.manualSubscriptionStatus).toBe("active");
-      expect(opts.manualPaidThroughAt).toEqual(new Date(`${FUTURE_DATE}T00:00:00.000Z`));
+      expect(opts.manualPaidThroughAt).toEqual(new Date(`${FUTURE_DATE}T23:59:59.999Z`));
       expect(opts.manualPaymentReference).toBe("wise-2026-04-001");
       expect(opts.manualNote).toBe("Manual Wise payment");
       expect(opts.warnings).toEqual([]);
@@ -132,10 +147,25 @@ describe("parseStartupOptions: manual billing", () => {
       expect(opts.manualSubscriptionStatus).toBe("active");
     });
 
-    it("rejects plan without paid-through unless plan is business", () => {
-      expect(() => parseStartupOptions(["--hosted-set-user-plan", "123", "--plan", "pro"])).toThrow(
-        /--paid-through is required/i,
-      );
+    it("keeps an explicit ISO timestamp for --paid-through unchanged", () => {
+      const opts = parseStartupOptions([
+        "--hosted-set-user-plan",
+        "123",
+        "--plan",
+        "pro",
+        "--paid-through",
+        "2099-01-01T12:30:00+02:00",
+      ]);
+      expect(opts.manualPaidThroughAt).toEqual(new Date("2099-01-01T10:30:00.000Z"));
+    });
+
+    it("leaves the paid-through requirement to grantManualUserPlan", async () => {
+      expect(() =>
+        parseStartupOptions(["--hosted-set-user-plan", "123", "--plan", "pro"]),
+      ).not.toThrow();
+      await expect(
+        grantFromArgv(["--hosted-set-user-plan", "123", "--plan", "pro"]),
+      ).resolves.toEqual({ ok: false, code: "paid_through_required" });
     });
 
     it("allows business plan without paid-through", () => {
@@ -145,17 +175,10 @@ describe("parseStartupOptions: manual billing", () => {
       expect(opts.manualPaidThroughAt).toBeNull();
     });
 
-    it("rejects --plan free with --status active", () => {
-      expect(() =>
-        parseStartupOptions([
-          "--hosted-set-user-plan",
-          "123",
-          "--plan",
-          "free",
-          "--status",
-          "active",
-        ]),
-      ).toThrow(/--plan free.*--status free/i);
+    it("leaves --plan free with --status active to grantManualUserPlan", async () => {
+      await expect(
+        grantFromArgv(["--hosted-set-user-plan", "123", "--plan", "free", "--status", "active"]),
+      ).resolves.toEqual({ ok: false, code: "free_status_required" });
     });
 
     it("rejects the retired --keep-stripe-link flag", () => {
@@ -268,9 +291,9 @@ describe("parseStartupOptions: manual billing", () => {
       ).toThrow(/--status/i);
     });
 
-    it("rejects --note longer than 1000 characters", () => {
-      expect(() =>
-        parseStartupOptions([
+    it("leaves the --note length limit to grantManualUserPlan", async () => {
+      await expect(
+        grantFromArgv([
           "--hosted-set-user-plan",
           "123",
           "--plan",
@@ -280,7 +303,7 @@ describe("parseStartupOptions: manual billing", () => {
           "--note",
           "x".repeat(1001),
         ]),
-      ).toThrow(/--note/i);
+      ).resolves.toEqual({ ok: false, code: "note_too_long" });
     });
   });
 });

@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mockLoadConfig = vi.fn(() => ({ appMode: "hosted" }));
+const mockGetConfig = vi.fn(() => ({ appMode: "hosted" }));
 
 vi.mock("../../../src/config.js", () => ({
-  loadConfig: (): unknown => mockLoadConfig(),
+  getConfig: (): unknown => mockGetConfig(),
 }));
 
 const { AliasImpersonationError, assertAliasNotImpersonation } =
@@ -13,7 +13,7 @@ describe("assertAliasNotImpersonation (hosted mode)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     delete process.env["APP_MODE"];
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
   });
 
   describe("exact-match blocklist (RFC 2142 + generic admins)", () => {
@@ -263,7 +263,7 @@ describe("assertAliasNotImpersonation (self-hosted mode)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     delete process.env["APP_MODE"];
-    mockLoadConfig.mockReturnValue({ appMode: "self-hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "self-hosted" });
   });
 
   it("is a no-op in self-hosted mode — operator owns the namespace", () => {

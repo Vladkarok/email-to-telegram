@@ -1,10 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
-  processInboundEmail,
   queueInboundEmail,
   deliverQueuedEmail,
   type DeliverySettings,
 } from "../../../src/email/pipeline.js";
+import { processInboundEmail } from "../../helpers/processInboundEmail.js";
 import { insertDeliveryAttempt } from "../../../src/db/repos/deliveryAttempts.js";
 import { getPlanDefinition } from "../../../src/billing/plans.js";
 import { metricsRegistry, resetMetricsForTests } from "../../../src/observability/metrics.js";

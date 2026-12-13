@@ -1,6 +1,6 @@
 import type { Context } from "grammy";
 import { settingsHelpText, safetyDisclaimerText } from "../renderModeGuidance.js";
-import { loadConfig } from "../../config.js";
+import { getConfig } from "../../config.js";
 import { resolveSupportContact } from "../../billing/selfServe.js";
 import { getDb } from "../../db/client.js";
 import { getMessages, resolveLocale, type Messages } from "../../i18n/index.js";
@@ -9,7 +9,7 @@ import { escapeHtml } from "../../utils/html.js";
 const ISSUES_URL = "https://github.com/Vladkarok/email-to-telegram/issues";
 
 export async function helpHandler(ctx: Context): Promise<void> {
-  const config = loadConfig();
+  const config = getConfig();
   const locale = await resolveHelpLocale(ctx);
   const messages = getMessages(locale);
   const billingHelp = billingHelpSection(config, messages);
@@ -31,7 +31,7 @@ export async function helpHandler(ctx: Context): Promise<void> {
  * operator for higher limits, the same line the quota notices use. Anything
  * else shows no billing section.
  */
-function billingHelpSection(config: ReturnType<typeof loadConfig>, messages: Messages): string {
+function billingHelpSection(config: ReturnType<typeof getConfig>, messages: Messages): string {
   if (config.appMode === "hosted" && config.billingProvider === "donation") {
     const contact = escapeHtml(resolveSupportContact(config));
     return `${messages.help.billingManual}\n${messages.quotaNotice.higherLimitsContact(contact)}`;

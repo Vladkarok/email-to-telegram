@@ -7,6 +7,7 @@ import {
   isMissingFileError,
   listPendingRawEmails,
   openAttachmentStream,
+  readAttachmentBytes,
   readRawEmail,
   writeAttachment,
   writeRawEmail,
@@ -176,6 +177,49 @@ describe("pending raw email metadata", () => {
         kekKeyId: metadata.kekKeyId,
       }),
     ).rejects.toThrow();
+  });
+
+  it("refuses to stream an attachment with an unknown encryption mode as plaintext", async () => {
+    const root = await mkdtemp(join(tmpdir(), "email-to-telegram-disk-"));
+    tempDirs.push(root);
+    configureStorageEncryption({
+      mode: "local-v1",
+      masterKey: Buffer.alloc(32, 13).toString("base64"),
+      masterKeyId: "unknown-mode-key",
+    });
+
+    const storagePath = join(root, "unknown-mode.bin");
+    const metadata = await writeAttachment(storagePath, "att-unknown", Buffer.from("secret"));
+    const attachment = {
+      id: "att-unknown",
+      storagePath,
+      sizeBytes: 6,
+      encryptionMode: "local-v2",
+      wrappedDek: metadata.wrappedDek,
+      kekKeyId: metadata.kekKeyId,
+    };
+
+    await expect(openAttachmentStream(attachment)).rejects.toThrow(
+      "Unsupported attachment encryption mode: local-v2",
+    );
+    await expect(readAttachmentBytes(attachment)).rejects.toThrow(
+      "Unsupported attachment encryption mode: local-v2",
+    );
+  });
+
+  it("refuses to read a raw email with an unknown encryption mode", async () => {
+    const root = await mkdtemp(join(tmpdir(), "email-to-telegram-disk-"));
+    tempDirs.push(root);
+    const storagePath = join(root, "message.eml");
+    await writeFile(storagePath, "ciphertext-looking bytes");
+
+    await expect(
+      readRawEmail(storagePath, {
+        rawEmailEncryptionMode: "aws-kms",
+        rawEmailWrappedDek: null,
+        rawEmailKekKeyId: null,
+      }),
+    ).rejects.toThrow("Unsupported raw email encryption mode: aws-kms");
   });
 
   it("keeps newly encrypted raw emails readable after moving them to a new storage root", async () => {

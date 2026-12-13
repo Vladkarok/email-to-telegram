@@ -13,7 +13,7 @@ vi.mock("../../../../src/i18n/index.js", async () => {
 });
 
 vi.mock("../../../../src/config.js", () => ({
-  loadConfig: (): unknown => ({ supportContact: "@op<x>" }),
+  getConfig: (): unknown => ({ supportContact: "@op<x>" }),
 }));
 
 const mockFindUserById = vi.fn();

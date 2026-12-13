@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mockLoadConfig = vi.fn((): { appMode: string } => ({ appMode: "self-hosted" }));
+const mockGetConfig = vi.fn((): { appMode: string } => ({ appMode: "self-hosted" }));
 vi.mock("../../src/config.js", () => ({
-  loadConfig: (): unknown => mockLoadConfig(),
+  getConfig: (): unknown => mockGetConfig(),
 }));
 
 const mockFindAliasByLocalPart = vi.fn();
@@ -35,7 +35,7 @@ const savedAppMode = process.env["APP_MODE"];
 beforeEach(() => {
   vi.clearAllMocks();
   delete process.env["APP_MODE"];
-  mockLoadConfig.mockReturnValue({ appMode: "self-hosted" });
+  mockGetConfig.mockReturnValue({ appMode: "self-hosted" });
   mockFindAliasByLocalPart.mockResolvedValue(null);
   mockFindHostedInboundBlock.mockResolvedValue(null);
   mockReserveBuckets.mockResolvedValue(true);
@@ -61,20 +61,20 @@ function enter(mode: Mode): void {
     case "env hosted":
       // The env wins over a config that says otherwise.
       process.env["APP_MODE"] = "hosted";
-      mockLoadConfig.mockReturnValue({ appMode: "self-hosted" });
+      mockGetConfig.mockReturnValue({ appMode: "self-hosted" });
       return;
     case "env self-hosted":
       process.env["APP_MODE"] = "self-hosted";
-      mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+      mockGetConfig.mockReturnValue({ appMode: "hosted" });
       return;
     case "config hosted":
-      mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+      mockGetConfig.mockReturnValue({ appMode: "hosted" });
       return;
     case "config self-hosted":
-      mockLoadConfig.mockReturnValue({ appMode: "self-hosted" });
+      mockGetConfig.mockReturnValue({ appMode: "self-hosted" });
       return;
     case "no config":
-      mockLoadConfig.mockImplementation(() => {
+      mockGetConfig.mockImplementation(() => {
         throw new Error("Invalid configuration");
       });
   }
@@ -91,7 +91,7 @@ describe("isHostedMode", () => {
     isHostedMode();
     enter("env self-hosted");
     isHostedMode();
-    expect(mockLoadConfig).not.toHaveBeenCalled();
+    expect(mockGetConfig).not.toHaveBeenCalled();
   });
 });
 
