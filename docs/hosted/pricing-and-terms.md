@@ -50,7 +50,7 @@ is realistic:
 - Telegram: [@yolovlad](https://t.me/yolovlad)
 - Email: `vladyslavkarpenko3@gmail.com`
 
-These are handled case-by-case during beta. There is no Stripe checkout,
+These are handled case-by-case during beta. There is no online checkout,
 no self-serve plan upgrade, and no published price list.
 
 ## Future Paid Plans

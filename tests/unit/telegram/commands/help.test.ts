@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockCtx } from "../../../helpers/mockContext.js";
 
-const mockLoadConfig = vi.fn(() => ({ appMode: "hosted", billingProvider: "stripe" }));
+const mockLoadConfig = vi.fn(() => ({ appMode: "hosted", billingProvider: "none" }));
 vi.mock("../../../../src/config.js", () => ({
   loadConfig: (): unknown => mockLoadConfig(),
 }));
@@ -11,24 +11,21 @@ const { helpHandler } = await import("../../../../src/telegram/commands/help.js"
 describe("/help command", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockLoadConfig.mockReturnValue({ appMode: "hosted", billingProvider: "stripe" });
+    mockLoadConfig.mockReturnValue({ appMode: "hosted", billingProvider: "none" });
   });
 
-  it("shows Stripe billing commands when self-serve billing is enabled", async () => {
+  it("shows the language command and support line", async () => {
     const ctx = createMockCtx({ chatType: "private" });
 
     await helpHandler(ctx);
 
     const [text] = ctx.reply.mock.calls[0] as [string];
-    expect(text).toContain("/upgrade");
-    expect(text).toContain("/portal");
     expect(text).toContain("/language");
-    expect(text).toMatch(/Stripe checkout|billing portal/i);
     expect(text).toContain("https://github.com/Vladkarok/email-to-telegram/issues");
     expect(text).toMatch(/Message .* or open an issue/);
   });
 
-  it("hides all billing commands in hosted mode without self-serve billing", async () => {
+  it("hides all billing commands in hosted mode without a billing provider", async () => {
     mockLoadConfig.mockReturnValue({ appMode: "hosted", billingProvider: "none" });
     const ctx = createMockCtx({ chatType: "private" });
 

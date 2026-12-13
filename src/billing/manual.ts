@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 import {
   findOrCreateUserById,
   findUserByIdForUpdate,
+  hasLivePaidSubscription,
   updateUserBillingState,
 } from "../db/repos/users.js";
 import {
@@ -28,7 +29,6 @@ export interface ManualPlanGrantInput {
   paidThroughAt: Date | null;
   paymentReference: string;
   note: string | null;
-  keptStripeLink: boolean;
   operatorSource: OperatorSource;
 }
 
@@ -43,7 +43,6 @@ export type ManualGrantErrorCode =
   | "invalid_status"
   | "free_status_required"
   | "paid_through_required"
-  | "keep_stripe_link_not_allowed"
   | "free_status_not_allowed_for_paid_plan"
   | "concurrent_update"
   | "payment_reference_required"
@@ -60,7 +59,6 @@ export interface ManualGrantSummary {
   paidThroughAt: string | null;
   paymentReference: string | null;
   note: string | null;
-  keptStripeLink: boolean;
   manualBillingEventId: string;
   operatorSource: string;
 }
@@ -93,9 +91,6 @@ function validatePlanInput(
   if (input.planCode !== "free" && input.subscriptionStatus === "free") {
     return { ok: false, code: "free_status_not_allowed_for_paid_plan" };
   }
-  if (input.keptStripeLink && input.planCode !== "business") {
-    return { ok: false, code: "keep_stripe_link_not_allowed" };
-  }
   const isPaidPlan =
     input.planCode === "personal" || input.planCode === "pro" || input.planCode === "team";
   if (isPaidPlan && input.subscriptionStatus === "active" && input.paidThroughAt == null) {
@@ -119,20 +114,22 @@ function validatePlanInput(
   return { ok: true };
 }
 
+/**
+ * A manual grant always clears the legacy Stripe linkage and period columns:
+ * self-serve billing is gone, so nothing can keep them in sync. The columns
+ * stay in the schema only so historical rows survive a rollback.
+ */
 function buildBillingPatch(input: ManualPlanGrantInput): Record<string, unknown> {
-  const patch: Record<string, unknown> = {
+  return {
     planCode: input.planCode,
     subscriptionStatus: input.subscriptionStatus,
     paidThroughAt: input.paidThroughAt,
+    stripeCustomerId: null,
+    stripeSubscriptionId: null,
+    trialEndsAt: null,
+    currentPeriodStart: null,
+    currentPeriodEnd: null,
   };
-  if (!input.keptStripeLink) {
-    patch.stripeCustomerId = null;
-    patch.stripeSubscriptionId = null;
-    patch.trialEndsAt = null;
-    patch.currentPeriodStart = null;
-    patch.currentPeriodEnd = null;
-  }
-  return patch;
 }
 
 function buildEventInput(
@@ -146,7 +143,6 @@ function buildEventInput(
     paidThroughAt: input.paidThroughAt,
     paymentReference: input.paymentReference,
     note: input.note,
-    keptStripeLink: input.keptStripeLink,
     operatorSource: input.operatorSource,
   };
 }
@@ -163,7 +159,6 @@ function summarize(
     paidThroughAt: input.paidThroughAt ? input.paidThroughAt.toISOString() : null,
     paymentReference: input.paymentReference,
     note: input.note,
-    keptStripeLink: input.keptStripeLink,
     manualBillingEventId,
     operatorSource: input.operatorSource,
   };
@@ -177,7 +172,6 @@ function summarizeEvent(event: {
   paidThroughAt: Date | null;
   paymentReference: string | null;
   note: string | null;
-  keptStripeLink: boolean;
   operatorSource?: string | null;
 }): ManualGrantSummary {
   return {
@@ -187,12 +181,16 @@ function summarizeEvent(event: {
     paidThroughAt: event.paidThroughAt ? event.paidThroughAt.toISOString() : null,
     paymentReference: event.paymentReference,
     note: event.note,
-    keptStripeLink: event.keptStripeLink,
     manualBillingEventId: event.id,
     operatorSource: event.operatorSource ?? "cli",
   };
 }
 
+/**
+ * A historical event recorded with `keptStripeLink` (the retired
+ * --keep-stripe-link option) never matches: replaying it now would clear the
+ * link it promised to keep.
+ */
 function payloadMatchesEvent(
   event: {
     planCode: string;
@@ -207,7 +205,7 @@ function payloadMatchesEvent(
     event.planCode === input.planCode &&
     event.subscriptionStatus === input.subscriptionStatus &&
     (event.paidThroughAt?.getTime() ?? null) === (input.paidThroughAt?.getTime() ?? null) &&
-    event.keptStripeLink === input.keptStripeLink &&
+    !event.keptStripeLink &&
     event.note === input.note
   );
 }
@@ -227,23 +225,16 @@ function userMatchesStoredEvent(
     planCode: string;
     subscriptionStatus: string;
     paidThroughAt: Date | null;
-    keptStripeLink: boolean;
   },
 ): boolean {
   if (user.planCode !== event.planCode) return false;
   if (user.subscriptionStatus !== event.subscriptionStatus) return false;
   if ((user.paidThroughAt?.getTime() ?? null) !== (event.paidThroughAt?.getTime() ?? null))
     return false;
-  if (!event.keptStripeLink) {
-    if (user.stripeCustomerId !== null || user.stripeSubscriptionId !== null) return false;
-    if (
-      user.trialEndsAt !== null ||
-      user.currentPeriodStart !== null ||
-      user.currentPeriodEnd !== null
-    )
-      return false;
-  }
-  return true;
+  if (user.stripeCustomerId !== null || user.stripeSubscriptionId !== null) return false;
+  return (
+    user.trialEndsAt === null && user.currentPeriodStart === null && user.currentPeriodEnd === null
+  );
 }
 
 class ConcurrentUpdateSignal extends Error {}
@@ -277,6 +268,11 @@ export async function grantManualUserPlan(
         }
         let reconciled = false;
         if (!userMatchesStoredEvent(user, existingEvent)) {
+          // Never let a stale payment-reference replay silently clear a live
+          // legacy Stripe linkage (which would bypass the /delete_me guard).
+          if (hasLivePaidSubscription(user)) {
+            return { ok: false, code: "payment_reference_conflict" };
+          }
           await updateUserBillingState(tx, input.telegramUserId, buildBillingPatch(input));
           reconciled = true;
         }
@@ -305,6 +301,9 @@ export async function grantManualUserPlan(
         }
         let reconciled = false;
         if (!userMatchesStoredEvent(user, event)) {
+          if (hasLivePaidSubscription(user)) {
+            return { ok: false, code: "payment_reference_conflict" };
+          }
           await updateUserBillingState(tx, input.telegramUserId, buildBillingPatch(input));
           reconciled = true;
         }

@@ -14,7 +14,6 @@ export interface StartupOptions {
   manualPaidThroughAt: Date | null;
   manualPaymentReference: string | null;
   manualNote: string | null;
-  manualKeepStripeLink: boolean;
   warnings: string[];
 }
 
@@ -45,8 +44,6 @@ const valuedAuxFlags = new Set([
   "--note",
 ]);
 
-const booleanAuxFlags = new Set(["--keep-stripe-link"]);
-
 function defaultOptions(): StartupOptions {
   return {
     migrateOnly: false,
@@ -61,7 +58,6 @@ function defaultOptions(): StartupOptions {
     manualPaidThroughAt: null,
     manualPaymentReference: null,
     manualNote: null,
-    manualKeepStripeLink: false,
     warnings: [],
   };
 }
@@ -90,15 +86,6 @@ export function parseStartupOptions(argv: readonly string[]): StartupOptions {
           break;
         case "--backfill-storage-encryption":
           options.backfillStorageEncryption = true;
-          break;
-      }
-      continue;
-    }
-
-    if (booleanAuxFlags.has(arg)) {
-      switch (arg) {
-        case "--keep-stripe-link":
-          options.manualKeepStripeLink = true;
           break;
       }
       continue;
@@ -214,8 +201,7 @@ export function parseStartupOptions(argv: readonly string[]): StartupOptions {
     options.manualSubscriptionStatus !== null ||
     options.manualPaidThroughAt !== null ||
     options.manualPaymentReference !== null ||
-    options.manualNote !== null ||
-    options.manualKeepStripeLink;
+    options.manualNote !== null;
 
   if (hasManualAuxFlag && !isManualPlanOperation) {
     throw new Error("Manual billing arguments require --hosted-set-user-plan");
@@ -232,16 +218,6 @@ export function parseStartupOptions(argv: readonly string[]): StartupOptions {
 
     if (options.manualPlanCode === "free" && options.manualSubscriptionStatus !== "free") {
       throw new Error("--plan free must be used with --status free");
-    }
-
-    if (options.manualPlanCode === "free" && options.manualKeepStripeLink) {
-      throw new Error("--keep-stripe-link is not allowed with --plan free");
-    }
-
-    if (options.manualKeepStripeLink && options.manualPlanCode !== "business") {
-      throw new Error(
-        "--keep-stripe-link is allowed only with --plan business (webhook overwrite protection)",
-      );
     }
 
     const requiresPaidThrough =

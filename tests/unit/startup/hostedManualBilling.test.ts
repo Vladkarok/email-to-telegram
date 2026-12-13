@@ -24,7 +24,6 @@ function startupOptions(overrides: Partial<StartupOptions>): StartupOptions {
     manualPaidThroughAt: null,
     manualPaymentReference: null,
     manualNote: null,
-    manualKeepStripeLink: false,
     warnings: [],
     ...overrides,
   } as StartupOptions;
@@ -62,7 +61,6 @@ describe("hostedManualBilling helpers", () => {
       subscriptionStatus: "active",
       paidThroughAt: new Date("2026-05-30T00:00:00.000Z"),
       paymentReference: "wise-2026-05-001",
-      keptStripeLink: false,
       operatorSource: "cli",
     });
   });
@@ -85,7 +83,6 @@ describe("hostedManualBilling helpers", () => {
       paidThroughAt: "2026-05-30T00:00:00.000Z",
       paymentReference: "wise-2026-05-001",
       note: "secret",
-      keptStripeLink: false,
       manualBillingEventId: "evt-1",
       operatorSource: "cli",
     });

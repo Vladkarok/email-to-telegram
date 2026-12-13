@@ -8,14 +8,18 @@ import {
 } from "../../db/repos/users.js";
 import { deleteHostedUser } from "../../dataLifecycle/deleteUser.js";
 import { getLogger } from "../../utils/logger.js";
+import { escapeHtml } from "../../utils/html.js";
+import { loadConfig } from "../../config.js";
+import { resolveSupportContact } from "../../billing/selfServe.js";
 import { CB_DELETE_ME_CONFIRM, CB_DELETE_ME_CANCEL } from "../callbacks.js";
 
 /**
  * /delete_me — GDPR right-to-erasure entry point.
  *
  * Shows a preview of what will be wiped and asks for inline confirmation.
- * Refuses if the user has a live paid Stripe subscription — they must
- * cancel it first to avoid orphaned billing state.
+ * Refuses while the user still has a live subscription from the retired
+ * Stripe integration: the app can no longer cancel it, so the user is sent
+ * to the operator, who cancels it in Stripe before the account is erased.
  */
 export async function deleteMeHandler(ctx: Context): Promise<void> {
   if (!ctx.from) return;
@@ -34,7 +38,9 @@ export async function deleteMeHandler(ctx: Context): Promise<void> {
   }
 
   if (hasLivePaidSubscription(user)) {
-    await ctx.reply(messages.deleteMe.activeSubscription);
+    await ctx.reply(messages.deleteMe.activeSubscription(supportContactHtml()), {
+      parse_mode: "HTML",
+    });
     return;
   }
 
@@ -63,12 +69,14 @@ export async function deleteMeConfirmCallback(ctx: Context): Promise<void> {
   const userId = BigInt(ctx.from.id);
   const logger = getLogger();
 
-  // Re-check live subscription at confirm time in case the user upgraded
-  // between sending /delete_me and tapping confirm.
+  // Re-check at confirm time: the confirm button may predate the check (a
+  // prompt sent before this guard existed) or be tapped long after it.
   const user = await findUserById(db, userId);
   if (user && hasLivePaidSubscription(user)) {
     await ctx.answerCallbackQuery();
-    await ctx.editMessageText(messages.deleteMe.activeSubscription);
+    await ctx.editMessageText(messages.deleteMe.activeSubscription(supportContactHtml()), {
+      parse_mode: "HTML",
+    });
     return;
   }
 
@@ -109,4 +117,8 @@ export async function deleteMeCancelCallback(ctx: Context): Promise<void> {
   const messages = getMessages(locale);
   await ctx.answerCallbackQuery();
   await ctx.editMessageText(messages.deleteMe.cancelled);
+}
+
+function supportContactHtml(): string {
+  return escapeHtml(resolveSupportContact(loadConfig()));
 }

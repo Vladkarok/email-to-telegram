@@ -30,16 +30,10 @@ const OPTIONAL_ENV = [
   "APP_MODE",
   "BILLING_PROVIDER",
   "HOSTED_MAIL_DOMAIN",
+  "DONATION_URL",
+  // Retired Stripe settings: set by the leftover-env test below.
   "STRIPE_SECRET_KEY",
-  "STRIPE_WEBHOOK_SECRET",
-  "STRIPE_PRICE_PERSONAL_MONTHLY",
-  "STRIPE_PRICE_PERSONAL_YEARLY",
-  "STRIPE_PRICE_PRO_MONTHLY",
-  "STRIPE_PRICE_PRO_YEARLY",
-  "STRIPE_PRICE_TEAM_MONTHLY",
-  "STRIPE_PRICE_TEAM_YEARLY",
   "BILLING_SUCCESS_URL",
-  "BILLING_CANCEL_URL",
   "ADMIN_ENABLED",
   "ADMIN_SECRET",
   "ADMIN_SESSION_SECRET",
@@ -94,7 +88,6 @@ describe("loadConfig", () => {
     expect(config.appMode).toBe("self-hosted");
     expect(config.billingProvider).toBe("none");
     expect(config.hostedMailDomain).toBeUndefined();
-    expect(config.stripePriceIds).toBeUndefined();
     expect(config.adminEnabled).toBe(false);
     expect(config.adminSecret).toBeUndefined();
     expect(config.adminSessionTtlMinutes).toBe(60);
@@ -271,59 +264,43 @@ describe("loadConfig", () => {
     expect(() => loadConfig()).toThrow(/HOSTED_MAIL_DOMAIN/i);
   });
 
-  it("rejects Stripe billing outside hosted mode", () => {
-    process.env["BILLING_PROVIDER"] = "stripe";
-
-    expect(() => loadConfig()).toThrow(/BILLING_PROVIDER=stripe requires APP_MODE=hosted/i);
-  });
-
-  it("requires all Stripe billing settings when Stripe is enabled", () => {
+  it("rejects the retired stripe billing provider", () => {
     process.env["APP_MODE"] = "hosted";
     process.env["HOSTED_MAIL_DOMAIN"] = "inbox.example.com";
     process.env["BILLING_PROVIDER"] = "stripe";
 
-    expect(() => loadConfig()).toThrow(/STRIPE_SECRET_KEY/);
+    expect(() => loadConfig()).toThrow(/BILLING_PROVIDER/);
   });
 
-  it("rejects malformed Stripe billing settings", () => {
-    process.env["APP_MODE"] = "hosted";
-    process.env["HOSTED_MAIL_DOMAIN"] = "inbox.example.com";
-    process.env["BILLING_PROVIDER"] = "stripe";
+  it("ignores leftover Stripe settings from an older .env", () => {
     process.env["STRIPE_SECRET_KEY"] = "not-a-secret-key";
-
-    expect(() => loadConfig()).toThrow(/STRIPE_SECRET_KEY/);
-  });
-
-  it("parses Stripe billing configuration", () => {
-    process.env["APP_MODE"] = "hosted";
-    process.env["HOSTED_MAIL_DOMAIN"] = "inbox.example.com";
-    process.env["BILLING_PROVIDER"] = "stripe";
-    process.env["STRIPE_SECRET_KEY"] = " sk_live_123 ";
-    process.env["STRIPE_WEBHOOK_SECRET"] = "whsec_123";
-    process.env["STRIPE_PRICE_PERSONAL_MONTHLY"] = "price_personal_monthly";
-    process.env["STRIPE_PRICE_PERSONAL_YEARLY"] = "price_personal_yearly";
-    process.env["STRIPE_PRICE_PRO_MONTHLY"] = "price_pro_monthly";
-    process.env["STRIPE_PRICE_PRO_YEARLY"] = "price_pro_yearly";
-    process.env["STRIPE_PRICE_TEAM_MONTHLY"] = "price_team_monthly";
-    process.env["STRIPE_PRICE_TEAM_YEARLY"] = "price_team_yearly";
-    process.env["BILLING_SUCCESS_URL"] = "https://tgmail.example.com/billing/success";
-    process.env["BILLING_CANCEL_URL"] = "https://tgmail.example.com/billing/cancel";
+    process.env["BILLING_SUCCESS_URL"] = "not a url";
 
     const config = loadConfig();
 
-    expect(config.billingProvider).toBe("stripe");
-    expect(config.stripeSecretKey).toBe("sk_live_123");
-    expect(config.stripeWebhookSecret).toBe("whsec_123");
-    expect(config.stripePriceIds).toEqual({
-      personalMonthly: "price_personal_monthly",
-      personalYearly: "price_personal_yearly",
-      proMonthly: "price_pro_monthly",
-      proYearly: "price_pro_yearly",
-      teamMonthly: "price_team_monthly",
-      teamYearly: "price_team_yearly",
-    });
-    expect(config.billingSuccessUrl).toBe("https://tgmail.example.com/billing/success");
-    expect(config.billingCancelUrl).toBe("https://tgmail.example.com/billing/cancel");
+    expect(config.billingProvider).toBe("none");
+    expect(config).not.toHaveProperty("stripeSecretKey");
+    expect(config).not.toHaveProperty("billingSuccessUrl");
+  });
+
+  it("requires DONATION_URL in donation mode", () => {
+    process.env["APP_MODE"] = "hosted";
+    process.env["HOSTED_MAIL_DOMAIN"] = "inbox.example.com";
+    process.env["BILLING_PROVIDER"] = "donation";
+
+    expect(() => loadConfig()).toThrow(/BILLING_PROVIDER=donation requires DONATION_URL/);
+  });
+
+  it("parses donation billing configuration", () => {
+    process.env["APP_MODE"] = "hosted";
+    process.env["HOSTED_MAIL_DOMAIN"] = "inbox.example.com";
+    process.env["BILLING_PROVIDER"] = "donation";
+    process.env["DONATION_URL"] = " https://buymeacoffee.com/example ";
+
+    const config = loadConfig();
+
+    expect(config.billingProvider).toBe("donation");
+    expect(config.donationUrl).toBe("https://buymeacoffee.com/example");
   });
 
   it("parses admin config when enabled", () => {

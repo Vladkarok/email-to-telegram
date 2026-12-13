@@ -3,7 +3,7 @@ import { createMockCtx } from "../../../helpers/mockContext.js";
 
 vi.mock("../../../../src/db/client.js", () => ({ getDb: vi.fn(() => ({})) }));
 
-const mockLoadConfig = vi.fn(() => ({ appMode: "hosted", billingProvider: "stripe" }));
+const mockLoadConfig = vi.fn(() => ({ appMode: "hosted", billingProvider: "none" }));
 vi.mock("../../../../src/config.js", () => ({
   loadConfig: (): unknown => mockLoadConfig(),
 }));
@@ -40,7 +40,7 @@ const { billingHandler } = await import("../../../../src/telegram/commands/billi
 describe("/billing command", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockLoadConfig.mockReturnValue({ appMode: "hosted", billingProvider: "stripe" });
+    mockLoadConfig.mockReturnValue({ appMode: "hosted", billingProvider: "none" });
     mockFindUserById.mockResolvedValue(null);
     mockUsageMonthForDate.mockReturnValue("2026-04");
     mockGetUserUsageMonth.mockResolvedValue({
@@ -78,13 +78,11 @@ describe("/billing command", () => {
     expect(text).toMatch(/no.*account|organization.*not found/i);
   });
 
-  it("renders status text and inline keyboard with Upgrade and Manage Billing buttons", async () => {
-    mockFindUserById.mockResolvedValue({
-      id: "org-1",
-      username: "acme",
-      planCode: "free",
-      subscriptionStatus: "free",
-      currentPeriodEnd: null,
+  it("uses the donation copy with no buttons in donation mode", async () => {
+    mockLoadConfig.mockReturnValue({
+      appMode: "hosted",
+      billingProvider: "donation",
+      supportContact: "@operator",
     });
     mockFindUserById.mockResolvedValue({
       id: "org-1",
@@ -102,22 +100,14 @@ describe("/billing command", () => {
       { parse_mode?: string; reply_markup?: unknown },
     ];
     expect(text).toContain("@acme");
+    expect(text).toContain("subscriptions are not sold here");
+    expect(text).toContain("/donate");
+    expect(text).not.toMatch(/\/upgrade|\/portal|\$\d/);
     expect(opts.parse_mode).toBe("HTML");
-    expect(opts.reply_markup).toBeDefined();
-    const markup = opts.reply_markup as { inline_keyboard: unknown[][] };
-    const flatButtons = markup.inline_keyboard.flat() as Array<{
-      text: string;
-      callback_data?: string;
-    }>;
-    const labels = flatButtons.map((b) => b.text);
-    expect(labels.some((l) => /upgrade/i.test(l))).toBe(true);
-    expect(labels.some((l) => /manage|portal|billing/i.test(l))).toBe(true);
-    const callbacks = flatButtons.map((b) => b.callback_data);
-    expect(callbacks).toContain("bill:upgrade");
-    expect(callbacks).toContain("bill:portal");
+    expect(opts.reply_markup).toBeUndefined();
   });
 
-  it("omits billing action buttons when self-serve billing is disabled", async () => {
+  it("uses the operator-managed copy with no buttons without a billing provider", async () => {
     mockLoadConfig.mockReturnValue({ appMode: "hosted", billingProvider: "none" });
     mockFindUserById.mockResolvedValue({
       id: "org-1",
@@ -147,21 +137,14 @@ describe("/billing command", () => {
     expect(opts.reply_markup).toBeUndefined();
   });
 
-  it("omits billing action buttons for manual paid organizations even when Stripe is enabled", async () => {
+  it("offers no billing buttons to a user with a legacy Stripe link", async () => {
     mockFindUserById.mockResolvedValue({
       id: "org-1",
       username: "acme",
       planCode: "pro",
       subscriptionStatus: "active",
-      stripeCustomerId: null,
-      currentPeriodEnd: null,
-    });
-    mockFindUserById.mockResolvedValue({
-      id: "org-1",
-      username: "acme",
-      planCode: "pro",
-      subscriptionStatus: "active",
-      stripeCustomerId: null,
+      stripeCustomerId: "cus_legacy",
+      stripeSubscriptionId: "sub_legacy",
       currentPeriodEnd: null,
     });
 

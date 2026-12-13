@@ -213,8 +213,9 @@ bot. The bot shows
 a preview of what will be wiped and asks for inline confirmation. On confirm,
 deletion happens immediately.
 
-Self-serve deletion is refused while a paid subscription is active — cancel
-the subscription first to avoid orphaned billing state.
+Self-serve deletion is paused if an account still carries legacy external
+billing records that require operator review. In that case, message the
+operator to clear those records before erasing the account.
 
 Email fallback at `vladyslavkarpenko3@gmail.com` is used for cases the bot
 cannot handle directly: requests from a Telegram account you no longer

@@ -158,41 +158,16 @@ describe("parseStartupOptions: manual billing", () => {
       ).toThrow(/--plan free.*--status free/i);
     });
 
-    it("rejects --plan free with --keep-stripe-link", () => {
+    it("rejects the retired --keep-stripe-link flag", () => {
       expect(() =>
         parseStartupOptions([
           "--hosted-set-user-plan",
           "123",
           "--plan",
-          "free",
+          "business",
           "--keep-stripe-link",
         ]),
-      ).toThrow(/--keep-stripe-link/i);
-    });
-
-    it("rejects --keep-stripe-link for non-business plans", () => {
-      expect(() =>
-        parseStartupOptions([
-          "--hosted-set-user-plan",
-          "123",
-          "--plan",
-          "pro",
-          "--paid-through",
-          FUTURE_DATE,
-          "--keep-stripe-link",
-        ]),
-      ).toThrow(/--keep-stripe-link.*business/i);
-    });
-
-    it("allows --keep-stripe-link with --plan business", () => {
-      const opts = parseStartupOptions([
-        "--hosted-set-user-plan",
-        "123",
-        "--plan",
-        "business",
-        "--keep-stripe-link",
-      ]);
-      expect(opts.manualKeepStripeLink).toBe(true);
+      ).toThrow("Unknown CLI arguments: --keep-stripe-link");
     });
 
     it("accepts paid-through inside the 7-day backfill window with a warning", () => {

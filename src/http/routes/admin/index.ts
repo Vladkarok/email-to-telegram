@@ -253,9 +253,7 @@ export async function adminRoutes(app: FastifyInstance, config: AdminConfig): Pr
       const noteRaw = getString("note") ?? "";
       const userVersionRaw = getString("_user_version") ?? "";
 
-      const keepStripeLinkRaw = body?.["keep_stripe_link"];
       const confirmDowngradeRaw = body?.["_confirm_downgrade"];
-      const keptStripeLink = keepStripeLinkRaw === "on";
       const confirmDowngrade = confirmDowngradeRaw === "yes";
 
       const submittedOverrides: BillingFormOverrides = {
@@ -267,11 +265,7 @@ export async function adminRoutes(app: FastifyInstance, config: AdminConfig): Pr
         userVersion: userVersionRaw,
       };
 
-      const renderError = async (
-        message: string,
-        preserveCheckbox = true,
-        preserveSubmitted = true,
-      ): Promise<void> => {
+      const renderError = async (message: string, preserveSubmitted = true): Promise<void> => {
         const detail = await buildUserDetail(userId);
         if (!detail) {
           await reply.status(404).send();
@@ -285,7 +279,6 @@ export async function adminRoutes(app: FastifyInstance, config: AdminConfig): Pr
               csrfToken,
               detail,
               flash,
-              preserveCheckbox ? keptStripeLink : undefined,
               preserveSubmitted ? submittedOverrides : undefined,
             ),
           );
@@ -297,7 +290,6 @@ export async function adminRoutes(app: FastifyInstance, config: AdminConfig): Pr
         "paid_through",
         "payment_reference",
         "note",
-        "keep_stripe_link",
         "_confirm_downgrade",
         "_user_version",
       ];
@@ -306,10 +298,6 @@ export async function adminRoutes(app: FastifyInstance, config: AdminConfig): Pr
         return;
       }
 
-      if (keepStripeLinkRaw !== undefined && keepStripeLinkRaw !== "on") {
-        await renderError("Invalid request: unexpected value for keep_stripe_link.");
-        return;
-      }
       if (confirmDowngradeRaw !== undefined && confirmDowngradeRaw !== "yes") {
         await renderError("Invalid request: unexpected value for confirmation field.");
         return;
@@ -387,7 +375,6 @@ export async function adminRoutes(app: FastifyInstance, config: AdminConfig): Pr
         paidThroughAt,
         paymentReference,
         note,
-        keptStripeLink,
         operatorSource: adminOperatorSource(loginSecret),
         expectedUpdatedAt: userVersionRaw,
       });
@@ -404,7 +391,6 @@ export async function adminRoutes(app: FastifyInstance, config: AdminConfig): Pr
           paid_through_not_allowed: "Paid-through date must be empty when status is canceled.",
           canceled_not_allowed_for_business:
             "Business plan cannot be set to canceled. Downgrade to a lower plan instead.",
-          keep_stripe_link_not_allowed: "Keep Stripe link is only allowed for the Business plan.",
           payment_reference_conflict:
             "Payment reference already used for a different user or with different billing details.",
           payment_reference_required: "Payment reference is required.",
@@ -418,11 +404,7 @@ export async function adminRoutes(app: FastifyInstance, config: AdminConfig): Pr
           { userId: userId.toString(), failureCode: result.code },
           "admin.billing.rejected",
         );
-        await renderError(
-          errorMessages[result.code] ?? result.code,
-          !isConcurrentUpdate,
-          !isConcurrentUpdate,
-        );
+        await renderError(errorMessages[result.code] ?? result.code, !isConcurrentUpdate);
         return;
       }
 

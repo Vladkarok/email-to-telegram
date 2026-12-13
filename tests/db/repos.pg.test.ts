@@ -168,7 +168,6 @@ describe.skipIf(!hasTestDatabase)("db repos (postgres)", () => {
         paidThroughAt: new Date("2027-06-01T00:00:00.000Z"),
         paymentReference: "wise-2026-001",
         note: "initial",
-        keptStripeLink: false,
         operatorSource: "cli" as const,
       };
 

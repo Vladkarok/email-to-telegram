@@ -18,6 +18,15 @@ that has been running in production.
 
 ## [Unreleased]
 
+### Removed
+
+- Removed the Stripe self-serve billing integration (`BILLING_PROVIDER=stripe`,
+  `STRIPE_*` / `BILLING_SUCCESS_URL` / `BILLING_CANCEL_URL`, `/billing/*` HTTP
+  routes, `/upgrade`, `/portal`, `--keep-stripe-link`, and the `stripe` npm
+  dependency). Existing database columns and tables are retained for
+  zero-downtime compatibility; hosted instances use `BILLING_PROVIDER=none` or
+  `donation` with operator-managed plans.
+
 ## [1.17.0] — 2026-12-08
 
 When an alias that already gets mail rejects a sender, its owner now hears

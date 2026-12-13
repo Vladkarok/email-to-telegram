@@ -28,25 +28,10 @@ const hostedMailDomainSchema = z
     message: "Must be a valid domain name without a scheme",
   })
   .optional();
-const stripeSecretKeySchema = z
-  .string()
-  .trim()
-  .regex(/^sk_(test|live)_[A-Za-z0-9_]+$/)
-  .optional();
-const stripeWebhookSecretSchema = z
-  .string()
-  .trim()
-  .regex(/^whsec_[A-Za-z0-9_]+$/)
-  .optional();
-const stripePriceIdSchema = z
-  .string()
-  .trim()
-  .regex(/^price_[A-Za-z0-9_]+$/)
-  .optional();
 const optionalTrimmedUrlSchema = z.string().trim().url().optional();
 
 const appModeSchema = z.enum(["self-hosted", "hosted"]).default("self-hosted");
-const billingProviderSchema = z.enum(["none", "stripe", "donation"]).default("none");
+const billingProviderSchema = z.enum(["none", "donation"]).default("none");
 
 function isValidDomainName(value: string): boolean {
   if (value.length < 1 || value.length > 253) return false;
@@ -180,16 +165,6 @@ const envSchema = z.object({
   BILLING_PROVIDER: billingProviderSchema,
   PLAN_LIMITS: planLimitsSchema,
   HOSTED_MAIL_DOMAIN: hostedMailDomainSchema,
-  STRIPE_SECRET_KEY: stripeSecretKeySchema,
-  STRIPE_WEBHOOK_SECRET: stripeWebhookSecretSchema,
-  STRIPE_PRICE_PERSONAL_MONTHLY: stripePriceIdSchema,
-  STRIPE_PRICE_PERSONAL_YEARLY: stripePriceIdSchema,
-  STRIPE_PRICE_PRO_MONTHLY: stripePriceIdSchema,
-  STRIPE_PRICE_PRO_YEARLY: stripePriceIdSchema,
-  STRIPE_PRICE_TEAM_MONTHLY: stripePriceIdSchema,
-  STRIPE_PRICE_TEAM_YEARLY: stripePriceIdSchema,
-  BILLING_SUCCESS_URL: optionalTrimmedUrlSchema,
-  BILLING_CANCEL_URL: optionalTrimmedUrlSchema,
   DONATION_URL: optionalTrimmedUrlSchema,
   SUPPORT_CONTACT: z.string().trim().min(1).optional(),
   PRIVACY_POLICY_URL: optionalTrimmedUrlSchema,
@@ -204,15 +179,6 @@ const envSchema = z.object({
 
 export type AppMode = z.infer<typeof appModeSchema>;
 export type BillingProvider = z.infer<typeof billingProviderSchema>;
-
-export interface StripePriceIds {
-  personalMonthly: string;
-  personalYearly: string;
-  proMonthly: string;
-  proYearly: string;
-  teamMonthly: string;
-  teamYearly: string;
-}
 
 export interface AppConfig {
   appMode: AppMode;
@@ -247,11 +213,6 @@ export interface AppConfig {
   backupDir: string | undefined;
   backupArchiveEncryption: "off" | "storage-key";
   allowPlaintextDbBackups: boolean;
-  stripeSecretKey: string | undefined;
-  stripeWebhookSecret: string | undefined;
-  stripePriceIds: StripePriceIds | undefined;
-  billingSuccessUrl: string | undefined;
-  billingCancelUrl: string | undefined;
   donationUrl: string | undefined;
   supportContact: string | undefined;
   privacyPolicyUrl: string | undefined;
@@ -328,39 +289,6 @@ export function loadConfig(): AppConfig {
     );
   }
 
-  if (env.BILLING_PROVIDER === "stripe") {
-    if (env.APP_MODE !== "hosted") {
-      throw new Error("Invalid configuration:\n  BILLING_PROVIDER=stripe requires APP_MODE=hosted");
-    }
-
-    const missing = [
-      ["STRIPE_SECRET_KEY", env.STRIPE_SECRET_KEY],
-      ["STRIPE_WEBHOOK_SECRET", env.STRIPE_WEBHOOK_SECRET],
-      ["STRIPE_PRICE_PERSONAL_MONTHLY", env.STRIPE_PRICE_PERSONAL_MONTHLY],
-      ["STRIPE_PRICE_PERSONAL_YEARLY", env.STRIPE_PRICE_PERSONAL_YEARLY],
-      ["STRIPE_PRICE_PRO_MONTHLY", env.STRIPE_PRICE_PRO_MONTHLY],
-      ["STRIPE_PRICE_PRO_YEARLY", env.STRIPE_PRICE_PRO_YEARLY],
-      ["STRIPE_PRICE_TEAM_MONTHLY", env.STRIPE_PRICE_TEAM_MONTHLY],
-      ["STRIPE_PRICE_TEAM_YEARLY", env.STRIPE_PRICE_TEAM_YEARLY],
-      ["BILLING_SUCCESS_URL", env.BILLING_SUCCESS_URL],
-      ["BILLING_CANCEL_URL", env.BILLING_CANCEL_URL],
-    ]
-      .filter(([, value]) => !value)
-      .map(([name]) => name);
-
-    if (missing.length > 0) {
-      throw new Error(
-        `Invalid configuration:\n  BILLING_PROVIDER=stripe requires ${missing.join(", ")}`,
-      );
-    }
-
-    if (env.NODE_ENV === "production" && env.STRIPE_SECRET_KEY?.startsWith("sk_test_")) {
-      throw new Error(
-        "Invalid configuration:\n  STRIPE_SECRET_KEY must use a live key in production",
-      );
-    }
-  }
-
   if (env.BILLING_PROVIDER === "donation" && !env.DONATION_URL) {
     throw new Error("Invalid configuration:\n  BILLING_PROVIDER=donation requires DONATION_URL");
   }
@@ -390,18 +318,6 @@ export function loadConfig(): AppConfig {
       );
     }
   }
-
-  const stripePriceIds =
-    env.BILLING_PROVIDER === "stripe"
-      ? {
-          personalMonthly: env.STRIPE_PRICE_PERSONAL_MONTHLY!,
-          personalYearly: env.STRIPE_PRICE_PERSONAL_YEARLY!,
-          proMonthly: env.STRIPE_PRICE_PRO_MONTHLY!,
-          proYearly: env.STRIPE_PRICE_PRO_YEARLY!,
-          teamMonthly: env.STRIPE_PRICE_TEAM_MONTHLY!,
-          teamYearly: env.STRIPE_PRICE_TEAM_YEARLY!,
-        }
-      : undefined;
 
   return {
     appMode: env.APP_MODE,
@@ -436,11 +352,6 @@ export function loadConfig(): AppConfig {
     backupDir: env.BACKUP_DIR,
     backupArchiveEncryption: env.BACKUP_ARCHIVE_ENCRYPTION,
     allowPlaintextDbBackups: env.ALLOW_PLAINTEXT_DB_BACKUPS,
-    stripeSecretKey: env.STRIPE_SECRET_KEY,
-    stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET,
-    stripePriceIds,
-    billingSuccessUrl: env.BILLING_SUCCESS_URL,
-    billingCancelUrl: env.BILLING_CANCEL_URL,
     donationUrl: env.DONATION_URL,
     supportContact: env.SUPPORT_CONTACT,
     privacyPolicyUrl: env.PRIVACY_POLICY_URL,

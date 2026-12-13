@@ -31,12 +31,6 @@ export const CB_NEW_CANCEL_LEGACY = "nc";
 /** First-run /start: create the first alias in the DM. */
 export const CB_FIRST_ALIAS = "fa";
 
-/** Billing: open upgrade plan selector. */
-export const CB_BILLING_UPGRADE = "bill:upgrade";
-
-/** Billing: open customer portal. */
-export const CB_BILLING_PORTAL = "bill:portal";
-
 // ─── Parametric callback helpers ──────────────────────────────────────────────
 
 /** Chat management menu — cm:{chatId} */
@@ -300,12 +294,6 @@ export const CB_ADD_RULE = {
 export const CB_CANCEL_ADD_RULE = {
   pattern: /^na:([0-9a-f-]{36})$/,
   build: (aliasId: string): string => `na:${aliasId}`,
-} as const;
-
-/** Upgrade plan selection — upg:{priceKey} */
-export const CB_UPGRADE_PLAN = {
-  pattern: /^upg:(.+)$/,
-  build: (priceKey: string): string => `upg:${priceKey}`,
 } as const;
 
 /** Set bot language — lang:{locale} */

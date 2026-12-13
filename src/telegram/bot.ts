@@ -55,17 +55,10 @@ import {
 } from "./commands/deleteme.js";
 import { exportMeHandler } from "./commands/exportme.js";
 import {
-  upgradeHandler,
-  upgradeCallbackHandler,
-  upgradePlanCallbackHandler,
-} from "./commands/upgrade.js";
-import {
   CB_CHAT_SELECTION,
   CB_NEW_CANCEL,
   CB_NEW_CANCEL_LEGACY,
   CB_FIRST_ALIAS,
-  CB_BILLING_UPGRADE,
-  CB_BILLING_PORTAL,
   CB_CHAT_MENU,
   CB_ALIAS_LIST,
   CB_NEW_EMAIL,
@@ -92,7 +85,6 @@ import {
   CB_DELETE_RULE,
   CB_ADD_RULE,
   CB_CANCEL_ADD_RULE,
-  CB_UPGRADE_PLAN,
   CB_QUICK_ALLOW,
   CB_QUICK_ALLOW_RULES,
   CB_SENDER_INTENT,
@@ -109,7 +101,6 @@ import {
   CB_DELETE_ME_CONFIRM,
   CB_DELETE_ME_CANCEL,
 } from "./callbacks.js";
-import { portalHandler, portalCallbackHandler } from "./commands/portal.js";
 import { chatMemberHandler } from "./handlers/chatMember.js";
 import { migrateToChatIdHandler, migrateFromChatIdHandler } from "./chatMigration.js";
 import {
@@ -255,16 +246,7 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
   bot.command("plan", planHandler);
   bot.command("usage", usageHandler);
   bot.command("billing", billingHandler);
-  bot.command("upgrade", upgradeHandler);
-  bot.command("portal", portalHandler);
   bot.command("donate", donateHandler);
-
-  // bill:upgrade / bill:portal — inline keyboard buttons from /billing
-  bot.callbackQuery(CB_BILLING_UPGRADE, upgradeCallbackHandler);
-  bot.callbackQuery(CB_BILLING_PORTAL, portalCallbackHandler);
-
-  // upg:{priceKey} — plan selection buttons from /upgrade
-  bot.callbackQuery(CB_UPGRADE_PLAN.pattern, upgradePlanCallbackHandler);
 
   // lang:{locale} — set bot language
   bot.callbackQuery(CB_LANGUAGE_SET.pattern, languageCallbackHandler);

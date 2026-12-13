@@ -6,7 +6,6 @@ import { preflightRoute } from "./preflight.js";
 import { rawRoute } from "./raw.js";
 import { downloadRoute } from "./download.js";
 import { deliveryViewRoute } from "./view.js";
-import { billingRoutes } from "./billing.js";
 import { adminRoutes } from "./admin/index.js";
 import { metricsRoute } from "./metrics.js";
 
@@ -35,7 +34,6 @@ export async function registerRoutes(app: FastifyInstance, config: RouteConfig):
   rawRoute(app, config);
   downloadRoute(app);
   deliveryViewRoute(app, config);
-  billingRoutes(app);
 
   if (config.metricsEnabled && config.metricsToken) {
     metricsRoute(app, config.metricsToken);

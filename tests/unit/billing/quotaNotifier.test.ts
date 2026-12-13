@@ -17,8 +17,8 @@ vi.mock("../../../src/config.js", async () => {
   return { ...actual, loadConfig: (): unknown => mockLoadConfig() };
 });
 
-const STRIPE_CONFIG = { appMode: "hosted", billingProvider: "stripe", supportContact: undefined };
-const UPGRADE_LINE = getMessages("en").quotaNotice.higherLimitsUpgrade;
+const HOSTED_CONFIG = { appMode: "hosted", billingProvider: "none", supportContact: undefined };
+const CONTACT_LINE = getMessages("en").quotaNotice.higherLimitsContact("support");
 
 vi.mock("../../../src/db/repos/quotaNotifications.js", async () => {
   const actual = await vi.importActual<
@@ -60,7 +60,7 @@ describe("notifyQuotaExhausted", () => {
     vi.clearAllMocks();
     mockClaimQuotaNotification.mockResolvedValue(true);
     mockFindUserById.mockResolvedValue(FREE_USER);
-    mockLoadConfig.mockReturnValue(STRIPE_CONFIG);
+    mockLoadConfig.mockReturnValue(HOSTED_CONFIG);
   });
 
   it("sends one Telegram notice to the owner's private chat when the claim wins", async () => {
@@ -130,7 +130,7 @@ describe("notifyQuotaExhausted", () => {
     const expected = getMessages("uk").quotaNotice.monthlyEmailLimit(
       "Free",
       200,
-      getMessages("uk").quotaNotice.higherLimitsUpgrade,
+      getMessages("uk").quotaNotice.higherLimitsContact("support"),
     );
     expect(text).toBe(expected);
   });
@@ -142,11 +142,11 @@ describe("notifyQuotaExhausted", () => {
 
     expect(sendMessage).toHaveBeenCalledTimes(2);
     const texts = sendMessage.mock.calls.map((c) => (c as [string, string])[1]);
-    expect(texts[0]).toBe(getMessages("en").quotaNotice.storageLimit("Free", UPGRADE_LINE));
+    expect(texts[0]).toBe(getMessages("en").quotaNotice.storageLimit("Free", CONTACT_LINE));
     expect(texts[1]).toBe(getMessages("en").quotaNotice.subscriptionInactive());
   });
 
-  it("names the operator contact instead of /upgrade in donation mode", async () => {
+  it("names the operator contact in donation mode, never a sale or /donate", async () => {
     mockLoadConfig.mockReturnValue({
       appMode: "hosted",
       billingProvider: "donation",
@@ -161,7 +161,7 @@ describe("notifyQuotaExhausted", () => {
     expect(text).not.toContain("/donate");
   });
 
-  it("names the operator contact instead of /upgrade with manual billing", async () => {
+  it("names the operator contact with manual billing", async () => {
     mockLoadConfig.mockReturnValue({
       appMode: "hosted",
       billingProvider: "none",
@@ -182,7 +182,7 @@ describe("notifyApproachingMonthlyLimit", () => {
     vi.stubEnv("APP_MODE", "hosted");
     mockClaimQuotaNotification.mockResolvedValue(true);
     mockFindUserById.mockResolvedValue(FREE_USER);
-    mockLoadConfig.mockReturnValue(STRIPE_CONFIG);
+    mockLoadConfig.mockReturnValue(HOSTED_CONFIG);
   });
 
   afterEach(() => {
@@ -200,7 +200,7 @@ describe("notifyApproachingMonthlyLimit", () => {
     await notifyApproachingMonthlyLimit({} as never, api, 42n, "2026-07", 40);
     const [, text] = sendMessage.mock.calls[0] as [string, string];
     expect(text).toBe(
-      getMessages("en").quotaNotice.approachingMonthlyLimit("Free", 40, 50, UPGRADE_LINE),
+      getMessages("en").quotaNotice.approachingMonthlyLimit("Free", 40, 50, CONTACT_LINE),
     );
   });
 
@@ -216,7 +216,7 @@ describe("notifyApproachingMonthlyLimit", () => {
     );
     const [, text] = sendMessage.mock.calls[0] as [string, string];
     expect(text).toBe(
-      getMessages("en").quotaNotice.approachingMonthlyLimit("Free", 160, 200, UPGRADE_LINE),
+      getMessages("en").quotaNotice.approachingMonthlyLimit("Free", 160, 200, CONTACT_LINE),
     );
   });
 

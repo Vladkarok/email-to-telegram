@@ -57,12 +57,6 @@ export const it = {
   help: {
     support: (contact: string, issuesUrl: string) =>
       `Problemi o idee? Scrivi a ${contact} oppure apri una issue: ${issuesUrl}`,
-    billingStripe: `<b>Fatturazione (solo hosted)</b>
-/billing — stato fatturazione dell'account con pulsanti Upgrade e Manage Billing
-/plan — mostra il piano attuale e i limiti
-/usage — mostra i contatori accettati/consegnati/falliti/rifiutati del mese e le quote
-/upgrade — scegli un piano e ottieni un link Stripe Checkout
-/portal — apri lo Stripe billing portal per gestire l'abbonamento`,
     billingManual: `<b>Piano e utilizzo</b>
 /billing — piano e stato delle quote dell'account
 /plan — mostra il piano attuale e i limiti
@@ -165,8 +159,6 @@ ${safetyNotes}
     deliveringTo: (chatTitle: string) => `\nConsegna a: <b>${chatTitle}</b>`,
     aliasLimitReached: (used: number | undefined, limit: number, more: string) =>
       `📦 Limite del piano raggiunto: ${used ?? limit}/${limit} alias usati. ${more}`,
-    aliasLimitUpgrade: "Effettua l'upgrade per crearne altri.",
-    upgradePlanButton: "⬆️ Effettua upgrade",
     cancelledToast: "Annullato.",
     invalidAllowFormat:
       "❌ Formato non valido. Usa un dominio (es. <code>github.com</code>) o un'email (es. <code>user@example.com</code>).",
@@ -404,10 +396,8 @@ Esempi:
       `⛔ <code>${address}</code> non è collegato a un account hosted attivo.`,
     limitReached: (address: string, used: number | undefined, limit: number, more: string) =>
       `📦 Limite del piano raggiunto per <code>${address}</code>: ${used ?? limit}/${limit} allow rule usate. ${more}`,
-    limitUpgrade: "Effettua l'upgrade per aggiungerne altre.",
     createUnavailable:
       "❌ La creazione di allow rule non è disponibile al momento. Riprova più tardi.",
-    upgradePlanButton: "⬆️ Effettua upgrade",
     addRulePrompt: (fullAddress: string) =>
       `📋 Aggiungi allow rule per <code>${fullAddress}</code>\n\nUna regola confronta l'indirizzo nella riga From (Da) dell'email. Una regola di dominio copre solo quel dominio esatto: <code>github.com</code> non copre <code>mail.github.com</code>. Tocca una scelta rapida, oppure invia un dominio (es. <code>github.com</code>) o un'email (es. <code>user@example.com</code>).`,
     addingToast: "Aggiungo…",
@@ -428,38 +418,6 @@ Esempi:
     cancelledToast: "Annullato.",
     emptyInput: "❌ L'etichetta non può essere vuota. Riprova o tocca Annulla.",
   },
-  portal: {
-    selfHosted:
-      "ℹ️ La fatturazione non è abilitata in modalità self-hosted. /portal è disponibile solo sul servizio hosted.",
-    forbidden: "❌ La gestione della fatturazione richiede un account hosted attivo.",
-    noCustomer:
-      "ℹ️ Non hai ancora un account di fatturazione attivo.\n\nUsa /upgrade per scegliere un piano e iniziare un abbonamento.\n\n<b>Scegli un piano:</b>",
-    text: "<b>🧾 Portale di fatturazione</b>\n\nTocca qui sotto per gestire l'abbonamento, vedere le fatture o aggiornare i dati di pagamento. Questo link scade tra 5 minuti.",
-    openButton: "Apri il portale →",
-    unavailable: "❌ Impossibile aprire il portale di fatturazione. Riprova a breve.",
-  },
-  upgrade: {
-    selfHosted:
-      "ℹ️ La fatturazione non è abilitata in modalità self-hosted. /upgrade è disponibile solo sul servizio hosted.",
-    forbidden:
-      "❌ Le modifiche alla fatturazione richiedono i permessi di proprietario o amministratore.",
-    header: "<b>⬆️ Effettua l'upgrade del piano</b>\n\nScegli un piano per iniziare:",
-    invalidPlan: "❌ Selezione del piano non valida.",
-    loadFailed: "❌ Impossibile caricare le opzioni di upgrade. Riprova a breve.",
-    checkoutFailed: "❌ Impossibile creare la sessione Checkout. Riprova a breve.",
-    activeSubscriptionConflict: "Hai già un abbonamento attivo. Usa /portal per gestirlo.",
-    checkoutText: (label: string) =>
-      `<b>⬆️ ${label}</b>\n\nTocca il pulsante qui sotto per completare l'upgrade. Questo link scade tra 30 minuti.`,
-    completeButton: "Completa il pagamento →",
-    planLabels: {
-      personal_monthly: "Personal — Mensile",
-      personal_yearly: "Personal — Annuale",
-      pro_monthly: "Pro — Mensile",
-      pro_yearly: "Pro — Annuale",
-      team_monthly: "Team — Mensile",
-      team_yearly: "Team — Annuale",
-    },
-  },
   billingCommands: {
     planSelfHosted:
       "ℹ️ La fatturazione non è abilitata in modalità self-hosted. /plan è disponibile solo sul servizio hosted.",
@@ -471,10 +429,6 @@ Esempi:
       "❌ I dati di utilizzo sono temporaneamente non disponibili. Riprova a breve.",
     billingUnavailable:
       "❌ I dati di fatturazione sono temporaneamente non disponibili. Riprova a breve.",
-    upgradeButton: "⬆️ Upgrade",
-    manageBillingButton: "🧾 Gestisci fatturazione",
-    manualBillingAlert:
-      "Su questa istanza non si vendono abbonamenti — usa /upgrade per i dettagli.",
     manualBilling: (contact: string) =>
       `ℹ️ I pagamenti self-serve non sono disponibili per il tuo account.\n\n` +
       `Il tuo piano è gestito personalmente dall'operatore — contatta ${contact} per fare upgrade, rinnovare, annullare o per domande sulla fatturazione.`,
@@ -525,8 +479,8 @@ Verranno rimossi permanentemente:
 L'azione <b>non è reversibile</b>. Conferma per procedere.`,
     confirmButton: "🗑 Sì, elimina tutto",
     cancelButton: "✖ Annulla",
-    activeSubscription:
-      "⛔ Hai un abbonamento a pagamento attivo. Annullalo via /portal, poi riesegui /delete_me.",
+    activeSubscription: (contact: string) =>
+      `⛔ Il tuo account ha vecchi record di fatturazione che richiedono una verifica dell'operatore prima dell'eliminazione. Scrivi a ${contact} per rimuoverli, poi riesegui /delete_me.`,
     success: "✅ I tuoi dati sono stati eliminati. Grazie per aver usato il bot — arrivederci 👋",
     cancelled: "Eliminazione annullata. I dati non sono stati modificati.",
     failed: "❌ Eliminazione non riuscita. Contatta l'operatore.",
@@ -618,7 +572,6 @@ L'azione <b>non è reversibile</b>. Conferma per procedere.`,
     turnedOffToast: "Gli avvisi sui mittenti respinti sono disattivati. Riattivali in /settings.",
   },
   quotaNotice: {
-    higherLimitsUpgrade: "Usa /upgrade per limiti più alti.",
     higherLimitsContact: (contact: string) => `Ti servono limiti più alti? Scrivi a ${contact}.`,
     monthlyEmailLimit: (planName: string, limit: number, higherLimits: string) =>
       `⚠️ <b>La tua casella ha raggiunto il limite mensile del piano ${planName}: ${limit} email.</b>\n` +
