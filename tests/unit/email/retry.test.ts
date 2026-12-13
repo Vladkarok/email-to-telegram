@@ -570,6 +570,114 @@ describe("runRetryWorker", () => {
     expect(fits.richIneligibleReason).toBeUndefined();
   });
 
+  it("hides body and photos in privacy mode, creating a view link with rawEmailTtlHours and no attachment links", async () => {
+    mockFindFailedLogs.mockResolvedValue([fakeLog]);
+    mockFindAliasById.mockResolvedValue({ ...fakeAlias, privacyModeEnabled: true });
+    mockListAttachments.mockResolvedValue([
+      {
+        id: "att-pdf",
+        storagePath: "/data/att-pdf.bin",
+        originalFilename: "report.pdf",
+        contentType: "application/pdf",
+        sizeBytes: 2048,
+        encryptionMode: null,
+        wrappedDek: null,
+        kekKeyId: null,
+      },
+      {
+        id: "att-img",
+        storagePath: "/data/att-img.bin",
+        originalFilename: "photo.png",
+        contentType: "image/png",
+        sizeBytes: 100,
+        encryptionMode: null,
+        wrappedDek: null,
+        kekKeyId: null,
+      },
+    ]);
+
+    await runRetryWorker(fakeDb, fakeApi, {
+      publicBaseUrl: "https://mail.example.com",
+      attachmentTtlHours: 12,
+      rawEmailTtlHours: 72,
+    });
+
+    expect(mockCreateAttachmentLink).not.toHaveBeenCalled();
+    expect(mockSendTelegramPhotos).not.toHaveBeenCalled();
+    expect(mockCreateDeliveryViewLink).toHaveBeenCalledOnce();
+    const [, viewLogId, , expiresAt] = mockCreateDeliveryViewLink.mock.calls[0] as [
+      unknown,
+      string,
+      string,
+      Date,
+    ];
+    expect(viewLogId).toBe(fakeLog.id);
+    expect(expiresAt).toEqual(new Date(fakeLog.receivedAt.getTime() + 72 * 3_600_000));
+
+    const [, opts] = mockSendTelegramMessage.mock.calls[0] as [unknown, { text: string }];
+    expect(opts.text).toContain("https://mail.example.com/view/");
+    expect(opts.text).not.toContain("Hello world");
+  });
+
+  it("rebuilds links for non-photo attachments, sends inline photos separately, and falls back to /dl/ links on photo failure", async () => {
+    mockFindFailedLogs.mockResolvedValue([fakeLog]);
+    mockListAttachments.mockResolvedValue([
+      {
+        id: "att-pdf",
+        storagePath: "/data/att-pdf.bin",
+        originalFilename: "report.pdf",
+        contentType: "application/pdf",
+        sizeBytes: 2048,
+        encryptionMode: null,
+        wrappedDek: null,
+        kekKeyId: null,
+      },
+      {
+        id: "att-img",
+        storagePath: "/data/att-img.bin",
+        originalFilename: "photo.png",
+        contentType: "image/png",
+        sizeBytes: 100,
+        encryptionMode: null,
+        wrappedDek: null,
+        kekKeyId: null,
+      },
+    ]);
+    mockSendTelegramPhotos.mockResolvedValueOnce({
+      ok: false,
+      failedPhotos: [{ id: "att-img", storagePath: "/data/att-img.bin" }],
+    });
+
+    await runRetryWorker(fakeDb, fakeApi, {
+      publicBaseUrl: "https://mail.example.com",
+      attachmentTtlHours: 24,
+      rawEmailTtlHours: 24,
+    });
+
+    // 1st message includes only the non-photo PDF download link (inline PNG is filtered out).
+    const [, firstMsg] = mockSendTelegramMessage.mock.calls[0] as [unknown, { text: string }];
+    expect(firstMsg.text).toContain("report.pdf");
+    expect(firstMsg.text).toContain("https://mail.example.com/dl/");
+    expect(firstMsg.text).not.toContain("photo.png");
+
+    // Inline photo upload receives only the image attachment.
+    expect(mockSendTelegramPhotos).toHaveBeenCalledWith(
+      fakeApi,
+      expect.objectContaining({
+        photos: [expect.objectContaining({ id: "att-img", filename: "photo.png" })],
+      }),
+    );
+
+    // Failed inline photo triggers a fallback /dl/ link message.
+    expect(mockCreateAttachmentLink).toHaveBeenCalledTimes(2);
+    expect(mockCreateAttachmentLink.mock.calls[0]?.[1]).toBe("att-pdf");
+    expect(mockCreateAttachmentLink.mock.calls[1]?.[1]).toBe("att-img");
+    expect(mockSendTelegramMessage).toHaveBeenCalledTimes(2);
+    const [, fallbackMsg] = mockSendTelegramMessage.mock.calls[1] as [unknown, { text: string }];
+    expect(fallbackMsg.text).toContain("photo.png");
+    expect(fallbackMsg.text).toContain("https://mail.example.com/dl/");
+  });
+
   it("uses HTML parse mode for html-rendered retries", async () => {
     mockFindFailedLogs.mockResolvedValue([fakeLog]);
     mockFindAliasById.mockResolvedValue({ ...fakeAlias, renderMode: "html" });

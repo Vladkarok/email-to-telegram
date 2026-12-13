@@ -115,20 +115,24 @@ describe.skipIf(!hasTestDatabase)("runCleanup (postgres + real disk)", () => {
     ).resolves.toBeUndefined();
   });
 
-  it("deletes expired attachment & raw files on disk, decrements storage, and removes empty expired dirs", async () => {
+  it("deletes expired attachment & raw files on disk, decrements storage, and removes only empty expired dirs", async () => {
     const alias = await seedOwnerAndAlias(1001n, "files");
     const oldDate = new Date(Date.now() - 40 * DAY_MS);
 
     const oldAttDir = join(attachmentDir, "old-log");
     const oldRawDir = join(rawEmailDir, "2025-01-01");
     const emptyOldRawDir = join(rawEmailDir, "2024-12-01");
+    const nonEmptyOldRawDir = join(rawEmailDir, "2024-11-01");
     await mkdir(oldAttDir, { recursive: true });
     await mkdir(oldRawDir, { recursive: true });
     await mkdir(emptyOldRawDir, { recursive: true });
+    await mkdir(nonEmptyOldRawDir, { recursive: true });
     const attPath = join(oldAttDir, "doc.pdf");
     const rawPath = join(oldRawDir, "mail.eml");
+    const keptOrphanFile = join(nonEmptyOldRawDir, "keep.eml");
     await writeFile(attPath, "pdf-bytes");
     await writeFile(rawPath, "raw-bytes");
+    await writeFile(keptOrphanFile, "still-here");
 
     await testDb.db.insert(schema.userStorageUsage).values({
       userId: 1001n,
@@ -159,15 +163,19 @@ describe.skipIf(!hasTestDatabase)("runCleanup (postgres + real disk)", () => {
       createdAt: oldDate,
     });
 
-    // Backdate already-empty directory so cleanOrphanedDirs removes it on real disk
-    // (unlinking files inside oldAttDir/oldRawDir updates their directory mtime to now).
+    // Backdate both an empty dir and a non-empty dir so cleanOrphanedDirs
+    // evaluates mtime < cutoff on both (unlinking files inside oldAttDir/oldRawDir
+    // updates their directory mtime to now).
     await utimes(emptyOldRawDir, oldDate, oldDate);
+    await utimes(nonEmptyOldRawDir, oldDate, oldDate);
 
     await runCleanup(testDb.db, baseConfig());
 
     expect(existsSync(attPath)).toBe(false);
     expect(existsSync(rawPath)).toBe(false);
     expect(existsSync(emptyOldRawDir)).toBe(false);
+    expect(existsSync(nonEmptyOldRawDir)).toBe(true);
+    expect(existsSync(keptOrphanFile)).toBe(true);
 
     expect(await testDb.db.select().from(schema.attachments)).toHaveLength(0);
     const [updatedLog] = await testDb.db
@@ -196,8 +204,10 @@ describe.skipIf(!hasTestDatabase)("runCleanup (postgres + real disk)", () => {
     const oldDate = new Date("2026-04-10T10:00:00.000Z");
 
     const failedPath = join(rawEmailDir, "failed.eml");
+    const deliveredPath = join(rawEmailDir, "delivered.eml");
     const retryingPath = join(rawEmailDir, "retrying.eml");
     await writeFile(failedPath, "failed");
+    await writeFile(deliveredPath, "delivered");
     await writeFile(retryingPath, "retrying");
 
     await testDb.db.insert(schema.userUsageMonths).values({
@@ -207,11 +217,11 @@ describe.skipIf(!hasTestDatabase)("runCleanup (postgres + real disk)", () => {
     });
     await testDb.db.insert(schema.userStorageUsage).values({
       userId: 1002n,
-      rawEmailBytes: 100n,
+      rawEmailBytes: 130n,
       attachmentBytes: 0n,
     });
 
-    const [failedLog, retryingLog] = await testDb.db
+    const [failedLog, deliveredLog, retryingLog] = await testDb.db
       .insert(schema.deliveryLogs)
       .values([
         {
@@ -220,6 +230,15 @@ describe.skipIf(!hasTestDatabase)("runCleanup (postgres + real disk)", () => {
           finalStatus: "failed",
           rawEmailPath: failedPath,
           rawSizeBytes: 40,
+          receivedAt: oldDate,
+          createdAt: new Date(Date.now() - DAY_MS),
+        },
+        {
+          emailAddressId: alias.id,
+          userId: 1002n,
+          finalStatus: "delivered",
+          rawEmailPath: deliveredPath,
+          rawSizeBytes: 30,
           receivedAt: oldDate,
           createdAt: new Date(Date.now() - DAY_MS),
         },
@@ -238,6 +257,7 @@ describe.skipIf(!hasTestDatabase)("runCleanup (postgres + real disk)", () => {
     await runCleanup(testDb.db, baseConfig());
 
     expect(existsSync(failedPath)).toBe(false);
+    expect(existsSync(deliveredPath)).toBe(false);
     expect(existsSync(retryingPath)).toBe(true);
 
     const [afterFailed] = await testDb.db
@@ -246,6 +266,13 @@ describe.skipIf(!hasTestDatabase)("runCleanup (postgres + real disk)", () => {
       .where(eq(schema.deliveryLogs.id, failedLog.id));
     expect(afterFailed.finalStatus).toBe("permanently_failed");
     expect(afterFailed.rawEmailPath).toBeNull();
+
+    const [afterDelivered] = await testDb.db
+      .select()
+      .from(schema.deliveryLogs)
+      .where(eq(schema.deliveryLogs.id, deliveredLog.id));
+    expect(afterDelivered.finalStatus).toBe("delivered");
+    expect(afterDelivered.rawEmailPath).toBeNull();
 
     const [afterRetrying] = await testDb.db
       .select()
@@ -260,9 +287,14 @@ describe.skipIf(!hasTestDatabase)("runCleanup (postgres + real disk)", () => {
       .from(schema.userUsageMonths)
       .where(eq(schema.userUsageMonths.userId, 1002n));
     expect(monthly.deliveredCount).toBe(2);
+    const [storage] = await testDb.db
+      .select()
+      .from(schema.userStorageUsage)
+      .where(eq(schema.userStorageUsage.userId, 1002n));
+    expect(storage.rawEmailBytes).toBe(60n);
   });
 
-  it("applies effective plan retention (free vs active paid vs inactive paid) for files and delivery logs", async () => {
+  it("expires free and inactive-paid files/logs under longer global TTL, while keeping active-paid raw-free logs and user-less files", async () => {
     const freeAlias = await seedOwnerAndAlias(2001n, "free", {
       planCode: "free",
       subscriptionStatus: "free",
@@ -281,38 +313,87 @@ describe.skipIf(!hasTestDatabase)("runCleanup (postgres + real disk)", () => {
     const freeRaw = join(rawEmailDir, "free.eml");
     const canceledRaw = join(rawEmailDir, "canceled.eml");
     const paidRaw = join(rawEmailDir, "paid.eml");
-    await writeFile(freeRaw, "free");
-    await writeFile(canceledRaw, "canceled");
-    await writeFile(paidRaw, "paid");
-
-    await testDb.db.insert(schema.deliveryLogs).values([
-      {
-        emailAddressId: freeAlias.id,
-        userId: 2001n,
-        finalStatus: "delivered",
-        rawEmailPath: freeRaw,
-        receivedAt: tenDaysAgo,
-        createdAt: tenDaysAgo,
-      },
-      {
-        emailAddressId: inactivePaidAlias.id,
-        userId: 2002n,
-        finalStatus: "delivered",
-        rawEmailPath: canceledRaw,
-        receivedAt: tenDaysAgo,
-        createdAt: tenDaysAgo,
-      },
-      {
-        emailAddressId: activePaidAlias.id,
-        userId: 2003n,
-        finalStatus: "delivered",
-        rawEmailPath: paidRaw,
-        receivedAt: tenDaysAgo,
-        createdAt: tenDaysAgo,
-      },
+    const userlessRaw = join(rawEmailDir, "userless.eml");
+    const freeAtt = join(attachmentDir, "free.bin");
+    const canceledAtt = join(attachmentDir, "canceled.bin");
+    const paidAtt = join(attachmentDir, "paid.bin");
+    const userlessAtt = join(attachmentDir, "userless.bin");
+    await Promise.all([
+      writeFile(freeRaw, "free"),
+      writeFile(canceledRaw, "canceled"),
+      writeFile(paidRaw, "paid"),
+      writeFile(userlessRaw, "userless"),
+      writeFile(freeAtt, "free-att"),
+      writeFile(canceledAtt, "canceled-att"),
+      writeFile(paidAtt, "paid-att"),
+      writeFile(userlessAtt, "userless-att"),
     ]);
 
-    // Global TTL is 365d for raw, 3d for logs — paid user must keep both raw and log!
+    const [freeLog, canceledLog, paidFileLog, paidRawFreeLog, userlessFileLog, userlessRawFreeLog] =
+      await testDb.db
+        .insert(schema.deliveryLogs)
+        .values([
+          {
+            emailAddressId: freeAlias.id,
+            userId: 2001n,
+            finalStatus: "delivered",
+            rawEmailPath: freeRaw,
+            receivedAt: tenDaysAgo,
+            createdAt: tenDaysAgo,
+          },
+          {
+            emailAddressId: inactivePaidAlias.id,
+            userId: 2002n,
+            finalStatus: "delivered",
+            rawEmailPath: canceledRaw,
+            receivedAt: tenDaysAgo,
+            createdAt: tenDaysAgo,
+          },
+          {
+            emailAddressId: activePaidAlias.id,
+            userId: 2003n,
+            finalStatus: "delivered",
+            rawEmailPath: paidRaw,
+            receivedAt: tenDaysAgo,
+            createdAt: tenDaysAgo,
+          },
+          {
+            // Raw-free log proves pro log survival comes from plan retention, not rawEmailPath != null.
+            emailAddressId: activePaidAlias.id,
+            userId: 2003n,
+            finalStatus: "delivered",
+            rawEmailPath: null,
+            receivedAt: tenDaysAgo,
+            createdAt: tenDaysAgo,
+          },
+          {
+            // User-less rows fall back to the global TTL (365d for files, 3d for logs).
+            emailAddressId: freeAlias.id,
+            userId: null,
+            finalStatus: "delivered",
+            rawEmailPath: userlessRaw,
+            receivedAt: tenDaysAgo,
+            createdAt: tenDaysAgo,
+          },
+          {
+            emailAddressId: freeAlias.id,
+            userId: null,
+            finalStatus: "delivered",
+            rawEmailPath: null,
+            receivedAt: tenDaysAgo,
+            createdAt: tenDaysAgo,
+          },
+        ])
+        .returning();
+
+    await testDb.db.insert(schema.attachments).values([
+      { deliveryLogId: freeLog.id, storagePath: freeAtt, createdAt: tenDaysAgo },
+      { deliveryLogId: canceledLog.id, storagePath: canceledAtt, createdAt: tenDaysAgo },
+      { deliveryLogId: paidFileLog.id, storagePath: paidAtt, createdAt: tenDaysAgo },
+      { deliveryLogId: userlessFileLog.id, storagePath: userlessAtt, createdAt: tenDaysAgo },
+    ]);
+
+    // Global file TTL is 365d (longer than free's 7d); global log retention is 3d (shorter than pro's 90d).
     await runCleanup(
       testDb.db,
       baseConfig({
@@ -323,11 +404,86 @@ describe.skipIf(!hasTestDatabase)("runCleanup (postgres + real disk)", () => {
     );
 
     expect(existsSync(freeRaw)).toBe(false);
+    expect(existsSync(freeAtt)).toBe(false);
     expect(existsSync(canceledRaw)).toBe(false);
+    expect(existsSync(canceledAtt)).toBe(false);
     expect(existsSync(paidRaw)).toBe(true);
+    expect(existsSync(paidAtt)).toBe(true);
+    expect(existsSync(userlessRaw)).toBe(true);
+    expect(existsSync(userlessAtt)).toBe(true);
 
-    const remainingLogs = await testDb.db.select().from(schema.deliveryLogs);
-    expect(remainingLogs.map((l) => l.userId)).toEqual([2003n]);
+    const remainingIds = (await testDb.db.select().from(schema.deliveryLogs)).map((l) => l.id);
+    expect(remainingIds).not.toContain(freeLog.id);
+    expect(remainingIds).not.toContain(canceledLog.id);
+    expect(remainingIds).not.toContain(userlessRawFreeLog.id);
+    expect(remainingIds).toContain(paidFileLog.id);
+    expect(remainingIds).toContain(paidRawFreeLog.id);
+    expect(remainingIds).toContain(userlessFileLog.id);
+  });
+
+  it("keeps active-paid attachments and raw emails past a shorter global TTL while expiring user-less files", async () => {
+    const activePaidAlias = await seedOwnerAndAlias(2004n, "pro-short-global", {
+      planCode: "pro",
+      subscriptionStatus: "active",
+    });
+
+    const tenDaysAgo = new Date(Date.now() - 10 * DAY_MS);
+    const paidRaw = join(rawEmailDir, "paid-short.eml");
+    const paidAtt = join(attachmentDir, "paid-short.bin");
+    const userlessRaw = join(rawEmailDir, "userless-short.eml");
+    const userlessAtt = join(attachmentDir, "userless-short.bin");
+    await Promise.all([
+      writeFile(paidRaw, "paid"),
+      writeFile(paidAtt, "paid-att"),
+      writeFile(userlessRaw, "userless"),
+      writeFile(userlessAtt, "userless-att"),
+    ]);
+
+    const [paidLog, userlessLog] = await testDb.db
+      .insert(schema.deliveryLogs)
+      .values([
+        {
+          emailAddressId: activePaidAlias.id,
+          userId: 2004n,
+          finalStatus: "delivered",
+          rawEmailPath: paidRaw,
+          receivedAt: tenDaysAgo,
+          createdAt: tenDaysAgo,
+        },
+        {
+          emailAddressId: activePaidAlias.id,
+          userId: null,
+          finalStatus: "delivered",
+          rawEmailPath: userlessRaw,
+          receivedAt: tenDaysAgo,
+          createdAt: tenDaysAgo,
+        },
+      ])
+      .returning();
+
+    await testDb.db.insert(schema.attachments).values([
+      { deliveryLogId: paidLog.id, storagePath: paidAtt, createdAt: tenDaysAgo },
+      { deliveryLogId: userlessLog.id, storagePath: userlessAtt, createdAt: tenDaysAgo },
+    ]);
+
+    // Global TTL is 3 days: shorter than 10-day-old files, proving active pro (90d) overrides it.
+    await runCleanup(
+      testDb.db,
+      baseConfig({
+        attachmentTtlHours: 24 * 3,
+        rawEmailTtlHours: 24 * 3,
+        deliveryLogRetentionDays: 3,
+      }),
+    );
+
+    expect(existsSync(paidRaw)).toBe(true);
+    expect(existsSync(paidAtt)).toBe(true);
+    expect(existsSync(userlessRaw)).toBe(false);
+    expect(existsSync(userlessAtt)).toBe(false);
+
+    const remainingIds = (await testDb.db.select().from(schema.deliveryLogs)).map((l) => l.id);
+    expect(remainingIds).toContain(paidLog.id);
+    expect(remainingIds).not.toContain(userlessLog.id);
   });
 
   it("purges old delivery logs only when raw path is cleared and no attachment rows remain", async () => {
@@ -428,8 +584,8 @@ describe.skipIf(!hasTestDatabase)("runCleanup (postgres + real disk)", () => {
       { attachmentId: att.id, tokenHash: "live-dl", expiresAt: future },
     ]);
 
-    // Old unreferenced tombstone should be purged; referenced tombstone must stay.
-    const [unreferencedTombstone, referencedTombstone] = await testDb.db
+    // Old unreferenced tombstone (>7d) should be purged; referenced and young (<7d) tombstones must stay.
+    const [unreferencedTombstone, referencedTombstone, youngTombstone] = await testDb.db
       .insert(schema.emailAddresses)
       .values([
         {
@@ -449,6 +605,15 @@ describe.skipIf(!hasTestDatabase)("runCleanup (postgres + real disk)", () => {
           createdBy: 4001n,
           status: "deleted",
           updatedAt: veryOld,
+        },
+        {
+          localPart: "young~del~33333333",
+          fullAddress: "young~del~33333333@cleanup.example.net",
+          domainId,
+          chatId: 4001n,
+          createdBy: 4001n,
+          status: "deleted",
+          updatedAt: new Date(Date.now() - 2 * DAY_MS),
         },
       ])
       .returning();
@@ -482,6 +647,9 @@ describe.skipIf(!hasTestDatabase)("runCleanup (postgres + real disk)", () => {
     await runCleanup(testDb.db, baseConfig());
 
     // Old log was purged, AND the marker was reconciled before the log disappeared.
+    const remainingLogIds = (await testDb.db.select().from(schema.deliveryLogs)).map((l) => l.id);
+    expect(remainingLogIds).not.toContain(oldLog.id);
+
     const [marker] = await testDb.db
       .select()
       .from(schema.aliasActivation)
@@ -497,6 +665,7 @@ describe.skipIf(!hasTestDatabase)("runCleanup (postgres + real disk)", () => {
     const aliasIds = (await testDb.db.select().from(schema.emailAddresses)).map((a) => a.id);
     expect(aliasIds).not.toContain(unreferencedTombstone.id);
     expect(aliasIds).toContain(referencedTombstone.id);
+    expect(aliasIds).toContain(youngTombstone.id);
     expect(await testDb.db.select().from(schema.userQuotaNotifications)).toHaveLength(0);
     expect(await testDb.db.select().from(schema.senderRejectionNotices)).toHaveLength(0);
   });

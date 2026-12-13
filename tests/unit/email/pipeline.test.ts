@@ -420,6 +420,30 @@ describe("processInboundEmail", () => {
     );
   });
 
+  it("cleans quoted replies from the email body before sending to Telegram", async () => {
+    mockFindAlias.mockResolvedValue(activeAlias);
+    mockIsDuplicate.mockResolvedValue(false);
+    mockCreateLog.mockResolvedValue({ id: "log-quoted" });
+    mockSettleLog.mockResolvedValue(undefined);
+    mockSendTelegram.mockResolvedValue({ ok: true, telegramMessageId: 43 });
+
+    const result = await processInboundEmail(
+      fakeDb() as Parameters<typeof processInboundEmail>[0],
+      {} as Parameters<typeof processInboundEmail>[1],
+      {
+        rawEmail: fixture("quoted-reply.eml"),
+        localPart: "alerts",
+        envelopeFrom: "colleague@example.com",
+        ...PIPELINE_CONFIG,
+      },
+    );
+
+    expect(result).toEqual({ ok: true });
+    const [, opts] = mockSendTelegram.mock.calls[0] as [unknown, { text: string }];
+    expect(opts.text).toContain("Sounds good, see you then!");
+    expect(opts.text).not.toContain("Can everyone join the meeting tomorrow");
+  });
+
   it("returns send_failed when Telegram delivery fails", async () => {
     mockFindAlias.mockResolvedValue(activeAlias);
     mockIsDuplicate.mockResolvedValue(false);
@@ -554,6 +578,8 @@ describe("deliverQueuedEmail", () => {
     mockDecrementOrganizationStorageUsage.mockResolvedValue(undefined);
     mockCreateAttachment.mockResolvedValue({ id: "att-uuid-1" });
     mockCreateAttachmentLink.mockResolvedValue(undefined);
+    mockCreateDeliveryViewLink.mockResolvedValue(undefined);
+    mockRepairChatMigration.mockResolvedValue({ aliasCount: 1 });
     mockWriteAttachment.mockResolvedValue({
       encryptionMode: "none",
       wrappedDek: null,
@@ -747,6 +773,182 @@ describe("deliverQueuedEmail", () => {
     ];
     expect(opts.richHtml).toBeUndefined();
     expect(opts.richIneligibleReason).toBe("block_limit");
+  });
+
+  it("hides body and photos in privacy mode, creating a view link using rawEmailTtlHours and no attachment links", async () => {
+    const privacyAlias = { ...activeAlias, privacyModeEnabled: true };
+    const receivedAt = new Date("2026-04-07T12:00:00.000Z");
+    mockFindAliasById.mockResolvedValue(privacyAlias);
+    mockSendTelegram.mockResolvedValue({ ok: true, telegramMessageId: 88 });
+
+    const result = await deliverQueuedEmail(
+      fakeDb() as Parameters<typeof processInboundEmail>[0],
+      {} as Parameters<typeof processInboundEmail>[1],
+      {
+        alias: privacyAlias,
+        parsed: {
+          messageId: "<id@privacy>",
+          subject: "Private code",
+          envelopeFrom: "sender@example.com",
+          headerFrom: "Sender <sender@example.com>",
+          headerFromDisplay: "Sender <sender@example.com>",
+          headerFromEmail: "sender@example.com",
+          headerFromDomain: "example.com",
+          textBody: "Secret body 999999",
+          htmlBody: null,
+          bodySha256: "hash",
+          attachments: [
+            {
+              filename: "report.pdf",
+              contentType: "application/pdf",
+              sizeBytes: 12,
+              sha256: "pdf-hash",
+              content: Buffer.from("pdf-bytes"),
+            },
+            {
+              filename: "pic.png",
+              contentType: "image/png",
+              sizeBytes: 100,
+              sha256: "png-hash",
+              content: Buffer.from("png-bytes"),
+            },
+          ],
+          rawSizeBytes: 112,
+        },
+        deliveryLog: {
+          id: "log-privacy",
+          rawEmailPath: "/data/rawemails/2026-04-07/privacy.eml",
+          receivedAt,
+        } as never,
+        envelopeFrom: "sender@example.com",
+        ...PIPELINE_CONFIG,
+        attachmentTtlHours: 12,
+        rawEmailTtlHours: 72,
+      },
+    );
+
+    expect(result).toEqual({ ok: true });
+    expect(mockCreateAttachment).toHaveBeenCalledTimes(2);
+    expect(mockCreateAttachmentLink).not.toHaveBeenCalled();
+    expect(mockSendTelegramPhotos).not.toHaveBeenCalled();
+    expect(mockCreateDeliveryViewLink).toHaveBeenCalledOnce();
+    const [, viewLogId, , expiresAt] = mockCreateDeliveryViewLink.mock.calls[0] as [
+      unknown,
+      string,
+      string,
+      Date,
+    ];
+    expect(viewLogId).toBe("log-privacy");
+    expect(expiresAt).toEqual(new Date(receivedAt.getTime() + 72 * 3_600_000));
+
+    const [, opts] = mockSendTelegram.mock.calls[0] as [unknown, { text: string }];
+    expect(opts.text).toContain("https://mail.example.com/view/");
+    expect(opts.text).not.toContain("Secret body 999999");
+  });
+
+  it("sends a fallback download link when inline photo upload fails", async () => {
+    mockSendTelegram.mockResolvedValue({ ok: true, telegramMessageId: 50 });
+    mockSendTelegramPhotos.mockImplementationOnce(
+      (_api: unknown, opts: { photos: Array<{ id: string; storagePath: string }> }) =>
+        Promise.resolve({ ok: false, failedPhotos: opts.photos }),
+    );
+
+    const result = await deliverQueuedEmail(
+      fakeDb() as Parameters<typeof processInboundEmail>[0],
+      {} as Parameters<typeof processInboundEmail>[1],
+      {
+        alias: activeAlias,
+        parsed: {
+          messageId: "<id@photo-fallback>",
+          subject: "Photo",
+          envelopeFrom: "sender@example.com",
+          headerFrom: "Sender <sender@example.com>",
+          headerFromDisplay: "Sender <sender@example.com>",
+          headerFromEmail: "sender@example.com",
+          headerFromDomain: "example.com",
+          textBody: "See attached photo",
+          htmlBody: null,
+          bodySha256: "hash",
+          attachments: [
+            {
+              filename: "photo.png",
+              contentType: "image/png",
+              sizeBytes: 100,
+              sha256: "png-hash",
+              content: Buffer.from("png-bytes"),
+            },
+          ],
+          rawSizeBytes: 100,
+        },
+        deliveryLog: { id: "log-photo-fallback" } as never,
+        envelopeFrom: "sender@example.com",
+        ...PIPELINE_CONFIG,
+      },
+    );
+
+    expect(result).toEqual({ ok: true });
+    expect(mockSendTelegramPhotos).toHaveBeenCalledOnce();
+    expect(mockCreateAttachmentLink).toHaveBeenCalledOnce();
+    expect(mockSendTelegram).toHaveBeenCalledTimes(2);
+    const [, fallbackOpts] = mockSendTelegram.mock.calls[1] as [unknown, { text: string }];
+    expect(fallbackOpts.text).toContain("photo.png");
+    expect(fallbackOpts.text).toContain("https://mail.example.com/dl/");
+  });
+
+  it("maps a photo-phase chat migration to chat_migrated and reopens the log", async () => {
+    mockSendTelegram.mockResolvedValue({ ok: true, telegramMessageId: 51 });
+    mockSendTelegramPhotos.mockResolvedValueOnce({
+      ok: false,
+      failedPhotos: [],
+      failure: {
+        code: 400,
+        description: "Bad Request: group chat was upgraded to a supergroup chat",
+        transient: false,
+        migrateToChatId: -100999888777n,
+      },
+    });
+
+    const result = await deliverQueuedEmail(
+      fakeDb() as Parameters<typeof processInboundEmail>[0],
+      {} as Parameters<typeof processInboundEmail>[1],
+      {
+        alias: activeAlias,
+        parsed: {
+          messageId: "<id@photo-migrate>",
+          subject: "Photo migrate",
+          envelopeFrom: "sender@example.com",
+          headerFrom: "Sender <sender@example.com>",
+          headerFromDisplay: "Sender <sender@example.com>",
+          headerFromEmail: "sender@example.com",
+          headerFromDomain: "example.com",
+          textBody: "hello",
+          htmlBody: null,
+          bodySha256: "hash",
+          attachments: [
+            {
+              filename: "photo.png",
+              contentType: "image/png",
+              sizeBytes: 100,
+              sha256: "png-hash",
+              content: Buffer.from("png-bytes"),
+            },
+          ],
+          rawSizeBytes: 100,
+        },
+        deliveryLog: { id: "log-photo-migrate" } as never,
+        envelopeFrom: "sender@example.com",
+        ...PIPELINE_CONFIG,
+      },
+    );
+
+    expect(result).toEqual({ ok: false, reason: "chat_migrated" });
+    expect(mockRepairChatMigration).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      activeAlias.chatId,
+      -100999888777n,
+    );
+    expect(mockReopenLog).toHaveBeenCalledWith(expect.anything(), "log-photo-migrate");
   });
 
   it("releases reserved attachment storage when attachment persistence fails", async () => {

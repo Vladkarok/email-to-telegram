@@ -14,7 +14,6 @@ const mockLogger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 vi.mock("../../../src/utils/logger.js", () => ({ getLogger: () => mockLogger }));
 
 const mockDeleteFile = vi.fn();
-const mockDeleteDir = vi.fn();
 const mockDecrementStorage = vi.fn();
 const mockRefundAcceptedEmail = vi.fn();
 const mockDeleteExpiredDeliveryViewLinks = vi.fn().mockResolvedValue(0);
@@ -31,7 +30,7 @@ vi.mock("fs/promises", () => ({
 }));
 vi.mock("../../../src/storage/disk.js", () => ({
   deleteFile: (...args: unknown[]): unknown => mockDeleteFile(...args),
-  deleteDir: (...args: unknown[]): unknown => mockDeleteDir(...args),
+  deleteDir: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("../../../src/billing/usageRefund.js", () => ({
   refundAcceptedEmail: (...args: unknown[]): unknown => mockRefundAcceptedEmail(...args),
@@ -86,14 +85,7 @@ function makeDb(
   }));
   const attachmentDeleteWhere = vi.fn().mockResolvedValue({ rowCount: 1 });
   const deliveryLogDeleteWhere = vi.fn().mockResolvedValue({ rowCount: 0 });
-  const updateReturning = vi.fn().mockResolvedValue([]);
-  const updateWhere = vi.fn().mockImplementation(() => {
-    const res = Promise.resolve({ rowCount: 1 }) as Promise<{ rowCount: number }> & {
-      returning: typeof updateReturning;
-    };
-    res.returning = updateReturning;
-    return res;
-  });
+  const updateWhere = vi.fn().mockResolvedValue({ rowCount: 1 });
 
   let selectCall = 0;
   const select = vi.fn().mockImplementation(() => {
@@ -124,13 +116,12 @@ function makeDb(
     transaction: async <T>(fn: (tx: unknown) => Promise<T>) => fn(txHandle),
     delete: txHandle.delete,
     update: txHandle.update,
-    _mocks: { attachmentDeleteWhere, deliveryLogDeleteWhere, updateWhere, updateReturning },
+    _mocks: { attachmentDeleteWhere, deliveryLogDeleteWhere, updateWhere },
   } as unknown as Parameters<typeof runCleanup>[0] & {
     _mocks: {
       attachmentDeleteWhere: ReturnType<typeof vi.fn>;
       deliveryLogDeleteWhere: ReturnType<typeof vi.fn>;
       updateWhere: ReturnType<typeof vi.fn>;
-      updateReturning: ReturnType<typeof vi.fn>;
     };
   };
 }
@@ -148,7 +139,6 @@ describe("runCleanup fault injection and error isolation", () => {
     vi.clearAllMocks();
     resetMetricsForTests();
     mockDeleteFile.mockResolvedValue(undefined);
-    mockDeleteDir.mockResolvedValue(undefined);
     mockDecrementStorage.mockResolvedValue(undefined);
     mockRefundAcceptedEmail.mockResolvedValue(undefined);
     mockDeleteExpiredDeliveryViewLinks.mockResolvedValue(0);
@@ -190,17 +180,81 @@ describe("runCleanup fault injection and error isolation", () => {
       [],
       [{ id: "log-1", rawEmailPath: "/data/raw/1.eml", rawSizeBytes: 42, userId: 1n }],
     );
-    db._mocks.updateReturning.mockResolvedValueOnce([{ id: "log-1" }]);
+    // closeDeliveryLogOnRawExpiry returns true (rowCount: 1), then storage decrement throws.
+    db._mocks.updateWhere.mockResolvedValueOnce({ rowCount: 1 });
     mockDecrementStorage.mockRejectedValueOnce(new Error("tx rolled back"));
 
     await runCleanup(db, config);
 
+    expect(db._mocks.updateWhere).toHaveBeenCalledTimes(1);
     const metric = await metricsRegistry
       .getSingleMetric("email_to_telegram_deliveries_lost_total")
       ?.get();
     const lost = (metric?.values ?? []).reduce((s, v) => s + v.value, 0);
     expect(lost).toBe(0);
     expect(mockRefundAcceptedEmail).not.toHaveBeenCalled();
+  });
+
+  it("leaves storage, loss metric, and refund untouched when a retry claimed the log after selection", async () => {
+    const db = makeDb(
+      [],
+      [{ id: "log-1", rawEmailPath: "/data/raw/1.eml", rawSizeBytes: 42, userId: 1n }],
+    );
+    // Both guarded updates (closeDeliveryLogOnRawExpiry and the ne("retrying") fallback) match 0 rows.
+    db._mocks.updateWhere.mockResolvedValueOnce({ rowCount: 0 }).mockResolvedValueOnce({
+      rowCount: 0,
+    });
+
+    await runCleanup(db, config);
+
+    expect(mockDeleteFile).toHaveBeenCalledWith("/data/raw/1.eml");
+    expect(db._mocks.updateWhere).toHaveBeenCalledTimes(2);
+    expect(mockDecrementStorage).not.toHaveBeenCalled();
+    expect(mockRefundAcceptedEmail).not.toHaveBeenCalled();
+    const metric = await metricsRegistry
+      .getSingleMetric("email_to_telegram_deliveries_lost_total")
+      ?.get();
+    const lost = (metric?.values ?? []).reduce((s, v) => s + v.value, 0);
+    expect(lost).toBe(0);
+  });
+
+  it("retries attachment row deletion and decrements storage only once after a DB delete failure", async () => {
+    const db = makeDb([
+      { id: "att-1", storagePath: "/data/attachments/log/f.bin", sizeBytes: 10, userId: 1n },
+    ]);
+    db._mocks.attachmentDeleteWhere
+      .mockRejectedValueOnce(new Error("db down"))
+      .mockResolvedValueOnce({ rowCount: 1 });
+
+    await runCleanup(db, config);
+    expect(mockDecrementStorage).not.toHaveBeenCalled();
+
+    await runCleanup(db, config);
+    expect(mockDecrementStorage).toHaveBeenCalledTimes(1);
+    expect(mockDecrementStorage).toHaveBeenCalledWith(expect.anything(), 1n, {
+      attachmentBytes: 10n,
+    });
+  });
+
+  it("retries raw-email clear and decrements storage only once after a DB update failure", async () => {
+    const db = makeDb(
+      [],
+      [{ id: "log-1", rawEmailPath: "/data/raw/1.eml", rawSizeBytes: 42, userId: 1n }],
+    );
+    db._mocks.updateWhere
+      .mockRejectedValueOnce(new Error("db down"))
+      .mockResolvedValueOnce({ rowCount: 1 });
+
+    await runCleanup(db, config);
+    expect(mockDecrementStorage).not.toHaveBeenCalled();
+    expect(mockRefundAcceptedEmail).not.toHaveBeenCalled();
+
+    await runCleanup(db, config);
+    expect(mockDecrementStorage).toHaveBeenCalledTimes(1);
+    expect(mockDecrementStorage).toHaveBeenCalledWith(expect.anything(), 1n, {
+      rawEmailBytes: 42n,
+    });
+    expect(mockRefundAcceptedEmail).toHaveBeenCalledTimes(1);
   });
 
   it("retries attachment and raw storage decrements on a later run after transactional failure", async () => {
