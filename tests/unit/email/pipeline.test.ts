@@ -97,9 +97,11 @@ vi.mock("../../../src/db/repos/attachmentLinks.js", () => ({
 vi.mock("../../../src/db/repos/deliveryViewLinks.js", () => ({
   createDeliveryViewLink: (...args: unknown[]): unknown => mockCreateDeliveryViewLink(...args),
 }));
+const mockDeleteDir = vi.fn();
 vi.mock("../../../src/storage/disk.js", () => ({
   writeAttachment: (...args: unknown[]): unknown => mockWriteAttachment(...args),
   deleteFile: (...args: unknown[]): unknown => mockDeleteFile(...args),
+  deleteDir: (...args: unknown[]): unknown => mockDeleteDir(...args),
 }));
 const mockResolveInboundPlan = vi.fn();
 vi.mock("../../../src/billing/limits.js", async () => {
@@ -210,6 +212,8 @@ describe("processInboundEmail", () => {
     // createAttachment returns the inserted row.
     mockCreateAttachment.mockImplementation((_db: unknown, row: object) => Promise.resolve(row));
     mockReadPreparation.mockResolvedValue({ prepared: false });
+    mockMarkProcessing.mockResolvedValue(true);
+    mockDeleteDir.mockResolvedValue(undefined);
     mockCreateAttachmentLink.mockResolvedValue(undefined);
     mockCreateDeliveryViewLink.mockResolvedValue(undefined);
     mockWriteAttachment.mockResolvedValue({
@@ -593,6 +597,8 @@ describe("deliverQueuedEmail", () => {
     // createAttachment returns the inserted row.
     mockCreateAttachment.mockImplementation((_db: unknown, row: object) => Promise.resolve(row));
     mockReadPreparation.mockResolvedValue({ prepared: false });
+    mockMarkProcessing.mockResolvedValue(true);
+    mockDeleteDir.mockResolvedValue(undefined);
     mockCreateAttachmentLink.mockResolvedValue(undefined);
     mockCreateDeliveryViewLink.mockResolvedValue(undefined);
     mockRepairChatMigration.mockResolvedValue({ aliasCount: 1 });
@@ -674,6 +680,55 @@ describe("deliverQueuedEmail", () => {
     expect(mockMarkProcessing).not.toHaveBeenCalled();
     expect(mockSettleLog).not.toHaveBeenCalled();
   });
+
+  it.each(["retrying", "delivered"])(
+    "leaves a log the retry worker already moved to %s alone: no send, no reset, no storage",
+    async () => {
+      // The guarded markDeliveryLogProcessing finds the log no longer `received`.
+      mockMarkProcessing.mockResolvedValue(false);
+
+      const result = await deliverQueuedEmail(
+        fakeDb() as never,
+        {} as Parameters<typeof processInboundEmail>[1],
+        {
+          alias: activeAlias as never,
+          parsed: {
+            messageId: "<id@test>",
+            subject: "Hi",
+            envelopeFrom: "sender@example.com",
+            headerFrom: "Sender <sender@example.com>",
+            headerFromDisplay: "Sender <sender@example.com>",
+            headerFromEmail: "sender@example.com",
+            headerFromDomain: "example.com",
+            textBody: "hello",
+            htmlBody: null,
+            bodySha256: "hash",
+            attachments: [
+              {
+                filename: "report.pdf",
+                contentType: "application/pdf",
+                sizeBytes: 3,
+                sha256: "abc",
+                content: Buffer.from("pdf"),
+              },
+            ],
+            rawSizeBytes: 5,
+          },
+          deliveryLog: { id: "log-claimed" } as never,
+          envelopeFrom: "sender@example.com",
+        },
+        PIPELINE_CONFIG,
+      );
+
+      expect(result).toEqual({ ok: true });
+      expect(mockMarkProcessing).toHaveBeenCalledWith(expect.anything(), "log-claimed");
+      expect(mockWriteAttachment).not.toHaveBeenCalled();
+      expect(mockCreateAttachment).not.toHaveBeenCalled();
+      expect(mockSendTelegram).not.toHaveBeenCalled();
+      expect(mockSettleLog).not.toHaveBeenCalled();
+      expect(mockResetLog).not.toHaveBeenCalled();
+    },
+  );
 
   it("delivers the whole attempt to the route from the fresh pre-send read (move after queue)", async () => {
     // The queued job still carries the old chat (100n); the alias was moved

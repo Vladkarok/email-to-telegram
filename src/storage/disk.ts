@@ -34,6 +34,12 @@ export interface PendingRawEmailMeta {
   rawEmailKekKeyId?: string | null;
   correlationId?: string;
   createdAt: string;
+  /**
+   * Set when a discard deleted nothing because the `.eml` unlink failed: the
+   * mail was already rejected, so recovery only retries the discard and never
+   * admits (or charges) it again.
+   */
+  discardOnly?: true;
 }
 
 function pendingRawEmailMetaPath(rawEmailPath: string): string {
@@ -239,6 +245,7 @@ export async function overwritePendingRawEmailMeta(data: PendingRawEmailMeta): P
       rawEmailKekKeyId: data.rawEmailKekKeyId,
       correlationId: data.correlationId,
       createdAt: data.createdAt,
+      ...(data.discardOnly === true ? { discardOnly: true } : {}),
     }),
   );
 }
@@ -353,11 +360,30 @@ export async function deleteFile(filePath: string): Promise<void> {
  * its `.pending.json`. The metadata is what recovery scans for, so it goes
  * only once the `.eml` is gone: a crash or a failed unlink in between leaves
  * a pending record recovery retries, never an orphaned `.eml` (carrying
- * message content) that no cleanup path can see. Throws the first failure.
+ * message content) that no cleanup path can see. A failed unlink also marks
+ * that record `discardOnly`, so recovery retries the discard instead of
+ * admitting the rejected mail again. Throws the first failure.
  */
 export async function discardPendingRawEmail(rawEmailPath: string): Promise<void> {
-  await deleteFile(rawEmailPath);
+  try {
+    await deleteFile(rawEmailPath);
+  } catch (err: unknown) {
+    await markPendingRawEmailDiscardOnly(rawEmailPath).catch((markErr: unknown) => {
+      getLogger().warn(
+        { err: markErr, rawEmailPath },
+        "failed to mark pending raw email metadata discard-only",
+      );
+    });
+    throw err;
+  }
   await deletePendingRawEmailMeta(rawEmailPath);
+}
+
+async function markPendingRawEmailDiscardOnly(rawEmailPath: string): Promise<void> {
+  const metaPath = pendingRawEmailMetaPath(rawEmailPath);
+  const meta = JSON.parse(await readFile(metaPath, "utf-8")) as PendingRawEmailMeta;
+  if (meta.discardOnly === true) return;
+  await replaceFileAtomically(metaPath, JSON.stringify({ ...meta, discardOnly: true }));
 }
 
 /** Delete a directory tree, ignoring ENOENT. */

@@ -7,6 +7,9 @@
  * route only queues it; the retry worker stores and delivers both
  * attachments (once, however often it retries), and cleanup later gives the
  * reserved storage back.
+ *
+ * Scenario 1c: a deferred mail whose alias is paused before the retry: the
+ * retry worker closes the log and gives the reserved attachment storage back.
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -247,6 +250,64 @@ describe.skipIf(!hasTestDatabase)(
       expect(await h.attachmentFiles()).toEqual([]);
       expect(await h.rawFiles()).toEqual([]);
       expect(await storage()).toEqual({ attachment: "0", raw: "0" });
+    });
+    it("gives a deferred mail's reserved attachment storage back when its alias is paused before the retry", async () => {
+      const alias = await h.seedAlias();
+      const mail = await buildMail({
+        from: `Alerts <${ALLOWED_SENDER}>`,
+        to: ALIAS_ADDRESS,
+        subject: "Deferred report",
+        text: "The report and the chart are attached.",
+        attachments: [
+          { filename: "chart.png", contentType: "image/png", content: PNG_BYTES },
+          { filename: "report.pdf", contentType: "application/pdf", content: PDF_BYTES },
+        ],
+        signAs: ALLOWED_DOMAIN,
+      });
+      const attachmentBytes = async (): Promise<string> => {
+        const [row] = await h.query<{ attachment: string }>(
+          "select attachment_bytes::text as attachment from user_storage_usage where user_id = $1",
+          [OWNER.toString()],
+        );
+        return row.attachment;
+      };
+
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const blockers = Array.from({ length: h.config.maxInflightDeliveries }, () =>
+        pipelineTracker.run(() => gate),
+      );
+      try {
+        const raw = await h.raw(mail, envelopeFor(ALLOWED_SENDER));
+        expect(raw.statusCode).toBe(202);
+      } finally {
+        release();
+        await Promise.all(blockers);
+      }
+
+      const [queued] = await h.deliveryLogs();
+      expect(queued).toMatchObject({ final_status: "received", has_attachments: true });
+      expect(await attachmentBytes()).toBe(String(PNG_BYTES.length + PDF_BYTES.length));
+
+      await h.query("update email_addresses set status = 'paused' where id = $1", [alias.id]);
+      markBotHealthy();
+      await h.backdateDeliveries(5);
+      await h.runRetryWorker();
+
+      expect((await h.deliveryLogs())[0]).toMatchObject({
+        id: queued.id,
+        final_status: "permanently_failed",
+      });
+      expect(await h.attachments(queued.id)).toEqual([]);
+      expect(await h.attachmentFiles()).toEqual([]);
+      expect(h.telegram.calls).toEqual([]);
+      expect(await attachmentBytes()).toBe("0");
+
+      // A second pass (the log is closed) gives nothing back twice.
+      await h.runRetryWorker();
+      expect(await attachmentBytes()).toBe("0");
     });
   },
 );

@@ -23,6 +23,12 @@ const mockListPendingRawEmails = vi.fn();
 const mockDeletePendingRawEmailMeta = vi.fn();
 const mockDeleteFile = vi.fn();
 const mockDiscardPendingRawEmail = vi.fn();
+const mockDeleteDir = vi.fn();
+const mockDecrementStorage = vi.fn();
+// The real predicate: the retry worker's ENOENT-vs-transient split is the behaviour under test.
+const { isMissingFileError: actualIsMissingFileError } = await vi.importActual<
+  typeof import("../../../src/storage/disk.js")
+>("../../../src/storage/disk.js");
 const mockReadPreparation = vi.fn();
 const mockMarkPrepared = vi.fn();
 const mockMarkProcessing = vi.fn();
@@ -58,6 +64,9 @@ vi.mock("../../../src/db/repos/attachments.js", () => ({
   listAttachmentsByDeliveryLogId: (...args: unknown[]): unknown => mockListAttachments(...args),
   createAttachment: (...args: unknown[]): unknown => mockCreateAttachment(...args),
 }));
+vi.mock("../../../src/db/repos/storageUsage.js", () => ({
+  decrementUserStorageUsage: (...args: unknown[]): unknown => mockDecrementStorage(...args),
+}));
 vi.mock("../../../src/db/repos/attachmentLinks.js", () => ({
   createAttachmentLink: (...args: unknown[]): unknown => mockCreateAttachmentLink(...args),
 }));
@@ -81,8 +90,8 @@ vi.mock("../../../src/storage/disk.js", () => ({
   deleteFile: (...args: unknown[]): unknown => mockDeleteFile(...args),
   discardPendingRawEmail: (...args: unknown[]): unknown => mockDiscardPendingRawEmail(...args),
   writeAttachment: (...args: unknown[]): unknown => mockWriteAttachment(...args),
-  isMissingFileError: (err: unknown): boolean =>
-    (err as { code?: unknown } | null)?.code === "ENOENT",
+  deleteDir: (...args: unknown[]): unknown => mockDeleteDir(...args),
+  isMissingFileError: (err: unknown): boolean => actualIsMissingFileError(err),
 }));
 vi.mock("../../../src/telegram/sender.js", () => ({
   sendTelegramMessage: (...args: unknown[]): unknown => mockSendTelegramMessage(...args),
@@ -121,6 +130,30 @@ vi.mock("../../../src/utils/inFlight.js", () => ({
 // Use real parser/cleaner/renderer (they don't need DB)
 const RAW_EMAIL = Buffer.from(
   "From: sender@example.com\r\nTo: alias@example.com\r\nSubject: Test\r\n\r\nHello world",
+);
+
+const PDF_CONTENT = Buffer.from("%PDF-1.4 retry release test");
+const MAIL_WITH_PDF = Buffer.from(
+  [
+    "From: sender@example.com",
+    "To: alias@example.com",
+    "Subject: With report",
+    "MIME-Version: 1.0",
+    'Content-Type: multipart/mixed; boundary="b"',
+    "",
+    "--b",
+    "Content-Type: text/plain",
+    "",
+    "Hello world",
+    "--b",
+    'Content-Type: application/pdf; name="report.pdf"',
+    'Content-Disposition: attachment; filename="report.pdf"',
+    "Content-Transfer-Encoding: base64",
+    "",
+    PDF_CONTENT.toString("base64"),
+    "--b--",
+    "",
+  ].join("\r\n"),
 );
 
 const fakeAlias = {
@@ -192,7 +225,9 @@ describe("runRetryWorker", () => {
     // Default: the first attempt already prepared the attachments.
     mockReadPreparation.mockResolvedValue({ prepared: true });
     mockMarkPrepared.mockResolvedValue(undefined);
-    mockMarkProcessing.mockResolvedValue(undefined);
+    mockMarkProcessing.mockResolvedValue(true);
+    mockDeleteDir.mockResolvedValue(undefined);
+    mockDecrementStorage.mockResolvedValue(undefined);
     mockQueueInboundEmail.mockResolvedValue({
       queued: true,
       job: { deliveryLog: { id: "recovered-log" } },
@@ -493,6 +528,16 @@ describe("runRetryWorker", () => {
     expect(mockResetLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
   });
 
+  it("does not read a code-less error (a failed decrypt) as a missing file", async () => {
+    mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
+    mockReadRawEmail.mockRejectedValue(new Error("ENOENT-looking message, no code"));
+    await runRetryWorker(fakeDb, fakeApi, { settings });
+
+    expect(mockCloseLog).not.toHaveBeenCalled();
+    expect(mockRefundAcceptedEmail).not.toHaveBeenCalled();
+    expect(mockResetLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
+  });
+
   it("closes the log as permanently_failed only when the raw file is gone (ENOENT)", async () => {
     mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
     mockReadRawEmail.mockRejectedValue(
@@ -581,6 +626,113 @@ describe("runRetryWorker", () => {
     expect(mockCloseLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
     expect(mockListAttachments).not.toHaveBeenCalled();
     expect(mockSendTelegramMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps a retry retryable when its download link cannot be minted", async () => {
+    mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
+    mockListAttachments.mockResolvedValue([
+      {
+        id: "att-pdf",
+        storagePath: "/data/att-pdf.bin",
+        originalFilename: "report.pdf",
+        contentType: "application/pdf",
+        sizeBytes: 2048,
+        encryptionMode: null,
+        wrappedDek: null,
+        kekKeyId: null,
+      },
+    ]);
+    mockCreateAttachmentLink.mockRejectedValue(new Error("link insert failed"));
+
+    await runRetryWorker(fakeDb, fakeApi, { settings });
+
+    expect(mockSendTelegramMessage).not.toHaveBeenCalled();
+    expect(mockInsertAttempt).not.toHaveBeenCalled();
+    expect(mockCloseLog).not.toHaveBeenCalled();
+    expect(mockRefundAcceptedEmail).not.toHaveBeenCalled();
+    expect(mockResetLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
+  });
+
+  it("gives back reserved attachment storage when the alias is gone before an unprepared retry", async () => {
+    mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
+    mockFindAliasById.mockResolvedValue({ ...fakeAlias, status: "paused" });
+    mockReadPreparation.mockResolvedValue({ prepared: false });
+    mockReadRawEmail.mockResolvedValue(MAIL_WITH_PDF);
+
+    await runRetryWorker(fakeDb, fakeApi, { settings });
+
+    expect(mockMarkPrepared).toHaveBeenCalledWith(fakeDb, fakeLog.id);
+    expect(mockDecrementStorage).toHaveBeenCalledWith(fakeDb, 7n, {
+      attachmentBytes: BigInt(PDF_CONTENT.length),
+    });
+    expect(mockWriteAttachment).not.toHaveBeenCalled();
+    expect(mockCloseLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
+    expect(mockSendTelegramMessage).not.toHaveBeenCalled();
+  });
+
+  it("gives back nothing for a prepared log whose alias is gone: its rows own the bytes", async () => {
+    mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
+    mockFindAliasById.mockResolvedValue({ ...fakeAlias, status: "paused" });
+    mockReadRawEmail.mockResolvedValue(MAIL_WITH_PDF);
+
+    await runRetryWorker(fakeDb, fakeApi, { settings });
+
+    expect(mockMarkPrepared).not.toHaveBeenCalled();
+    expect(mockDecrementStorage).not.toHaveBeenCalled();
+    expect(mockCloseLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
+  });
+
+  it("closes the log even when the raw email for the release cannot be read", async () => {
+    mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
+    mockFindAliasById.mockResolvedValue({ ...fakeAlias, status: "deleted" });
+    mockReadPreparation.mockResolvedValue({ prepared: false });
+    mockReadRawEmail.mockRejectedValue(new Error("decrypt failed"));
+
+    await runRetryWorker(fakeDb, fakeApi, { settings });
+
+    expect(mockDecrementStorage).not.toHaveBeenCalled();
+    expect(mockCloseLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
+  });
+
+  it("gives back reserved storage when the locked recheck aborts an unprepared retry", async () => {
+    mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
+    mockFindAliasById
+      .mockResolvedValueOnce(fakeAlias)
+      .mockResolvedValueOnce({ ...fakeAlias, status: "deleted" });
+    mockReadPreparation.mockResolvedValue({ prepared: false });
+    mockReadRawEmail.mockResolvedValue(MAIL_WITH_PDF);
+
+    await runRetryWorker(fakeDb, fakeApi, { settings });
+
+    expect(mockMarkPrepared).toHaveBeenCalledWith(fakeDb, fakeLog.id);
+    expect(mockDecrementStorage).toHaveBeenCalledWith(fakeDb, 7n, {
+      attachmentBytes: BigInt(PDF_CONTENT.length),
+    });
+    expect(mockWriteAttachment).not.toHaveBeenCalled();
+    expect(mockCloseLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
+  });
+
+  it("removes files a rolled-back preparation left before storing again", async () => {
+    mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
+    mockReadPreparation.mockResolvedValue({ prepared: false });
+    mockReadRawEmail.mockResolvedValue(MAIL_WITH_PDF);
+    mockWriteAttachment.mockResolvedValue({
+      encryptionMode: "none",
+      wrappedDek: null,
+      kekKeyId: null,
+      encryptedAt: null,
+    });
+    mockCreateAttachment.mockImplementation((_db: unknown, row: Record<string, unknown>) =>
+      Promise.resolve({ ...row, createdAt: new Date() }),
+    );
+
+    await runRetryWorker(fakeDb, fakeApi, { settings });
+
+    expect(mockDeleteDir).toHaveBeenCalledWith(`/data/attachments/${fakeLog.id}`);
+    expect(mockDeleteDir.mock.invocationCallOrder[0]).toBeLessThan(
+      mockWriteAttachment.mock.invocationCallOrder[0] ?? 0,
+    );
+    expect(mockCreateAttachment).toHaveBeenCalledOnce();
   });
 
   it("marks permanently_failed when rawEmailPath is null", async () => {
@@ -1005,6 +1157,38 @@ describe("runRetryWorker", () => {
 
     expect(mockDiscardPendingRawEmail).toHaveBeenCalledWith(fakeLog.rawEmailPath);
     expect(mockDeletePendingRawEmailMeta).not.toHaveBeenCalled();
+    expect(mockDeliverQueuedEmail).not.toHaveBeenCalled();
+  });
+
+  it("only retries the discard of a discard-only pending raw email, never re-admitting it", async () => {
+    mockFindFailedLogs.mockResolvedValue([]);
+    mockListPendingRawEmails.mockResolvedValue([
+      {
+        rawEmailPath: fakeLog.rawEmailPath,
+        localPart: "alerts",
+        envelopeFrom: "blocked@example.com",
+        // Young on purpose: a discard-only record needs no age gate.
+        createdAt: new Date().toISOString(),
+        discardOnly: true,
+      },
+    ]);
+    mockDiscardPendingRawEmail.mockRejectedValue(
+      Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" }),
+    );
+
+    await runRetryWorker(fakeDb, fakeApi, {
+      settings,
+      rawEmailDir: "/data/rawemails",
+    });
+
+    expect(mockDiscardPendingRawEmail).toHaveBeenCalledWith(fakeLog.rawEmailPath);
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ rawEmailPath: fakeLog.rawEmailPath }),
+      "retry worker: failed to delete rejected raw email",
+    );
+    expect(mockFindDeliveryLogByRawEmailPath).not.toHaveBeenCalled();
+    expect(mockReadRawEmail).not.toHaveBeenCalled();
+    expect(mockQueueInboundEmail).not.toHaveBeenCalled();
     expect(mockDeliverQueuedEmail).not.toHaveBeenCalled();
   });
 

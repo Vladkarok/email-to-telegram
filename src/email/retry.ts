@@ -8,7 +8,10 @@ import { notifyApproachingMonthlyLimit } from "../billing/quotaNotifier.js";
 import { parseEmail } from "./parser.js";
 import { cleanEmailBody } from "./cleaner.js";
 import type { DeliverySettings } from "./deliverySettings.js";
-import { prepareDeliveryAttachments } from "./deliveryAttachments.js";
+import {
+  prepareDeliveryAttachments,
+  releaseUnpreparedAttachmentReservation,
+} from "./deliveryAttachments.js";
 import {
   findLogsNeedingRetry,
   claimDeliveryLogForRetry,
@@ -185,6 +188,17 @@ async function recoverPendingRawEmails(
       log.info("retry worker: stopping before the next pending raw email");
       return;
     }
+    // An earlier discard of this rejected mail failed to unlink the .eml:
+    // retry the discard only, never admit (and charge) it again.
+    if (pendingEmail.discardOnly === true) {
+      await discardPendingRawEmail(pendingEmail.rawEmailPath).catch((err: unknown) => {
+        log.warn(
+          { err, rawEmailPath: pendingEmail.rawEmailPath },
+          "retry worker: failed to delete rejected raw email",
+        );
+      });
+      continue;
+    }
     // An unreadable timestamp counts as old, so such mail is never stranded.
     const createdAtMs = Date.parse(pendingEmail.createdAt);
     if (Date.now() - createdAtMs < PENDING_RAW_MIN_AGE_MS) continue;
@@ -233,7 +247,8 @@ async function recoverPendingRawEmails(
 
       if (!queued.queued) {
         if (rejectionPolicy(queued.result.reason).deleteInRecovery) {
-          // .eml first; a failure keeps the pending metadata for the next run.
+          // .eml first; a failure keeps the pending metadata, marked
+          // discard-only, for the next run.
           await discardPendingRawEmail(pendingEmail.rawEmailPath).catch((err: unknown) => {
             log.warn(
               { err, rawEmailPath: pendingEmail.rawEmailPath },
@@ -340,6 +355,12 @@ async function retryDelivery(
       { deliveryLogId: deliveryLog.id, aliasStatus: attemptRoute.aliasStatus ?? undefined },
       "retry worker: alias unavailable, giving up",
     );
+    await releaseReservedAttachments(db, deliveryLog).catch((err: unknown) => {
+      log.warn(
+        { err, deliveryLogId: deliveryLog.id },
+        "retry worker: failed to release reserved attachment storage",
+      );
+    });
     await closePermanentlyFailed();
     return;
   }
@@ -454,5 +475,43 @@ async function retryDelivery(
         );
       }
     },
+  });
+}
+
+/**
+ * Gives back the attachment storage the queue stage reserved for a log that
+ * is about to close before any attempt prepared it. The reserved amount is
+ * the parsed attachments' sizes, so it needs the raw email; without it (or
+ * without an owner) there is nothing to compute and the reservation stays.
+ */
+async function releaseReservedAttachments(
+  db: Db,
+  deliveryLog: {
+    id: string;
+    userId: bigint | null;
+    rawEmailPath: string | null;
+    rawEmailEncryptionMode: string | null;
+    rawEmailWrappedDek: string | null;
+    rawEmailKekKeyId: string | null;
+  },
+): Promise<void> {
+  if (deliveryLog.userId == null || !deliveryLog.rawEmailPath) return;
+  let rawEmail: Buffer;
+  try {
+    rawEmail = await readRawEmail(deliveryLog.rawEmailPath, {
+      rawEmailEncryptionMode: deliveryLog.rawEmailEncryptionMode,
+      rawEmailWrappedDek: deliveryLog.rawEmailWrappedDek,
+      rawEmailKekKeyId: deliveryLog.rawEmailKekKeyId,
+    });
+  } catch {
+    return;
+  }
+  const parsed = await parseEmail(rawEmail, rawEmail.length);
+  if (parsed.attachments.length === 0) return;
+  await releaseUnpreparedAttachmentReservation(db, {
+    log: getLogger(),
+    deliveryLogId: deliveryLog.id,
+    ownerId: deliveryLog.userId,
+    attachments: parsed.attachments,
   });
 }

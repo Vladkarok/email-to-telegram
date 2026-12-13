@@ -52,6 +52,11 @@ export async function deliverQueuedEmail(
       settings,
     });
     if (!prepared.ok) {
+      if (prepared.reason === "already_claimed") {
+        // The retry worker owns this log now; it sends (or already sent) it.
+        log.info({ deliveryLogId: deliveryLog.id }, "delivery.initial_already_claimed");
+        return { ok: true };
+      }
       return { ok: false, reason: "user_deleted" };
     }
 

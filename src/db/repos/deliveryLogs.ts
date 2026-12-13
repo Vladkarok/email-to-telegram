@@ -196,16 +196,20 @@ export async function resetDeliveryLogAfterError(db: Db, id: string): Promise<vo
 }
 
 /**
- * Marks a delivery log as "processing" and stamps processing_started_at, so the
- * retry worker can tell an in-progress delivery from a stranded one. The stamp
- * also records that the attachments were prepared (see
- * `readDeliveryLogPreparation`).
+ * Marks a queued (`received`) delivery log as "processing" and stamps
+ * processing_started_at, so the retry worker can tell an in-progress delivery
+ * from a stranded one. The stamp also records that the attachments were
+ * prepared (see `readDeliveryLogPreparation`). False when the log is no
+ * longer `received`: the retry worker claimed it (or already delivered it),
+ * and the first attempt must not take it back.
  */
-export async function markDeliveryLogProcessing(db: Db, id: string): Promise<void> {
-  await db
+export async function markDeliveryLogProcessing(db: Db, id: string): Promise<boolean> {
+  const rows = await db
     .update(deliveryLogs)
     .set({ finalStatus: "processing", processingStartedAt: new Date() })
-    .where(eq(deliveryLogs.id, id));
+    .where(and(eq(deliveryLogs.id, id), eq(deliveryLogs.finalStatus, "received")))
+    .returning({ id: deliveryLogs.id });
+  return rows.length > 0;
 }
 
 /**

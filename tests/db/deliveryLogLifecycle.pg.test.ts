@@ -77,11 +77,22 @@ describe.skipIf(!hasTestDatabase)("delivery-log lifecycle on real Postgres", () 
 
   it("marks a log processing and stamps processing_started_at", async () => {
     const id = await seedLog("received");
-    await markDeliveryLogProcessing(t.db, id);
+    expect(await markDeliveryLogProcessing(t.db, id)).toBe(true);
     const log = await readLog(id);
     expect(log.finalStatus).toBe("processing");
     expect(log.processingStartedAt).toBeInstanceOf(Date);
   });
+
+  it.each(["retrying", "delivered", "failed"] as const)(
+    "does not take a %s log back for a first attempt",
+    async (status) => {
+      const id = await seedLog(status);
+      expect(await markDeliveryLogProcessing(t.db, id)).toBe(false);
+      const log = await readLog(id);
+      expect(log.finalStatus).toBe(status);
+      expect(log.processingStartedAt).toBeNull();
+    },
+  );
 
   describe("claimDeliveryLogForRetry", () => {
     it.each(NON_FINAL_DELIVERY_STATUSES)("claims a %s log as retrying", async (status) => {

@@ -7,7 +7,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
@@ -17,6 +17,8 @@ import { createLogger, setLogger } from "../../src/utils/logger.js";
 import { deliverQueuedEmail } from "../../src/email/pipeline.js";
 import type { QueuedInboundEmail } from "../../src/email/pipeline/types.js";
 import type { DeliverySettings } from "../../src/email/deliverySettings.js";
+import { prepareDeliveryAttachments } from "../../src/email/deliveryAttachments.js";
+import { getLogger } from "../../src/utils/logger.js";
 
 setLogger(createLogger("silent"));
 
@@ -178,5 +180,111 @@ describe.skipIf(!hasTestDatabase)("attachment inserts on real Postgres", () => {
       .from(schema.userStorageUsage)
       .where(eq(schema.userStorageUsage.userId, OWNER));
     expect(usage?.attachmentBytes).toBe(BigInt("report".length));
+  });
+  async function storedRows(deliveryLogId: string): Promise<schema.Attachment[]> {
+    return t.db
+      .select()
+      .from(schema.attachments)
+      .where(eq(schema.attachments.deliveryLogId, deliveryLogId));
+  }
+
+  async function reservedAttachmentBytes(): Promise<bigint | undefined> {
+    const [usage] = await t.db
+      .select()
+      .from(schema.userStorageUsage)
+      .where(eq(schema.userStorageUsage.userId, OWNER));
+    return usage?.attachmentBytes;
+  }
+
+  function prepare(job: QueuedInboundEmail, path: "initial" | "retry") {
+    return prepareDeliveryAttachments(t.db, {
+      path,
+      log: getLogger(),
+      deliveryLogId: job.deliveryLog.id,
+      aliasId: job.alias.id,
+      ownerId: OWNER,
+      privacyMode: false,
+      attachments: job.parsed.attachments,
+      settings: settings(),
+    });
+  }
+
+  it("stores a log's attachments once when its first attempt and retries prepare it at the same time", async () => {
+    const job = await seedJob([attachment("a.pdf", "first"), attachment("b.pdf", "second")]);
+
+    const results = await Promise.all([
+      prepare(job, "initial"),
+      prepare(job, "retry"),
+      prepare(job, "retry"),
+    ]);
+
+    for (const result of results) expect(result.ok).toBe(true);
+    const rows = await storedRows(job.deliveryLog.id);
+    expect(rows.map((row) => row.originalFilename).sort()).toEqual(["a.pdf", "b.pdf"]);
+    expect(await readdir(join(attachmentDir, job.deliveryLog.id))).toHaveLength(2);
+    expect(await reservedAttachmentBytes()).toBe(BigInt("first".length + "second".length));
+  });
+
+  it.each(["retrying", "delivered"] as const)(
+    "leaves a log the retry worker moved to %s alone on the first attempt",
+    async (status) => {
+      const job = await seedJob([attachment("report.pdf", "report")]);
+      await t.db
+        .update(schema.deliveryLogs)
+        .set({ finalStatus: status })
+        .where(eq(schema.deliveryLogs.id, job.deliveryLog.id));
+
+      const result = await deliverQueuedEmail(t.db, null, job, settings());
+
+      expect(result).toEqual({ ok: true });
+      const [log] = await t.db
+        .select()
+        .from(schema.deliveryLogs)
+        .where(eq(schema.deliveryLogs.id, job.deliveryLog.id));
+      expect(log?.finalStatus).toBe(status);
+      expect(log?.processingStartedAt).toBeNull();
+      expect(await storedRows(job.deliveryLog.id)).toEqual([]);
+      expect(existsSync(join(attachmentDir, job.deliveryLog.id))).toBe(false);
+    },
+  );
+
+  it("removes files a rolled-back preparation left before storing", async () => {
+    const job = await seedJob([attachment("report.pdf", "report")]);
+    const logDir = join(attachmentDir, job.deliveryLog.id);
+    await mkdir(logDir, { recursive: true });
+    await writeFile(join(logDir, "orphan.bin"), "left by a crashed preparation");
+
+    expect(await deliverQueuedEmail(t.db, null, job, settings())).toEqual({ ok: true });
+
+    const rows = await storedRows(job.deliveryLog.id);
+    expect(rows).toHaveLength(1);
+    expect(await readdir(logDir)).toEqual([rows[0].storagePath.slice(logDir.length + 1)]);
+  });
+
+  it("keeps a retry's stored rows and fails it when its link cannot be minted", async () => {
+    const job = await seedJob([attachment("report.pdf", "report")]);
+    await t.pool.query(
+      "alter table attachment_links add constraint test_no_links check (false) not valid",
+    );
+
+    try {
+      await expect(prepare(job, "retry")).rejects.toThrow();
+    } finally {
+      await t.pool.query("alter table attachment_links drop constraint test_no_links");
+    }
+
+    // The preparation committed: the next retry reuses the row.
+    const rows = await storedRows(job.deliveryLog.id);
+    expect(rows).toHaveLength(1);
+    expect(existsSync(rows[0].storagePath)).toBe(true);
+    const [log] = await t.db
+      .select()
+      .from(schema.deliveryLogs)
+      .where(eq(schema.deliveryLogs.id, job.deliveryLog.id));
+    expect(log?.processingStartedAt).toBeInstanceOf(Date);
+
+    const retried = await prepare(job, "retry");
+    expect(retried.ok && retried.attachmentLinks).toHaveLength(1);
+    expect(await storedRows(job.deliveryLog.id)).toEqual(rows);
   });
 });

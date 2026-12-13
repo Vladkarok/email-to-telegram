@@ -373,11 +373,33 @@ describe("discardPendingRawEmail", () => {
     );
     expect(["EISDIR", "EPERM"]).toContain((failure as NodeJS.ErrnoException).code);
 
-    // Recovery still finds the mail and retries the discard.
+    // Recovery still finds the mail, marked so it only retries the discard
+    // and never admits the rejected mail again.
     expect((await readdir(dir)).sort()).toEqual(["message.eml", "message.eml.pending.json"]);
     expect(await listPendingRawEmails(join(dir, ".."))).toEqual([
-      expect.objectContaining({ rawEmailPath }),
+      expect.objectContaining({ rawEmailPath, localPart: "alerts", discardOnly: true }),
     ]);
+
+    // A second failed discard keeps the mark.
+    await discardPendingRawEmail(rawEmailPath).catch(() => undefined);
+    expect(await listPendingRawEmails(join(dir, ".."))).toEqual([
+      expect.objectContaining({ rawEmailPath, discardOnly: true }),
+    ]);
+  });
+
+  it("throws the unlink error when the .pending.json cannot be marked either", async () => {
+    const { dir, rawEmailPath } = await pendingRawEmail();
+    await rm(rawEmailPath);
+    await mkdir(rawEmailPath);
+    await writeFile(join(rawEmailPath, "keep"), "x");
+    await rm(`${rawEmailPath}.pending.json`);
+
+    const failure: unknown = await discardPendingRawEmail(rawEmailPath).catch(
+      (err: unknown) => err,
+    );
+
+    expect(["EISDIR", "EPERM"]).toContain((failure as NodeJS.ErrnoException).code);
+    expect(await readdir(dir)).toEqual(["message.eml"]);
   });
 
   it("deletes the .pending.json when the .eml is already gone", async () => {
