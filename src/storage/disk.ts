@@ -397,13 +397,14 @@ async function readStorageBackfillMeta(
   try {
     const raw = await readFile(storageBackfillMetaPath(filePath), "utf-8");
     const parsed = JSON.parse(raw) as Partial<StorageEncryptionMetadata>;
+    const mode = parseStorageEncryptionMode(parsed.encryptionMode, "storage backfill metadata");
     if (
-      parsed.encryptionMode === "local-v1" &&
+      mode === "local-v1" &&
       typeof parsed.wrappedDek === "string" &&
       typeof parsed.kekKeyId === "string"
     ) {
       return {
-        encryptionMode: parsed.encryptionMode,
+        encryptionMode: mode,
         wrappedDek: parsed.wrappedDek,
         kekKeyId: parsed.kekKeyId,
         encryptedAt: parsed.encryptedAt ? new Date(parsed.encryptedAt) : null,

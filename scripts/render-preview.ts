@@ -20,7 +20,7 @@ const USAGE = `usage: render-preview <file.eml> [--mode ${RENDER_MODES.join("|")
 function parseArgs(args: readonly string[]): { file: string; mode: RenderMode } {
   const modeIndex = args.indexOf("--mode");
   const modeValue = modeIndex >= 0 ? args[modeIndex + 1] : "html";
-  const file = args.find((a, i) => !a.startsWith("--") && i !== modeIndex + 1);
+  const file = args.find((a, i) => !a.startsWith("--") && (modeIndex < 0 || i !== modeIndex + 1));
   if (!file || modeValue === undefined) {
     console.error(USAGE);
     process.exit(2);

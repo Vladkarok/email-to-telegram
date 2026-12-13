@@ -7,6 +7,7 @@
  */
 export { createHttpServer } from "../../src/http/server.js";
 export { buildRetryWorkerOptions, loadStartupConfig } from "../../src/startup/runtime.js";
+export { resetStartupConfigForTests } from "../../src/config.js";
 export type { AppConfig } from "../../src/config.js";
 export { closeDb, getDb, initDb } from "../../src/db/client.js";
 export { setApi, getApi } from "../../src/telegram/api.js";

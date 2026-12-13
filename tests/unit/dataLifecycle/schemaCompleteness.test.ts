@@ -111,8 +111,14 @@ const MANIFEST: Record<string, Classification> = {
 
 const USER_ROOTS = new Set(["users"]);
 
+function stripComments(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+}
+
 function readSource(relativePath: string): string {
-  return readFileSync(new URL(`../../../src/${relativePath}`, import.meta.url), "utf-8");
+  return stripComments(
+    readFileSync(new URL(`../../../src/${relativePath}`, import.meta.url), "utf-8"),
+  );
 }
 
 const deleteUserSource = readSource("dataLifecycle/deleteUser.ts");
