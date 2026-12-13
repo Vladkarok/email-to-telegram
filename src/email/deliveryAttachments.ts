@@ -196,9 +196,7 @@ async function closeAndReleaseUnprepared(
   const closed = await closeDeliveryLogPermanentlyFailed(tx, deliveryLogId);
   if (!closed) return false;
   await markDeliveryLogPrepared(tx, deliveryLogId);
-  await deleteDir(join(attachmentDir, deliveryLogId)).catch((err: unknown) => {
-    log.warn({ err, deliveryLogId }, "failed to remove leftover attachment directory");
-  });
+  await deleteDir(join(attachmentDir, deliveryLogId));
   const attachmentBytes = input.attachments.reduce(
     (sum, att) => (att.sizeBytes > 0 ? sum + BigInt(att.sizeBytes) : sum),
     0n,
