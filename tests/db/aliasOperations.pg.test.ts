@@ -20,14 +20,23 @@ import {
   type AliasCreationInput,
   type AliasDomainConfig,
 } from "../../src/aliases/creation.js";
-import { addAllowRuleForOwner, insertAllowRule } from "../../src/aliases/allowRules.js";
+import {
+  addAllowRuleForOwner,
+  insertAllowRule,
+  removeAllowRuleFromAlias,
+} from "../../src/aliases/allowRules.js";
 import {
   deleteAliasAtVersion,
+  pauseAlias,
+  resumeAlias,
+  setAliasLabel,
   setAliasRenderMode,
   toggleAliasBodyDedup,
   toggleAliasPrivacyMode,
 } from "../../src/aliases/settings.js";
 import { softDeleteAliasWithCas } from "../../src/db/repos/aliasRouting.js";
+import { updateAliasLabel, updateAliasStatus } from "../../src/db/repos/aliases.js";
+import { listAllowRules, removeAllowRuleById } from "../../src/db/repos/allowRules.js";
 import { reserveHostedAliasCreateAttempt } from "../../src/abuse/hostedAliasCreation.js";
 
 // A fixed suffix lets a test make every automatic candidate collide; null
@@ -681,5 +690,107 @@ describe.skipIf(!hasTestDatabase)("alias menu mutations on Postgres", () => {
   it("toggles answer not_found for a missing alias", async () => {
     expect(await toggleAliasBodyDedup(pgdb.db, MISSING)).toEqual({ kind: "not_found" });
     expect(await toggleAliasPrivacyMode(pgdb.db, MISSING)).toEqual({ kind: "not_found" });
+  });
+
+  it("pauses an active alias once", async () => {
+    expect(await pauseAlias(pgdb.db, alias.id)).toEqual({ kind: "paused" });
+    expect(await current()).toMatchObject({ status: "paused" });
+    expect(await pauseAlias(pgdb.db, alias.id)).toEqual({ kind: "already_paused" });
+    expect(await pauseAlias(pgdb.db, MISSING)).toEqual({ kind: "not_found" });
+  });
+
+  it("resumes a paused alias and says whether any sender gets through", async () => {
+    expect(await resumeAlias(pgdb.db, alias.id)).toEqual({ kind: "already_active" });
+
+    await pauseAlias(pgdb.db, alias.id);
+    const bare = await resumeAlias(pgdb.db, alias.id);
+    expect(bare).toEqual({ kind: "resumed", hasAllowRules: false });
+    expect(await current()).toMatchObject({ status: "active" });
+
+    await addAllowRuleForOwner(pgdb.db, alias, { matchType: "domain", normalized: "github.com" });
+    await pauseAlias(pgdb.db, alias.id);
+    expect(await resumeAlias(pgdb.db, alias.id)).toMatchObject({
+      kind: "resumed",
+      hasAllowRules: true,
+    });
+    expect(await resumeAlias(pgdb.db, MISSING)).toEqual({ kind: "not_found" });
+  });
+
+  it("refuses to pause, resume, or mutate status/label directly on a deleted tombstone", async () => {
+    await softDeleteAliasWithCas(pgdb.db, { aliasId: alias.id, expectedVersion: 0 });
+    expect(await pauseAlias(pgdb.db, alias.id)).toEqual({ kind: "not_found" });
+    expect(await resumeAlias(pgdb.db, alias.id)).toEqual({ kind: "not_found" });
+    // Direct repo calls exercise the SQL WHERE status <> 'deleted' guard itself.
+    expect(await updateAliasStatus(pgdb.db, alias.id, "paused")).toBe(false);
+    expect(await updateAliasStatus(pgdb.db, alias.id, "active")).toBe(false);
+    expect(await updateAliasLabel(pgdb.db, alias.id, "Resurrected")).toBe(false);
+    expect(await current()).toMatchObject({ status: "deleted", label: null });
+  });
+
+  it("sets a trimmed label, clears it, and writes nothing for a bad one", async () => {
+    expect(await setAliasLabel(pgdb.db, alias.id, "  Billing  ")).toEqual({
+      kind: "set",
+      label: "Billing",
+    });
+    expect(await current()).toMatchObject({ label: "Billing" });
+
+    expect(await setAliasLabel(pgdb.db, alias.id, "   ")).toEqual({ kind: "empty" });
+    expect(await setAliasLabel(pgdb.db, alias.id, "x".repeat(65))).toEqual({
+      kind: "too_long",
+      max: 64,
+    });
+    expect(await current()).toMatchObject({ label: "Billing" });
+
+    expect(await setAliasLabel(pgdb.db, alias.id, "--clear", { allowClearFlag: true })).toEqual({
+      kind: "cleared",
+    });
+    expect(await current()).toMatchObject({ label: null });
+    expect(await setAliasLabel(pgdb.db, alias.id, "--clear")).toEqual({
+      kind: "set",
+      label: "--clear",
+    });
+    expect(await current()).toMatchObject({ label: "--clear" });
+    expect(await setAliasLabel(pgdb.db, alias.id, null)).toEqual({ kind: "cleared" });
+    expect(await current()).toMatchObject({ label: null });
+
+    expect(await setAliasLabel(pgdb.db, MISSING, "Billing")).toEqual({ kind: "not_found" });
+    await softDeleteAliasWithCas(pgdb.db, { aliasId: alias.id, expectedVersion: 0 });
+    expect(await setAliasLabel(pgdb.db, alias.id, "After delete")).toEqual({ kind: "not_found" });
+  });
+
+  it("removes an allow rule by value or primary key without deleting a replacement row", async () => {
+    await addAllowRuleForOwner(pgdb.db, alias, { matchType: "domain", normalized: "github.com" });
+
+    expect(await removeAllowRuleFromAlias(pgdb.db, alias.id, " GitHub.com ")).toEqual({
+      kind: "removed",
+    });
+    expect(await removeAllowRuleFromAlias(pgdb.db, alias.id, "github.com")).toEqual({
+      kind: "not_found",
+    });
+
+    const first = await addAllowRuleForOwner(pgdb.db, alias, {
+      matchType: "domain",
+      normalized: "gitlab.com",
+    });
+    expect(first.kind).toBe("added");
+    const [firstRule] = await listAllowRules(pgdb.db, alias.id);
+    expect(firstRule).toBeDefined();
+    expect(await removeAllowRuleById(pgdb.db, firstRule.id)).toBe(true);
+
+    const replacement = await addAllowRuleForOwner(pgdb.db, alias, {
+      matchType: "domain",
+      normalized: "gitlab.com",
+    });
+    expect(replacement.kind).toBe("added");
+    const [replacementRule] = await listAllowRules(pgdb.db, alias.id);
+    expect(replacementRule).toBeDefined();
+
+    // Deleting with the obsolete rule id must not touch the replacement row.
+    expect(await removeAllowRuleById(pgdb.db, firstRule.id)).toBe(false);
+    expect((await listAllowRules(pgdb.db, alias.id)).map((r) => r.id)).toEqual([
+      replacementRule.id,
+    ]);
+    expect(await removeAllowRuleById(pgdb.db, replacementRule.id)).toBe(true);
+    expect(await listAllowRules(pgdb.db, alias.id)).toEqual([]);
   });
 });

@@ -5,7 +5,8 @@ import { listAliasesByChat, findAliasesByCreator } from "../../db/repos/aliases.
 import { countAllowRulesByAliasIds } from "../../db/repos/allowRules.js";
 import { findChatById } from "../../db/repos/chats.js";
 import type { EmailAddress } from "../../db/schema.js";
-import { canManageAlias, canManageChat } from "../authorization.js";
+import { canManageChat } from "../authorization.js";
+import { aliasButtonLabel, aliasStatusIcon, filterVisibleAliases } from "../aliasListDisplay.js";
 import { listRecoverableOrphans } from "../orphanRecovery.js";
 import { escapeHtml } from "../../utils/html.js";
 import { CB_ALIAS_DETAIL, CB_ALIAS_ORPHAN } from "../callbacks.js";
@@ -34,7 +35,12 @@ async function listForCurrentChat(ctx: Context): Promise<void> {
     return;
   }
 
-  const aliases = await filterVisibleAliases(ctx, db, await listAliasesByChat(db, chatId));
+  const aliases = await filterVisibleAliases(
+    db,
+    ctx.api,
+    ctx.from.id,
+    await listAliasesByChat(db, chatId),
+  );
 
   if (aliases.length === 0) {
     await ctx.reply(messages.listemail.noAliasesForChat);
@@ -58,7 +64,7 @@ async function listAllChats(ctx: Context): Promise<void> {
   const locale = await resolveLocale(ctx, db);
   const messages = getMessages(locale);
   const aliases = await findAliasesByCreator(db, BigInt(ctx.from!.id));
-  const visibleAliases = await filterVisibleAliases(ctx, db, aliases);
+  const visibleAliases = await filterVisibleAliases(db, ctx.api, ctx.from!.id, aliases);
 
   // Aliases whose chat is definitively dead are invisible to canManageAlias
   // (the membership check errors out), so they are listed separately with
@@ -148,13 +154,6 @@ function buildOrphanButtons(
 
 type RuleCounts = Map<string, number>;
 
-function statusIcon(a: EmailAddress, ruleCounts: RuleCounts): string {
-  const status = a.status;
-  if (status === "active") return (ruleCounts.get(a.id) ?? 0) === 0 ? "⚠️" : "✅";
-  if (status === "paused") return "⏸";
-  return "🗑";
-}
-
 /**
  * Renders a single alias as a text line for the message body.
  *
@@ -173,7 +172,7 @@ function displayLine(
     a.status === "active" && (ruleCounts.get(a.id) ?? 0) === 0
       ? ` — ${messages.aliasMenu.statusNoSender}`
       : "";
-  return `${statusIcon(a, ruleCounts)} ${labelPrefix}<code>${escapeHtml(a.fullAddress)}</code>${modeSuffix}${noSender}`;
+  return `${aliasStatusIcon(a.status, ruleCounts.get(a.id) ?? 0)} ${labelPrefix}<code>${escapeHtml(a.fullAddress)}</code>${modeSuffix}${noSender}`;
 }
 
 /**
@@ -184,25 +183,9 @@ function displayLine(
 function buildAliasButtons(aliases: EmailAddress[], ruleCounts: RuleCounts): InlineKeyboard {
   const keyboard = new InlineKeyboard();
   for (const alias of aliases) {
-    const buttonLabel = alias.label
-      ? `${statusIcon(alias, ruleCounts)} ${alias.label}`
-      : `${statusIcon(alias, ruleCounts)} ${alias.localPart}`;
-    keyboard.text(buttonLabel, CB_ALIAS_DETAIL.build(alias.id)).row();
+    keyboard
+      .text(aliasButtonLabel(alias, ruleCounts.get(alias.id) ?? 0), CB_ALIAS_DETAIL.build(alias.id))
+      .row();
   }
   return keyboard;
-}
-
-async function filterVisibleAliases(
-  ctx: Context,
-  db: ReturnType<typeof getDb>,
-  aliases: EmailAddress[],
-) {
-  if (!ctx.from) return [];
-  const checked = await Promise.all(
-    aliases.map(async (alias) => ({
-      alias,
-      allowed: await canManageAlias(db, ctx.api, ctx.from!.id, alias.id),
-    })),
-  );
-  return checked.filter(({ allowed }) => allowed).map(({ alias }) => alias);
 }

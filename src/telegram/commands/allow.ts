@@ -4,9 +4,9 @@ import { bounceAwaitsResend } from "../../db/repos/aliasActivation.js";
 import { higherLimitsContactLine } from "../../billing/selfServe.js";
 import { getDb } from "../../db/client.js";
 import type { EmailAddress } from "../../db/schema.js";
-import { removeAllowRule, listAllowRules } from "../../db/repos/allowRules.js";
+import { listAllowRules } from "../../db/repos/allowRules.js";
 import { hasActiveHostedUser, type LimitResult } from "../../billing/limits.js";
-import { addAllowRuleForOwner } from "../../aliases/allowRules.js";
+import { addAllowRuleForOwner, removeAllowRuleFromAlias } from "../../aliases/allowRules.js";
 import { parseAllowValue } from "../allowValue.js";
 import { escapeHtml } from "../../utils/html.js";
 import { getMessages, resolveLocale } from "../../i18n/index.js";
@@ -88,16 +88,14 @@ export async function allowHandler(ctx: CommandContext<Context>): Promise<void> 
   }
 
   if (subcommand === "remove") {
-    await removeAllowRule(db, {
-      emailAddressId: alias.id,
-      matchValue: value.toLowerCase(),
+    const removal = await removeAllowRuleFromAlias(db, alias.id, value);
+    const reply =
+      removal.kind === "removed"
+        ? messages.allowCommand.removed
+        : messages.allowCommand.removeNotFound;
+    await ctx.reply(reply(escapeHtml(alias.fullAddress), escapeHtml(value)), {
+      parse_mode: "HTML",
     });
-    await ctx.reply(
-      messages.allowCommand.removed(escapeHtml(alias.fullAddress), escapeHtml(value)),
-      {
-        parse_mode: "HTML",
-      },
-    );
   }
 }
 

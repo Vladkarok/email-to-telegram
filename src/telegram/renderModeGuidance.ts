@@ -1,13 +1,7 @@
 import { DEFAULT_LOCALE, getMessages, type Locale } from "../i18n/index.js";
+import type { RenderMode } from "../email/renderer.js";
 
-export const RENDER_MODES = ["plaintext", "html"] as const;
-
-export type TelegramRenderMode = (typeof RENDER_MODES)[number];
-
-export function renderModeGuidance(
-  mode: TelegramRenderMode,
-  locale: Locale = DEFAULT_LOCALE,
-): string {
+export function renderModeGuidance(mode: RenderMode, locale: Locale = DEFAULT_LOCALE): string {
   const messages = getMessages(locale);
   if (mode === "plaintext") return messages.renderGuidance.plaintextGuidance;
   return messages.renderGuidance.htmlGuidance;

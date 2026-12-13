@@ -1,15 +1,18 @@
 /**
- * Adding an allow-rule to an alias: the rules every caller shares, with no
- * Telegram in sight. The `/allow add` command, the quick-add buttons, the
- * pending text reply and the activation button all end in `insertAllowRule`;
- * each caller keeps its own transaction and locks (see Appendix A3 of the
- * 2026-11-21 deepen-delivery-and-admission contract).
+ * Adding and removing an alias's allow rules: the rules every caller shares,
+ * with no Telegram in sight. The `/allow add` command, the quick-add buttons,
+ * the pending text reply and the activation button all end in
+ * `insertAllowRule`; each caller keeps its own transaction and locks (see
+ * Appendix A3 of the 2026-11-21 deepen-delivery-and-admission contract).
+ * `/allow remove` uses `removeAllowRuleFromAlias` to match by normalized
+ * value, while the rules menu's delete button removes a specific row by
+ * primary key via `removeAllowRuleById`.
  */
 import { eq } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type * as schema from "../db/schema.js";
 import { emailAddresses, type EmailAddress } from "../db/schema.js";
-import { addAllowRule, findAllowRuleByMatch } from "../db/repos/allowRules.js";
+import { addAllowRule, findAllowRuleByMatch, removeAllowRule } from "../db/repos/allowRules.js";
 import {
   checkAllowRuleCreateLimit,
   withUserQuotaLock,
@@ -98,4 +101,22 @@ export async function addAllowRuleForOwner(
   return withUserQuotaLock(db, alias.createdBy, (tx) =>
     insertAllowRule(tx, { aliasId: alias.id, ownerId: alias.createdBy, rule }),
   );
+}
+
+export type AllowRuleRemoveResult = { kind: "removed" } | { kind: "not_found" };
+
+/**
+ * Removes the alias's rule for `value`, matched as stored (trimmed and
+ * lowercased, as every add stores it). `not_found` when no rule matched.
+ */
+export async function removeAllowRuleFromAlias(
+  db: Db,
+  aliasId: string,
+  value: string,
+): Promise<AllowRuleRemoveResult> {
+  const removed = await removeAllowRule(db, {
+    emailAddressId: aliasId,
+    matchValue: value.trim().toLowerCase(),
+  });
+  return removed > 0 ? { kind: "removed" } : { kind: "not_found" };
 }

@@ -1,7 +1,6 @@
 import type { CommandContext, Context } from "grammy";
 import { getDb } from "../../db/client.js";
-import { updateAliasStatus } from "../../db/repos/aliases.js";
-import { countAllowRulesByAliasIds } from "../../db/repos/allowRules.js";
+import { resumeAlias } from "../../aliases/settings.js";
 import { aliasResolutionError, resolveManageableAlias } from "../aliasResolver.js";
 import { escapeHtml } from "../../utils/html.js";
 import { getMessages, resolveLocale } from "../../i18n/index.js";
@@ -35,26 +34,24 @@ export async function resumeemailHandler(ctx: CommandContext<Context>): Promise<
   }
 
   const alias = result.alias;
-
-  if (alias.status === "active") {
-    await ctx.reply(messages.aliasActions.alreadyActive(escapeHtml(alias.fullAddress)), {
-      parse_mode: "HTML",
-    });
+  const address = escapeHtml(alias.fullAddress);
+  const resumed = await resumeAlias(getDb(), alias.id);
+  if (resumed.kind === "not_found") {
+    await ctx.reply(messages.common.aliasNotFound);
     return;
   }
-
+  if (resumed.kind === "already_active") {
+    await ctx.reply(messages.aliasActions.alreadyActive(address), { parse_mode: "HTML" });
+    return;
+  }
   // An alias with no allow rule still rejects every mail, so "delivered
   // again" would be false; ask who will send instead.
-  const ruleCount = (await countAllowRulesByAliasIds(getDb(), [alias.id])).get(alias.id) ?? 0;
-  await updateAliasStatus(getDb(), alias.id, "active");
-  if (ruleCount === 0) {
-    await ctx.reply(messages.aliasActions.resumedNoRules(escapeHtml(alias.fullAddress)), {
+  if (!resumed.hasAllowRules) {
+    await ctx.reply(messages.aliasActions.resumedNoRules(address), {
       parse_mode: "HTML",
       reply_markup: buildSenderIntentKeyboard(alias.id, locale),
     });
     return;
   }
-  await ctx.reply(messages.aliasActions.resumed(escapeHtml(alias.fullAddress)), {
-    parse_mode: "HTML",
-  });
+  await ctx.reply(messages.aliasActions.resumed(address), { parse_mode: "HTML" });
 }

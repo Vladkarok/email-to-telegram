@@ -2,11 +2,8 @@ import type { CallbackQueryContext, CommandContext, Context } from "grammy";
 import { InlineKeyboard } from "grammy";
 import { getDb } from "../../db/client.js";
 import type { EmailAddress } from "../../db/schema.js";
-import {
-  updateAliasBodyDedup,
-  updateAliasPrivacyMode,
-  updateAliasRenderMode,
-} from "../../db/repos/aliases.js";
+import { updateAliasBodyDedup, updateAliasPrivacyMode } from "../../db/repos/aliases.js";
+import { setAliasRenderMode } from "../../aliases/settings.js";
 import { getRejectionNoticesEnabled, setRejectionNoticesEnabled } from "../../db/repos/users.js";
 import { recordRejectionNoticeMute } from "../../observability/metrics.js";
 import { getLogger } from "../../utils/logger.js";
@@ -14,12 +11,10 @@ import { tappedKeyboardWithout } from "../keyboardEdit.js";
 import { aliasResolutionError, resolveManageableAlias } from "../aliasResolver.js";
 import { escapeHtml } from "../../utils/html.js";
 import {
-  RENDER_MODES,
   bodyDedupGuidance,
   privacyModeGuidance,
   settingsHelpText,
   renderModeGuidance,
-  type TelegramRenderMode,
 } from "../renderModeGuidance.js";
 import {
   CB_SET_MODE,
@@ -30,7 +25,7 @@ import {
   CB_REJECTION_NOTICES_SET,
 } from "../callbacks.js";
 import { DEFAULT_LOCALE, getMessages, resolveLocale, type Locale } from "../../i18n/index.js";
-import { normalizeRenderMode } from "../../email/renderer.js";
+import { RENDER_MODES, isRenderMode, normalizeRenderMode } from "../../email/renderer.js";
 
 export async function settingsHandler(ctx: CommandContext<Context>): Promise<void> {
   if (!ctx.from) return;
@@ -82,17 +77,19 @@ export async function settingsHandler(ctx: CommandContext<Context>): Promise<voi
 
   const alias = result.alias;
 
-  if (setting && RENDER_MODES.includes(setting as TelegramRenderMode) && !value) {
-    await updateAliasRenderMode(getDb(), alias.id, setting as TelegramRenderMode);
-    await ctx.reply(
-      messages.settingsCommand.renderModeSet(
-        escapeHtml(alias.fullAddress),
-        setting,
-        renderModeGuidance(setting as TelegramRenderMode, locale),
-      ),
-      { parse_mode: "HTML" },
-    );
-    return;
+  if (setting && isRenderMode(setting) && !value) {
+    const updated = await setAliasRenderMode(getDb(), alias.id, setting);
+    if (updated.kind === "updated") {
+      await ctx.reply(
+        messages.settingsCommand.renderModeSet(
+          escapeHtml(alias.fullAddress),
+          updated.mode,
+          renderModeGuidance(updated.mode, locale),
+        ),
+        { parse_mode: "HTML" },
+      );
+      return;
+    }
   }
 
   if (setting === "dedup") {
@@ -153,7 +150,7 @@ export function buildAliasSettingsText(
   return [
     messages.settingsCommand.header(escapeHtml(alias.fullAddress)),
     messages.settingsCommand.renderModeLine(alias.renderMode),
-    renderModeGuidance(alias.renderMode as TelegramRenderMode, locale),
+    renderModeGuidance(normalizeRenderMode(alias.renderMode), locale),
     "",
     messages.settingsCommand.privacyLine(alias.privacyModeEnabled),
     privacyModeGuidance(alias.privacyModeEnabled, locale),

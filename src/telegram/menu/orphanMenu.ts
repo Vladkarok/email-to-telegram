@@ -20,6 +20,7 @@ import { escapeHtml } from "../../utils/html.js";
 import { getMessages, resolveLocale } from "../../i18n/index.js";
 import { getLogger } from "../../utils/logger.js";
 import { CB_ALIAS_MOVE, CB_ALIAS_ORPHAN_DELETE } from "../callbacks.js";
+import { clearPendingOnMessage } from "../session.js";
 
 type Db = NodePgDatabase<typeof schema>;
 
@@ -57,6 +58,8 @@ export async function editOrphanMenu(ctx: Context, db: Db, aliasId: string): Pro
     parse_mode: "HTML",
     reply_markup: keyboard,
   });
+  const msg = ctx.callbackQuery?.message;
+  if (msg) clearPendingOnMessage(msg.chat.id, msg.message_id);
 }
 
 /** Deletes an orphaned alias, freeing its name via the tombstone path. */
@@ -80,9 +83,11 @@ export async function executeOrphanDelete(
     return;
   }
 
+  const msg = ctx.callbackQuery?.message;
   const deleted = await softDeleteAliasWithCas(db, { aliasId, expectedVersion });
   if (!deleted.ok) {
     await ctx.editMessageText(messages.aliasActions.routingChanged, { parse_mode: "HTML" });
+    if (msg) clearPendingOnMessage(msg.chat.id, msg.message_id);
     return;
   }
 
@@ -91,4 +96,5 @@ export async function executeOrphanDelete(
   await ctx.editMessageText(messages.aliasActions.deleted(escapeHtml(alias.fullAddress)), {
     parse_mode: "HTML",
   });
+  if (msg) clearPendingOnMessage(msg.chat.id, msg.message_id);
 }

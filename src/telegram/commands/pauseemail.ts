@@ -1,6 +1,6 @@
 import type { CommandContext, Context } from "grammy";
 import { getDb } from "../../db/client.js";
-import { updateAliasStatus } from "../../db/repos/aliases.js";
+import { pauseAlias } from "../../aliases/settings.js";
 import { aliasResolutionError, resolveManageableAlias } from "../aliasResolver.js";
 import { escapeHtml } from "../../utils/html.js";
 import { getMessages, resolveLocale } from "../../i18n/index.js";
@@ -33,16 +33,15 @@ export async function pauseemailHandler(ctx: CommandContext<Context>): Promise<v
   }
 
   const alias = result.alias;
-
-  if (alias.status === "paused") {
-    await ctx.reply(messages.aliasActions.alreadyPaused(escapeHtml(alias.fullAddress)), {
-      parse_mode: "HTML",
-    });
+  const address = escapeHtml(alias.fullAddress);
+  const paused = await pauseAlias(getDb(), alias.id);
+  if (paused.kind === "not_found") {
+    await ctx.reply(messages.common.aliasNotFound);
     return;
   }
-
-  await updateAliasStatus(getDb(), alias.id, "paused");
-  await ctx.reply(messages.aliasActions.paused(escapeHtml(alias.fullAddress)), {
-    parse_mode: "HTML",
-  });
+  const reply =
+    paused.kind === "already_paused"
+      ? messages.aliasActions.alreadyPaused(address)
+      : messages.aliasActions.paused(address);
+  await ctx.reply(reply, { parse_mode: "HTML" });
 }

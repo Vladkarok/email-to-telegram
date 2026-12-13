@@ -9,13 +9,32 @@ const mockGetPending = vi.fn();
 const mockClearPending = vi.fn();
 const mockSetPending = vi.fn();
 const mockClearPendingOnMessage = vi.fn();
-vi.mock("../../../src/telegram/session.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../../src/telegram/session.js")>()),
-  getPending: (...args: unknown[]): unknown => mockGetPending(...args),
-  clearPending: (...args: unknown[]): unknown => mockClearPending(...args),
-  setPending: (...args: unknown[]): unknown => mockSetPending(...args),
-  clearPendingOnMessage: (...args: unknown[]): unknown => mockClearPendingOnMessage(...args),
-}));
+let realSession!: typeof import("../../../src/telegram/session.js");
+vi.mock("../../../src/telegram/session.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../src/telegram/session.js")>();
+  realSession = actual;
+  return {
+    ...actual,
+    getPending: (...args: unknown[]): unknown => mockGetPending(...args),
+    clearPending: (...args: unknown[]): unknown => mockClearPending(...args),
+    setPending: (...args: unknown[]): unknown => mockSetPending(...args),
+    clearPendingOnMessage: (...args: unknown[]): unknown => mockClearPendingOnMessage(...args),
+    // The real matcher over the mocked store, as the real helper does.
+    clearPendingIfOnMessage: (
+      userId: number,
+      tapped: Parameters<typeof actual.matchPendingOnMessage>[1],
+      action?: Parameters<typeof actual.matchPendingOnMessage>[2],
+    ): unknown => {
+      const pending = actual.matchPendingOnMessage(
+        mockGetPending(userId) as Parameters<typeof actual.matchPendingOnMessage>[0],
+        tapped,
+        action,
+      );
+      if (pending) mockClearPending(userId);
+      return pending;
+    },
+  };
+});
 
 const mockCanManageAlias = vi.fn().mockResolvedValue(true);
 const mockCanManageChat = vi.fn().mockResolvedValue(true);
@@ -64,12 +83,14 @@ vi.mock("../../../src/telegram/senderIntent.js", async (importOriginal) => ({
 }));
 
 // The mutation rules run on Postgres in tests/db/aliasOperations.pg.test.ts;
-// the callbacks below pin only the toast and menu for each outcome.
+// the callbacks below pin only the toast and menu for each outcome. Pause,
+// resume and label stay real, over the mocked alias repo.
 const mockDeleteAliasAtVersion = vi.fn();
 const mockSetAliasRenderMode = vi.fn();
 const mockToggleAliasBodyDedup = vi.fn();
 const mockToggleAliasPrivacyMode = vi.fn();
-vi.mock("../../../src/aliases/settings.js", () => ({
+vi.mock("../../../src/aliases/settings.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../src/aliases/settings.js")>()),
   deleteAliasAtVersion: (...args: unknown[]): unknown => mockDeleteAliasAtVersion(...args),
   setAliasRenderMode: (...args: unknown[]): unknown => mockSetAliasRenderMode(...args),
   toggleAliasBodyDedup: (...args: unknown[]): unknown => mockToggleAliasBodyDedup(...args),
@@ -105,9 +126,10 @@ vi.mock("../../../src/telegram/commands/settings.js", () => ({
 }));
 const mockSendAliasDetailMenu = vi.fn();
 const mockEditAliasListMenu = vi.fn();
+const mockEditAliasDetailMenu = vi.fn();
 vi.mock("../../../src/telegram/menu/aliasMenu.js", () => ({
   editAliasListMenu: (...args: unknown[]): unknown => mockEditAliasListMenu(...args),
-  editAliasDetailMenu: vi.fn(),
+  editAliasDetailMenu: (...args: unknown[]): unknown => mockEditAliasDetailMenu(...args),
   sendAliasDetailMenu: (...args: unknown[]): unknown => mockSendAliasDetailMenu(...args),
   editAliasDeleteConfirmMenu: vi.fn(),
 }));
@@ -116,9 +138,14 @@ vi.mock("../../../src/db/repos/chats.js", () => ({
 }));
 const mockFindAllowRuleById = vi.fn();
 const mockRemoveAllowRule = vi.fn();
+const mockRemoveAllowRuleById = vi.fn();
+const mockCountAllowRulesByAliasIds = vi.fn();
 vi.mock("../../../src/db/repos/allowRules.js", () => ({
   findAllowRuleById: (...args: unknown[]): unknown => mockFindAllowRuleById(...args),
   removeAllowRule: (...args: unknown[]): unknown => mockRemoveAllowRule(...args),
+  removeAllowRuleById: (...args: unknown[]): unknown => mockRemoveAllowRuleById(...args),
+  countAllowRulesByAliasIds: (...args: unknown[]): unknown =>
+    mockCountAllowRulesByAliasIds(...args),
 }));
 vi.mock("../../../src/utils/logger.js", () => ({
   getLogger: () => ({ error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() }),
@@ -172,14 +199,15 @@ const mockEditReplyMarkup = vi
 function buildCallbackUpdate(
   data: string,
   chat: { id: number; type: "private" | "group" | "supergroup" } = { id: 123, type: "private" },
-  message: { message_thread_id?: number; is_topic_message?: boolean } = {},
+  message: { message_id?: number; message_thread_id?: number; is_topic_message?: boolean } = {},
+  fromId = 123,
 ) {
   return {
     update_id: 1,
     callback_query: {
       id: "cb-1",
       from: {
-        id: 123,
+        id: fromId,
         is_bot: false,
         first_name: "Test",
       },
@@ -226,6 +254,18 @@ function useSessionStore(initial: unknown): { current: () => unknown } {
   return { current: () => stored };
 }
 
+/** Backs the session mocks with the real multi-user session store. */
+function useRealSessionStore(): void {
+  mockGetPending.mockImplementation((userId: number) => realSession.getPending(userId));
+  mockSetPending.mockImplementation((userId: number, pending: never) =>
+    realSession.setPending(userId, pending),
+  );
+  mockClearPending.mockImplementation((userId: number) => realSession.clearPending(userId));
+  mockClearPendingOnMessage.mockImplementation((chatId: number, messageId: number) =>
+    realSession.clearPendingOnMessage(chatId, messageId),
+  );
+}
+
 function markupEdits(ctx: ReturnType<typeof createMockCtx>): unknown[][] {
   return (ctx.api.editMessageReplyMarkup as ReturnType<typeof vi.fn>).mock.calls;
 }
@@ -257,6 +297,9 @@ describe("pending text flow", () => {
     });
     mockAddAllowRuleForAlias.mockResolvedValue(true);
     mockCreateEmailAlias.mockResolvedValue(undefined);
+    mockUpdateAliasStatus.mockResolvedValue(true);
+    mockUpdateAliasLabel.mockResolvedValue(true);
+    mockRemoveAllowRuleById.mockResolvedValue(true);
   });
 
   afterAll(() => {
@@ -775,6 +818,7 @@ describe("pending text flow", () => {
         chatTitle: "Group",
         messageThreadId: 77n,
         promptChatId: group.id,
+        promptMessageId: 1,
         rejections: 2,
       });
       const bot = createInitializedBot();
@@ -869,6 +913,7 @@ describe("pending text flow", () => {
         chatId: BigInt(group.id),
         chatTitle: "Group",
         promptChatId: group.id,
+        promptMessageId: 1,
         inFlight: true,
       });
       const bot = createInitializedBot();
@@ -1188,11 +1233,11 @@ describe("pending text flow", () => {
 
       expect(mockAnswerCallbackQuery).toHaveBeenCalledTimes(1);
       expect(mockAnswerCallbackQuery).toHaveBeenCalledWith(expect.stringMatching(/access denied/i));
-      expect(mockRemoveAllowRule).not.toHaveBeenCalled();
+      expect(mockRemoveAllowRuleById).not.toHaveBeenCalled();
       expect(mockEditAllowRulesMenu).not.toHaveBeenCalled();
     });
 
-    it("runs the fresh access check before the removed toast, then removes the rule", async () => {
+    it("runs the fresh access check, deletes by rule id, then answers the removed toast", async () => {
       mockFindAllowRuleById.mockResolvedValue(rule);
       const bot = createInitializedBot();
 
@@ -1205,18 +1250,27 @@ describe("pending text flow", () => {
         rule.emailAddressId,
         { fresh: true },
       );
+      expect(mockRemoveAllowRuleById).toHaveBeenCalledWith(expect.anything(), ruleId);
+      expect(mockCanManageAlias.mock.invocationCallOrder[0]).toBeLessThan(
+        mockRemoveAllowRuleById.mock.invocationCallOrder[0],
+      );
       expect(mockAnswerCallbackQuery).toHaveBeenCalledTimes(1);
       expect(mockAnswerCallbackQuery).toHaveBeenCalledWith("Rule removed.");
-      expect(mockCanManageAlias.mock.invocationCallOrder[0]).toBeLessThan(
-        mockAnswerCallbackQuery.mock.invocationCallOrder[0],
+      expect(mockEditAllowRulesMenu).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        rule.emailAddressId,
       );
-      expect(mockRemoveAllowRule).toHaveBeenCalledWith(expect.anything(), {
-        emailAddressId: rule.emailAddressId,
-        matchValue: rule.matchValue,
-      });
-      expect(mockAnswerCallbackQuery.mock.invocationCallOrder[0]).toBeLessThan(
-        mockRemoveAllowRule.mock.invocationCallOrder[0],
-      );
+    });
+
+    it("toasts rule not found when the rule was already deleted before the delete landed", async () => {
+      mockFindAllowRuleById.mockResolvedValue(rule);
+      mockRemoveAllowRuleById.mockResolvedValue(false);
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate(`dr:${ruleId}`) as never);
+
+      expect(mockAnswerCallbackQuery).toHaveBeenCalledWith("Rule not found.");
       expect(mockEditAllowRulesMenu).toHaveBeenCalledWith(
         expect.anything(),
         expect.anything(),
@@ -1233,7 +1287,7 @@ describe("pending text flow", () => {
       expect(mockAnswerCallbackQuery).toHaveBeenCalledTimes(1);
       expect(mockAnswerCallbackQuery).toHaveBeenCalledWith("Rule not found.");
       expect(mockCanManageAlias).not.toHaveBeenCalled();
-      expect(mockRemoveAllowRule).not.toHaveBeenCalled();
+      expect(mockRemoveAllowRuleById).not.toHaveBeenCalled();
     });
   });
 
@@ -1378,6 +1432,334 @@ describe("pending text flow", () => {
     });
   });
 
+  describe("aa / ale: a prompt is registered only once it is on screen", () => {
+    const ALIAS = "550e8400-e29b-41d4-a716-446655440000";
+    const notModified = (): GrammyError =>
+      new GrammyError(
+        "edit failed",
+        { ok: false, error_code: 400, description: "Bad Request: message is not modified" },
+        "editMessageText",
+        {},
+      );
+
+    beforeEach(() => {
+      mockGetPending.mockReturnValue(undefined);
+      mockFindAliasById.mockResolvedValue({
+        id: ALIAS,
+        localPart: "alerts",
+        fullAddress: "alerts@mail.example",
+        label: null,
+        status: "active",
+      });
+    });
+
+    describe.each([
+      ["aa", "allowrule"],
+      ["ale", "alias_label"],
+    ] as const)("%s", (prefix, action) => {
+      it("leaves no prompt behind when the message could not be edited", async () => {
+        mockEditMessageText.mockRejectedValueOnce(new Error("message to edit not found"));
+        const bot = createInitializedBot();
+
+        await bot.handleUpdate(buildCallbackUpdate(`${prefix}:${ALIAS}`) as never);
+
+        expect(mockEditMessageText).toHaveBeenCalledOnce();
+        expect(mockSetPending).not.toHaveBeenCalled();
+        expect(mockClearPendingOnMessage).not.toHaveBeenCalled();
+      });
+
+      it("registers the prompt on the tapped message after the edit", async () => {
+        const bot = createInitializedBot();
+
+        await bot.handleUpdate(buildCallbackUpdate(`${prefix}:${ALIAS}`) as never);
+
+        expect(mockSetPending).toHaveBeenCalledWith(
+          123,
+          expect.objectContaining({
+            action,
+            aliasId: ALIAS,
+            promptChatId: 123,
+            promptMessageId: 1,
+          }),
+        );
+        expect(mockEditMessageText.mock.invocationCallOrder[0]).toBeLessThan(
+          mockSetPending.mock.invocationCallOrder[0],
+        );
+        // One prompt per message: another member's open answer on it ends first.
+        expect(mockClearPendingOnMessage).toHaveBeenCalledWith(123, 1);
+        expect(mockClearPendingOnMessage.mock.invocationCallOrder[0]).toBeLessThan(
+          mockSetPending.mock.invocationCallOrder[0],
+        );
+      });
+
+      it("still registers the prompt when the edit is refused as not modified", async () => {
+        mockEditMessageText.mockRejectedValueOnce(notModified());
+        const bot = createInitializedBot();
+
+        await bot.handleUpdate(buildCallbackUpdate(`${prefix}:${ALIAS}`) as never);
+
+        expect(mockSetPending).toHaveBeenCalledWith(123, expect.objectContaining({ action }));
+      });
+    });
+  });
+
+  describe("na / alx: Cancel ends only the prompt on its own message", () => {
+    const ALIAS = "550e8400-e29b-41d4-a716-446655440000";
+
+    describe.each([
+      ["na", "allowrule", { aliasLocalPart: "alerts" }, mockEditAllowRulesMenu],
+      ["alx", "alias_label", {}, mockEditAliasDetailMenu],
+    ] as const)("%s", (prefix, action, extra, redraw) => {
+      const prompt = (at: { promptChatId: number; promptMessageId?: number }): unknown => ({
+        action,
+        aliasId: ALIAS,
+        ...extra,
+        ...at,
+      });
+
+      it.each([
+        ["on a newer message in the same chat", prompt({ promptChatId: 123, promptMessageId: 2 })],
+        ["in another chat", prompt({ promptChatId: -100123, promptMessageId: 1 })],
+        [
+          "of another kind on a newer message",
+          {
+            action: "newemail",
+            chatId: 5n,
+            chatTitle: "DM",
+            promptChatId: 123,
+            promptMessageId: 2,
+          },
+        ],
+      ])("a stale tap leaves the user's prompt %s open", async (_, newer) => {
+        const store = useSessionStore(newer);
+        const bot = createInitializedBot();
+
+        await bot.handleUpdate(buildCallbackUpdate(`${prefix}:${ALIAS}`) as never);
+
+        expect(store.current()).toBe(newer);
+        expect(mockClearPending).not.toHaveBeenCalled();
+        // The tapped message itself is still redrawn, and any prompt on it ends.
+        expect(redraw).toHaveBeenCalledWith(expect.anything(), expect.anything(), ALIAS);
+        expect(mockClearPendingOnMessage).toHaveBeenCalledWith(123, 1);
+      });
+
+      it("ends the prompt shown on the tapped message", async () => {
+        const store = useSessionStore(prompt({ promptChatId: 123, promptMessageId: 1 }));
+        const bot = createInitializedBot();
+
+        await bot.handleUpdate(buildCallbackUpdate(`${prefix}:${ALIAS}`) as never);
+
+        expect(store.current()).toBeUndefined();
+        expect(mockClearPending).toHaveBeenCalledWith(123);
+      });
+
+      it("does not clear a newer buttonless /newemail retry (no promptMessageId)", async () => {
+        const buttonlessRetry = {
+          action: "newemail",
+          chatId: 123n,
+          chatTitle: "DM",
+          promptChatId: 123,
+          rejections: 1,
+        };
+        const store = useSessionStore(buttonlessRetry);
+        const bot = createInitializedBot();
+
+        await bot.handleUpdate(buildCallbackUpdate(`${prefix}:${ALIAS}`) as never);
+
+        expect(store.current()).toBe(buttonlessRetry);
+        expect(mockClearPending).not.toHaveBeenCalled();
+      });
+
+      it("clears another member's prompt on the tapped message while keeping the tapper's own prompt on another message", async () => {
+        useRealSessionStore();
+        const group = { id: GROUP_CHAT, type: "supergroup" } as const;
+        realSession.setPending(123, {
+          action,
+          aliasId: ALIAS,
+          ...(action === "allowrule" ? { aliasLocalPart: "alerts" } : {}),
+          promptChatId: group.id,
+          promptMessageId: 1,
+        } as never);
+        const otherPrompt = {
+          action: "alias_label" as const,
+          aliasId: ALIAS,
+          promptChatId: group.id,
+          promptMessageId: 2,
+        };
+        realSession.setPending(456, otherPrompt);
+        const bot = createInitializedBot();
+
+        await bot.handleUpdate(
+          buildCallbackUpdate(`${prefix}:${ALIAS}`, group, { message_id: 1 }, 456) as never,
+        );
+
+        expect(realSession.getPending(123)).toBeUndefined();
+        expect(realSession.getPending(456)).toEqual(otherPrompt);
+      });
+    });
+
+    it("nc does not clear a newer buttonless /newemail retry", async () => {
+      const group = { id: GROUP_CHAT, type: "supergroup" } as const;
+      const buttonlessRetry = {
+        action: "newemail",
+        chatId: BigInt(group.id),
+        chatTitle: "Group",
+        promptChatId: group.id,
+        rejections: 1,
+      };
+      const store = useSessionStore(buttonlessRetry);
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate("nc:123", group) as never);
+
+      expect(store.current()).toBe(buttonlessRetry);
+      expect(mockClearPending).not.toHaveBeenCalled();
+    });
+
+    it("aa -> na -> qr refuses the queued quick pick, while aa -> na -> aa -> qr works again", async () => {
+      useRealSessionStore();
+      mockFindAliasById.mockResolvedValue({
+        id: ALIAS,
+        localPart: "alerts",
+        fullAddress: "alerts@mail.example",
+        label: null,
+      });
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate(`aa:${ALIAS}`) as never);
+      await bot.handleUpdate(buildCallbackUpdate(`na:${ALIAS}`) as never);
+      await bot.handleUpdate(buildCallbackUpdate(`qr:${ALIAS}:github.com`) as never);
+
+      expect(mockAddAllowRuleForAlias).not.toHaveBeenCalled();
+
+      await bot.handleUpdate(buildCallbackUpdate(`aa:${ALIAS}`) as never);
+      await bot.handleUpdate(buildCallbackUpdate(`qr:${ALIAS}:github.com`) as never);
+
+      expect(mockAddAllowRuleForAlias).toHaveBeenCalledTimes(1);
+      expect(mockAddAllowRuleForAlias).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({ id: ALIAS }),
+        "github.com",
+      );
+    });
+
+    it("clears an open prompt when another group admin replaces or closes its message (alc, mx, am)", async () => {
+      useRealSessionStore();
+      const group = { id: GROUP_CHAT, type: "supergroup" } as const;
+      mockFindAliasById.mockResolvedValue({
+        id: ALIAS,
+        localPart: "alerts",
+        fullAddress: "alerts@mail.example",
+        label: "Ops",
+      });
+      const bot = createInitializedBot();
+
+      // Admin A opens ale -> Admin B's queued alc replaces the message
+      await bot.handleUpdate(
+        buildCallbackUpdate(`ale:${ALIAS}`, group, { message_id: 10 }, 123) as never,
+      );
+      expect(realSession.getPending(123)?.action).toBe("alias_label");
+      await bot.handleUpdate(
+        buildCallbackUpdate(`alc:${ALIAS}`, group, { message_id: 10 }, 456) as never,
+      );
+      expect(realSession.getPending(123)).toBeUndefined();
+
+      // Admin A opens ale -> Admin B (menu opener) closes the message with mx
+      await bot.handleUpdate(
+        buildCallbackUpdate(`ale:${ALIAS}`, group, { message_id: 11 }, 123) as never,
+      );
+      expect(realSession.getPending(123)?.action).toBe("alias_label");
+      await bot.handleUpdate(
+        buildCallbackUpdate("mx:456", group, { message_id: 11 }, 456) as never,
+      );
+      expect(realSession.getPending(123)).toBeUndefined();
+
+      // Admin A opens aa -> Admin B's queued am replaces the message
+      await bot.handleUpdate(
+        buildCallbackUpdate(`aa:${ALIAS}`, group, { message_id: 12 }, 123) as never,
+      );
+      expect(realSession.getPending(123)?.action).toBe("allowrule");
+      await bot.handleUpdate(
+        buildCallbackUpdate(`am:${ALIAS}`, group, { message_id: 12 }, 456) as never,
+      );
+      expect(realSession.getPending(123)).toBeUndefined();
+    });
+  });
+
+  describe("ap / ar / alc: alias detail buttons share the command's operations", () => {
+    const ALIAS = "550e8400-e29b-41d4-a716-446655440000";
+    const en = getMessages("en");
+    const aliasIn = (status: string): unknown => ({
+      id: ALIAS,
+      status,
+      fullAddress: "alerts@mail.example",
+    });
+
+    it("ap pauses an active alias and redraws the menu", async () => {
+      mockFindAliasById.mockResolvedValue(aliasIn("active"));
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate(`ap:${ALIAS}`) as never);
+
+      expect(mockUpdateAliasStatus).toHaveBeenCalledWith(expect.anything(), ALIAS, "paused");
+      expect(mockAnswerCallbackQuery).toHaveBeenCalledWith(en.aliasActions.pausedToast);
+      expect(mockEditAliasDetailMenu).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        ALIAS,
+      );
+    });
+
+    it("ap on an alias already paused writes nothing and shows the same state", async () => {
+      mockFindAliasById.mockResolvedValue(aliasIn("paused"));
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate(`ap:${ALIAS}`) as never);
+
+      expect(mockUpdateAliasStatus).not.toHaveBeenCalled();
+      expect(mockAnswerCallbackQuery).toHaveBeenCalledWith(en.aliasActions.pausedToast);
+      expect(mockEditAliasDetailMenu).toHaveBeenCalledOnce();
+    });
+
+    it("ar resumes a paused alias and redraws the menu", async () => {
+      mockFindAliasById.mockResolvedValue(aliasIn("paused"));
+      mockCountAllowRulesByAliasIds.mockResolvedValue(new Map());
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate(`ar:${ALIAS}`) as never);
+
+      expect(mockUpdateAliasStatus).toHaveBeenCalledWith(expect.anything(), ALIAS, "active");
+      expect(mockAnswerCallbackQuery).toHaveBeenCalledWith(en.aliasActions.resumedToast);
+      expect(mockEditAliasDetailMenu).toHaveBeenCalledOnce();
+    });
+
+    it.each([["ap"], ["ar"], ["alc"]])(
+      "%s on a missing alias toasts Alias not found and does not redraw the menu",
+      async (prefix) => {
+        mockFindAliasById.mockResolvedValue(null);
+        mockUpdateAliasLabel.mockResolvedValue(false);
+        const bot = createInitializedBot();
+
+        await bot.handleUpdate(buildCallbackUpdate(`${prefix}:${ALIAS}`) as never);
+
+        expect(mockAnswerCallbackQuery).toHaveBeenCalledWith(en.common.aliasNotFoundShort);
+        expect(mockUpdateAliasStatus).not.toHaveBeenCalled();
+        expect(mockEditAliasDetailMenu).not.toHaveBeenCalled();
+      },
+    );
+
+    it("alc clears the label", async () => {
+      mockFindAliasById.mockResolvedValue(aliasIn("active"));
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate(`alc:${ALIAS}`) as never);
+
+      expect(mockUpdateAliasLabel).toHaveBeenCalledWith(expect.anything(), ALIAS, null);
+      expect(mockAnswerCallbackQuery).toHaveBeenCalledWith(en.label.clearedToast);
+    });
+  });
+
   describe("si: who will send to this address", () => {
     const ALIAS = "550e8400-e29b-41d4-a716-446655440000";
     const en = getMessages("en");
@@ -1432,6 +1814,18 @@ describe("pending text flow", () => {
 
       expect(mockSetPending).not.toHaveBeenCalled();
       expect(mockEditMessageText).not.toHaveBeenCalled();
+    });
+
+    it("opens nothing if the prompt ended while editMessageText was in flight", async () => {
+      mockEditMessageText.mockImplementationOnce((() => {
+        markPromptEnded(123, 1);
+        return Promise.resolve({});
+      }) as never);
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate(`si:${ALIAS}:o`) as never);
+
+      expect(mockSetPending).not.toHaveBeenCalled();
     });
 
     it("a double tap shows and counts the prompt once", async () => {

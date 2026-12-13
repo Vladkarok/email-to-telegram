@@ -6,7 +6,13 @@ import { findChatById } from "../../db/repos/chats.js";
 import { getConfig } from "../../config.js";
 import { higherLimitsContactLine } from "../../billing/selfServe.js";
 import { hasActiveHostedUser, type LimitResult } from "../../billing/limits.js";
-import { afterRejection, clearPromptEnded, setPending, type PendingNewEmail } from "../session.js";
+import {
+  afterRejection,
+  clearPendingOnMessage,
+  clearPromptEnded,
+  setPending,
+  type PendingNewEmail,
+} from "../session.js";
 import { canManageChat } from "../authorization.js";
 import { escapeHtml } from "../../utils/html.js";
 import { HOSTED_ALIAS_CREATE_RATE_LIMIT_MESSAGE } from "../../abuse/hostedAliasCreation.js";
@@ -65,8 +71,12 @@ export async function promptForEmailAliasName(
       .message_id;
   }
   // Set once the prompt is on screen, so a failed send leaves no prompt behind.
-  // A DM menu message can carry a prompt again after an earlier one ended.
-  if (promptMessageId !== undefined) clearPromptEnded(ctx.chat.id, promptMessageId);
+  // A DM menu message can carry a prompt again after an earlier one ended, and
+  // an edited group message replaces any other member's prompt on it.
+  if (promptMessageId !== undefined) {
+    if (mode === "edit") clearPendingOnMessage(ctx.chat.id, promptMessageId);
+    clearPromptEnded(ctx.chat.id, promptMessageId);
+  }
   setPending(userId, {
     action: "newemail",
     chatId,

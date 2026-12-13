@@ -2,11 +2,10 @@ import { InlineKeyboard } from "grammy";
 import type { Context } from "grammy";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type * as schema from "../../db/schema.js";
-import type { EmailAddress } from "../../db/schema.js";
 import { listAliasesByChat, findAliasById } from "../../db/repos/aliases.js";
 import { findChatById } from "../../db/repos/chats.js";
 import { listAllowRules, countAllowRulesByAliasIds } from "../../db/repos/allowRules.js";
-import { canManageAlias } from "../authorization.js";
+import { aliasButtonLabel, aliasStatusIcon, filterVisibleAliases } from "../aliasListDisplay.js";
 import { escapeHtml } from "../../utils/html.js";
 import { getMessages, resolveLocale } from "../../i18n/index.js";
 import { allowRuleIcon } from "../allowRuleDisplay.js";
@@ -33,12 +32,6 @@ import {
 
 type Db = NodePgDatabase<typeof schema>;
 
-function statusIcon(status: string, ruleCount: number): string {
-  if (status === "active") return ruleCount === 0 ? "⚠️" : "✅";
-  if (status === "paused") return "⏸";
-  return "🗑";
-}
-
 function statusText(
   status: string,
   ruleCount: number,
@@ -58,7 +51,9 @@ export async function editAliasListMenu(
   chatTitle: string,
 ): Promise<void> {
   const messages = getMessages(await resolveLocale(ctx, db));
-  const aliases = await filterVisibleAliases(ctx, db, await listAliasesByChat(db, chatId));
+  const aliases = ctx.from
+    ? await filterVisibleAliases(db, ctx.api, ctx.from.id, await listAliasesByChat(db, chatId))
+    : [];
   const keyboard = new InlineKeyboard();
   const ruleCounts = await countAllowRulesByAliasIds(
     db,
@@ -69,11 +64,12 @@ export async function editAliasListMenu(
     keyboard.text(messages.aliasMenu.createFirstButton, CB_NEW_EMAIL.build(chatId)).row();
   } else {
     for (const alias of aliases) {
-      const ruleCount = ruleCounts.get(alias.id) ?? 0;
-      const buttonLabel = alias.label
-        ? `${statusIcon(alias.status, ruleCount)} ${alias.label}`
-        : `${statusIcon(alias.status, ruleCount)} ${alias.localPart}`;
-      keyboard.text(buttonLabel, CB_ALIAS_DETAIL.build(alias.id)).row();
+      keyboard
+        .text(
+          aliasButtonLabel(alias, ruleCounts.get(alias.id) ?? 0),
+          CB_ALIAS_DETAIL.build(alias.id),
+        )
+        .row();
     }
   }
 
@@ -87,17 +83,6 @@ export async function editAliasListMenu(
       : messages.aliasMenu.listHeader(escapeHtml(chatTitle), aliases.length);
 
   await ctx.editMessageText(header, { parse_mode: "HTML", reply_markup: keyboard });
-}
-
-async function filterVisibleAliases(ctx: Context, db: Db, aliases: EmailAddress[]) {
-  if (!ctx.from) return [];
-  const checked = await Promise.all(
-    aliases.map(async (alias) => ({
-      alias,
-      allowed: await canManageAlias(db, ctx.api, ctx.from!.id, alias.id),
-    })),
-  );
-  return checked.filter(({ allowed }) => allowed).map(({ alias }) => alias);
 }
 
 export async function editAliasDetailMenu(ctx: Context, db: Db, aliasId: string): Promise<void> {
@@ -140,7 +125,7 @@ async function buildAliasDetailMenu(
   const detailText = messages.aliasMenu.detailLines({
     label: alias.label ? escapeHtml(alias.label) : null,
     address: escapeHtml(alias.fullAddress),
-    statusIcon: statusIcon(alias.status, rules.length),
+    statusIcon: aliasStatusIcon(alias.status, rules.length),
     statusText: statusText(alias.status, rules.length, messages),
     renderMode: normalizeRenderMode(alias.renderMode),
     privacyOn: alias.privacyModeEnabled,

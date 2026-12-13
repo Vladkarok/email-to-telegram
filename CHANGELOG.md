@@ -22,6 +22,13 @@ that has been running in production.
 
 - CLI `--paid-through YYYY-MM-DD` now resolves to end-of-day UTC (`23:59:59.999Z`),
   matching the admin UI and eliminating day-boundary billing-attention drift.
+- `/allow remove` now reports when no allow rule matches instead of claiming removal.
+
+### Fixed
+
+- Inline add-rule and label-edit prompts now register pending state only after
+  Telegram accepts the message edit, and stale Cancel taps no longer clear a
+  prompt opened on another message or chat.
 
 ### Removed
 
