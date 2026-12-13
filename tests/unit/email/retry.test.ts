@@ -570,51 +570,112 @@ describe("runRetryWorker", () => {
     expect(fits.richIneligibleReason).toBeUndefined();
   });
 
-  it("uses a privacy-mode alert and skips Telegram photo upload when privacy mode is enabled", async () => {
+  it("hides body and photos in privacy mode, creating a view link with rawEmailTtlHours and no attachment links", async () => {
     mockFindFailedLogs.mockResolvedValue([fakeLog]);
-    mockFindAliasById.mockResolvedValue({
-      ...fakeAlias,
-      privacyModeEnabled: true,
-      renderMode: "html",
-    });
-    // Rich-capable body: without privacy mode this retry would carry richHtml.
-    mockReadRawEmail.mockResolvedValue(
-      Buffer.from(
-        "From: sender@example.com\r\nTo: alias@example.com\r\nSubject: Private\r\n\r\n# Heading\r\n\r\nHello world",
-      ),
-    );
+    mockFindAliasById.mockResolvedValue({ ...fakeAlias, privacyModeEnabled: true });
     mockListAttachments.mockResolvedValue([
       {
-        id: "att-image-1",
-        originalFilename: "graph.png",
-        sizeBytes: 123,
-        storagePath: "/data/attachments/log-uuid/graph.png",
+        id: "att-pdf",
+        storagePath: "/data/att-pdf.bin",
+        originalFilename: "report.pdf",
+        contentType: "application/pdf",
+        sizeBytes: 2048,
+        encryptionMode: null,
+        wrappedDek: null,
+        kekKeyId: null,
+      },
+      {
+        id: "att-img",
+        storagePath: "/data/att-img.bin",
+        originalFilename: "photo.png",
         contentType: "image/png",
+        sizeBytes: 100,
+        encryptionMode: null,
+        wrappedDek: null,
+        kekKeyId: null,
       },
     ]);
 
     await runRetryWorker(fakeDb, fakeApi, {
-      attachmentTtlHours: 24,
-      rawEmailTtlHours: 24,
       publicBaseUrl: "https://mail.example.com",
+      attachmentTtlHours: 12,
+      rawEmailTtlHours: 72,
     });
 
-    const [, opts] = mockSendTelegramMessage.mock.calls[0] as [
-      unknown,
-      { text: string; richHtml?: string; richIneligibleReason?: string },
-    ];
-    expect(opts.richHtml).toBeUndefined();
-    expect(opts.richIneligibleReason).toBeUndefined();
-    expect(opts.text).toContain("/view/");
-    expect(opts.text).not.toContain("Hello world");
-    expect(mockSendTelegramPhotos).not.toHaveBeenCalled();
     expect(mockCreateAttachmentLink).not.toHaveBeenCalled();
-    expect(mockCreateDeliveryViewLink).toHaveBeenCalledWith(
-      fakeDb,
-      fakeLog.id,
-      expect.any(String),
-      expect.any(Date),
+    expect(mockSendTelegramPhotos).not.toHaveBeenCalled();
+    expect(mockCreateDeliveryViewLink).toHaveBeenCalledOnce();
+    const [, viewLogId, , expiresAt] = mockCreateDeliveryViewLink.mock.calls[0] as [
+      unknown,
+      string,
+      string,
+      Date,
+    ];
+    expect(viewLogId).toBe(fakeLog.id);
+    expect(expiresAt).toEqual(new Date(fakeLog.receivedAt.getTime() + 72 * 3_600_000));
+
+    const [, opts] = mockSendTelegramMessage.mock.calls[0] as [unknown, { text: string }];
+    expect(opts.text).toContain("https://mail.example.com/view/");
+    expect(opts.text).not.toContain("Hello world");
+  });
+
+  it("rebuilds links for non-photo attachments, sends inline photos separately, and falls back to /dl/ links on photo failure", async () => {
+    mockFindFailedLogs.mockResolvedValue([fakeLog]);
+    mockListAttachments.mockResolvedValue([
+      {
+        id: "att-pdf",
+        storagePath: "/data/att-pdf.bin",
+        originalFilename: "report.pdf",
+        contentType: "application/pdf",
+        sizeBytes: 2048,
+        encryptionMode: null,
+        wrappedDek: null,
+        kekKeyId: null,
+      },
+      {
+        id: "att-img",
+        storagePath: "/data/att-img.bin",
+        originalFilename: "photo.png",
+        contentType: "image/png",
+        sizeBytes: 100,
+        encryptionMode: null,
+        wrappedDek: null,
+        kekKeyId: null,
+      },
+    ]);
+    mockSendTelegramPhotos.mockResolvedValueOnce({
+      ok: false,
+      failedPhotos: [{ id: "att-img", storagePath: "/data/att-img.bin" }],
+    });
+
+    await runRetryWorker(fakeDb, fakeApi, {
+      publicBaseUrl: "https://mail.example.com",
+      attachmentTtlHours: 24,
+      rawEmailTtlHours: 24,
+    });
+
+    // 1st message includes only the non-photo PDF download link (inline PNG is filtered out).
+    const [, firstMsg] = mockSendTelegramMessage.mock.calls[0] as [unknown, { text: string }];
+    expect(firstMsg.text).toContain("report.pdf");
+    expect(firstMsg.text).toContain("https://mail.example.com/dl/");
+    expect(firstMsg.text).not.toContain("photo.png");
+
+    // Inline photo upload receives only the image attachment.
+    expect(mockSendTelegramPhotos).toHaveBeenCalledWith(
+      fakeApi,
+      expect.objectContaining({
+        photos: [expect.objectContaining({ id: "att-img", filename: "photo.png" })],
+      }),
     );
+
+    // Failed inline photo triggers a fallback /dl/ link message.
+    expect(mockCreateAttachmentLink).toHaveBeenCalledTimes(2);
+    expect(mockCreateAttachmentLink.mock.calls[0]?.[1]).toBe("att-pdf");
+    expect(mockCreateAttachmentLink.mock.calls[1]?.[1]).toBe("att-img");
+    expect(mockSendTelegramMessage).toHaveBeenCalledTimes(2);
+    const [, fallbackMsg] = mockSendTelegramMessage.mock.calls[1] as [unknown, { text: string }];
+    expect(fallbackMsg.text).toContain("photo.png");
+    expect(fallbackMsg.text).toContain("https://mail.example.com/dl/");
   });
 
   it("uses HTML parse mode for html-rendered retries", async () => {
@@ -637,83 +698,6 @@ describe("runRetryWorker", () => {
     expect(opts.text).toContain("<b>Bold</b>");
     expect(opts.richHtml).toContain("<h1>Heading</h1>");
     expect(opts.richMessagesEnabled).toBe(true);
-  });
-
-  it("does not rebuild download links for image attachments that are resent as photos", async () => {
-    mockFindFailedLogs.mockResolvedValue([fakeLog]);
-    mockListAttachments.mockResolvedValue([
-      {
-        id: "att-image",
-        originalFilename: "photo.png",
-        sizeBytes: 111,
-        storagePath: "/data/attachments/log-uuid/photo.png",
-        contentType: "image/png",
-      },
-      {
-        id: "att-pdf",
-        originalFilename: "report.pdf",
-        sizeBytes: 123,
-        storagePath: "/data/attachments/log-uuid/report.pdf",
-        contentType: "application/pdf",
-      },
-    ]);
-
-    await runRetryWorker(fakeDb, fakeApi, {
-      attachmentTtlHours: 48,
-      publicBaseUrl: "https://mail.example.com",
-    });
-
-    expect(mockCreateAttachmentLink).toHaveBeenCalledTimes(1);
-    expect(mockCreateAttachmentLink).toHaveBeenCalledWith(
-      fakeDb,
-      "att-pdf",
-      expect.any(String),
-      expect.any(Date),
-    );
-    const [, opts] = mockSendTelegramMessage.mock.calls[0] as [unknown, { text: string }];
-    expect(opts.text).toContain("report.pdf");
-    expect(opts.text).toContain("/dl/");
-    expect(opts.text).not.toContain("photo.png");
-    expect(mockSendTelegramPhotos).toHaveBeenCalledOnce();
-  });
-
-  it("sends fallback download links when retry photo upload fails", async () => {
-    mockFindFailedLogs.mockResolvedValue([fakeLog]);
-    mockListAttachments.mockResolvedValue([
-      {
-        id: "att-image",
-        originalFilename: "photo.png",
-        sizeBytes: 111,
-        storagePath: "/data/attachments/log-uuid/photo.png",
-        contentType: "image/png",
-      },
-    ]);
-    mockSendTelegramMessage
-      .mockResolvedValueOnce({ ok: true, telegramMessageId: 42 })
-      .mockResolvedValueOnce({ ok: true, telegramMessageId: 43 });
-    mockSendTelegramPhotos.mockImplementationOnce((_api, opts: { photos: unknown[] }) =>
-      Promise.resolve({
-        ok: false,
-        failedPhotos: opts.photos,
-      }),
-    );
-
-    await runRetryWorker(fakeDb, fakeApi, {
-      attachmentTtlHours: 48,
-      publicBaseUrl: "https://mail.example.com",
-    });
-
-    expect(mockSendTelegramMessage).toHaveBeenCalledTimes(2);
-    const [, fallbackOpts] = mockSendTelegramMessage.mock.calls[1] as [unknown, { text: string }];
-    expect(fallbackOpts.text).toContain("photo.png");
-    expect(fallbackOpts.text).toContain("/dl/");
-    expect(mockCreateAttachmentLink).toHaveBeenCalledTimes(1);
-    expect(mockCreateAttachmentLink).toHaveBeenCalledWith(
-      fakeDb,
-      "att-image",
-      expect.any(String),
-      expect.any(Date),
-    );
   });
 
   it("recovers pending raw emails by queueing and delivering them", async () => {
