@@ -8,6 +8,8 @@ import {
   afterRejection,
   retryWindowClosed,
   clearPendingOnMessage,
+  clearPendingIfOnMessage,
+  matchPendingOnMessage,
   markPromptEnded,
   promptEnded,
   PROMPT_RETRY_WINDOW_MS,
@@ -145,5 +147,50 @@ describe("ended prompts", () => {
     expect(promptEnded(-7, 3, 10 * 60 * 1000)).toBe(true);
     expect(promptEnded(-7, 3, 10 * 60 * 1000 + 1)).toBe(false);
     expect(promptEnded(-7, 4, 0)).toBe(false);
+  });
+
+  describe("a prompt on the tapped message", () => {
+    const allowRule: PendingAllowRule = {
+      action: "allowrule",
+      aliasId: "a1",
+      aliasLocalPart: "alerts",
+      promptChatId: -7,
+      promptMessageId: 3,
+    };
+
+    it("matches only the same chat and message", () => {
+      expect(matchPendingOnMessage(allowRule, { chatId: -7, messageId: 3 })).toBe(allowRule);
+      expect(matchPendingOnMessage(allowRule, { chatId: -7, messageId: 4 })).toBeUndefined();
+      expect(matchPendingOnMessage(allowRule, { chatId: -8, messageId: 3 })).toBeUndefined();
+      expect(matchPendingOnMessage(allowRule, { chatId: -7 })).toBeUndefined();
+      expect(matchPendingOnMessage(undefined, { chatId: -7, messageId: 3 })).toBeUndefined();
+    });
+
+    it("matches only the asked kind of prompt", () => {
+      const at = { chatId: -7, messageId: 3 };
+      expect(matchPendingOnMessage(allowRule, at, "allowrule")).toBe(allowRule);
+      expect(matchPendingOnMessage(allowRule, at, "alias_label")).toBeUndefined();
+    });
+
+    it("matches a prompt from before prompts knew their message anywhere in its chat", () => {
+      const legacy = { action: "newemail", chatId: -7n, chatTitle: "G", promptChatId: -7 } as const;
+      expect(matchPendingOnMessage(legacy, { chatId: -7, messageId: 9 })).toBe(legacy);
+      expect(matchPendingOnMessage(legacy, { chatId: -8, messageId: 9 })).toBeUndefined();
+    });
+
+    it("clears the user's prompt only when it is the one on the tapped message", () => {
+      setPending(70, allowRule);
+
+      expect(clearPendingIfOnMessage(70, { chatId: -7, messageId: 4 })).toBeUndefined();
+      expect(clearPendingIfOnMessage(70, { chatId: -7, messageId: 3 }, "alias_label")).toBe(
+        undefined,
+      );
+      expect(getPending(70)).toBe(allowRule);
+
+      expect(clearPendingIfOnMessage(70, { chatId: -7, messageId: 3 }, "allowrule")).toBe(
+        allowRule,
+      );
+      expect(getPending(70)).toBeUndefined();
+    });
   });
 });

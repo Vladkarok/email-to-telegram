@@ -9,6 +9,7 @@ import {
 } from "../db/repos/aliases.js";
 import { canManageAlias } from "./authorization.js";
 import { getMessages, type Locale, DEFAULT_LOCALE } from "../i18n/index.js";
+import { escapeHtml } from "../utils/html.js";
 
 type Db = NodePgDatabase<typeof schema>;
 
@@ -80,7 +81,7 @@ export function aliasResolutionError(
   chatType: string,
   locale: Locale = DEFAULT_LOCALE,
 ): string {
-  const escaped = escapeForCode(rawInput);
+  const escaped = escapeHtml(rawInput);
   const messages = getMessages(locale);
   if (result.reason === "ambiguous") {
     return messages.aliasResolver.ambiguous(escaped);
@@ -92,8 +93,4 @@ export function aliasResolutionError(
     return messages.aliasResolver.notFoundDm(escaped);
   }
   return messages.aliasResolver.notFoundGroup(escaped);
-}
-
-function escapeForCode(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }

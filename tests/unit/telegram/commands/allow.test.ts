@@ -50,7 +50,8 @@ vi.mock("../../../../src/billing/limits.js", () => ({
 // The insertion rules run on Postgres in tests/db/aliasOperations.pg.test.ts;
 // here only the reply for each outcome is pinned.
 const mockAddAllowRuleForOwner = vi.fn().mockResolvedValue({ kind: "added" });
-vi.mock("../../../../src/aliases/allowRules.js", () => ({
+vi.mock("../../../../src/aliases/allowRules.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../src/aliases/allowRules.js")>()),
   addAllowRuleForOwner: (...args: unknown[]): unknown => mockAddAllowRuleForOwner(...args),
 }));
 
@@ -253,7 +254,8 @@ describe("/allow command", () => {
 
   describe("remove subcommand", () => {
     it("removes an allow rule", async () => {
-      const ctx = createMockCtx({ commandMatch: "remove alerts-ab12cd github.com" });
+      mockRemoveAllowRule.mockResolvedValue(1);
+      const ctx = createMockCtx({ commandMatch: "remove alerts-ab12cd GitHub.com" });
 
       await allowHandler(ctx);
 
@@ -264,6 +266,22 @@ describe("/allow command", () => {
           matchValue: "github.com",
         }),
       );
+      expect(ctx.reply).toHaveBeenCalledWith(
+        expect.stringContaining("Removed allow rule"),
+        expect.anything(),
+      );
+    });
+
+    it("says no rule matched instead of claiming a removal", async () => {
+      mockRemoveAllowRule.mockResolvedValue(0);
+      const ctx = createMockCtx({ commandMatch: "remove alerts-ab12cd gitlab.com" });
+
+      await allowHandler(ctx);
+
+      const [text] = vi.mocked(ctx.reply).mock.calls[0] as [string];
+      expect(text).toContain("No allow rule");
+      expect(text).toContain("gitlab.com");
+      expect(text).not.toContain("Removed");
     });
   });
 

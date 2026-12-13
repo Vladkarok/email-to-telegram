@@ -34,18 +34,21 @@ export async function findAllowRuleByMatch(
   return rule ?? null;
 }
 
+/** Deletes the alias's rules with this value; returns how many went. */
 export async function removeAllowRule(
   db: Db,
   data: Pick<NewAllowRule, "emailAddressId" | "matchValue">,
-): Promise<void> {
-  await db
+): Promise<number> {
+  const removed = await db
     .delete(allowRules)
     .where(
       and(
         eq(allowRules.emailAddressId, data.emailAddressId),
         eq(allowRules.matchValue, data.matchValue),
       ),
-    );
+    )
+    .returning({ id: allowRules.id });
+  return removed.length;
 }
 
 export async function findAllowRuleById(db: Db, id: string): Promise<AllowRule | null> {

@@ -383,6 +383,8 @@ Esempi:
       `📋 Allow rules per <code>${alias}</code>:\n\n${lines}`,
     removed: (alias: string, value: string) =>
       `✅ Allow rule rimossa per <code>${alias}</code>: ${value}`,
+    removeNotFound: (alias: string, value: string) =>
+      `ℹ️ Nessuna allow rule ${value} per <code>${alias}</code>.`,
     resendHint:
       "Di recente un'email per questo alias è stata respinta e non è stata conservata. Se proveniva da questo mittente, chiedigli di inviarla di nuovo.",
     retryHint: "Invia qui il nuovo valore.",

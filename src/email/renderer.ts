@@ -25,7 +25,14 @@ export interface AttachmentLink {
   url: string;
 }
 
-export type RenderMode = "plaintext" | "html";
+/** Every render mode an alias can be set to; the one list the bot and settings share. */
+export const RENDER_MODES = ["plaintext", "html"] as const;
+
+export type RenderMode = (typeof RENDER_MODES)[number];
+
+export function isRenderMode(value: string): value is RenderMode {
+  return (RENDER_MODES as readonly string[]).includes(value);
+}
 
 /**
  * Stored render modes are free text in the database. "markdown" existed until

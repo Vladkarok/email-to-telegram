@@ -123,6 +123,45 @@ export function setPending(userId: number, pending: PendingAction): void {
   sessions.set(userId, touch(userId, { ...get(userId), pending }));
 }
 
+/** Where a button was tapped: the chat, and the message when Telegram sent it. */
+export interface TappedMessage {
+  chatId: number;
+  messageId?: number;
+}
+
+/**
+ * `pending` when it is the prompt shown on the tapped message (and of
+ * `action`, when given): same chat, and same message whenever both ids are
+ * known. Anything else, such as a newer prompt in another chat or on another
+ * message, gets undefined, so a stale button never ends or answers it.
+ */
+export function matchPendingOnMessage<A extends PendingAction["action"]>(
+  pending: PendingAction | undefined,
+  tapped: TappedMessage,
+  action?: A,
+): Extract<PendingAction, { action: A }> | undefined {
+  if (!pending || pending.promptChatId !== tapped.chatId) return undefined;
+  if (action !== undefined && pending.action !== action) return undefined;
+  if (pending.promptMessageId !== undefined && tapped.messageId !== pending.promptMessageId) {
+    return undefined;
+  }
+  return pending as Extract<PendingAction, { action: A }>;
+}
+
+/**
+ * Ends `userId`'s prompt only when it is the one on the tapped message; see
+ * `matchPendingOnMessage`. Returns the prompt it ended.
+ */
+export function clearPendingIfOnMessage<A extends PendingAction["action"]>(
+  userId: number,
+  tapped: TappedMessage,
+  action?: A,
+): Extract<PendingAction, { action: A }> | undefined {
+  const pending = matchPendingOnMessage(getPending(userId), tapped, action);
+  if (pending) clearPending(userId);
+  return pending;
+}
+
 /**
  * Ends every user's prompt shown on this message, for when the message goes
  * (someone else in a group removed it): its owner's next text is no longer

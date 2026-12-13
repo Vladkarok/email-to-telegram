@@ -388,6 +388,8 @@ ${safetyNotes}
       `📋 Allow rules для <code>${alias}</code>:\n\n${lines}`,
     removed: (alias: string, value: string) =>
       `✅ Видалено allow rule для <code>${alias}</code>: ${value}`,
+    removeNotFound: (alias: string, value: string) =>
+      `ℹ️ Для <code>${alias}</code> немає allow rule ${value}.`,
     resendHint:
       "Нещодавно лист на цей аліас повернуто відправнику, і його не збережено. Якщо він був від цього відправника, попросіть надіслати його ще раз.",
     retryHint: "Надішліть нове значення сюди.",

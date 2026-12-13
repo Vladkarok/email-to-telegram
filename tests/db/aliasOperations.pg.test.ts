@@ -20,9 +20,16 @@ import {
   type AliasCreationInput,
   type AliasDomainConfig,
 } from "../../src/aliases/creation.js";
-import { addAllowRuleForOwner, insertAllowRule } from "../../src/aliases/allowRules.js";
+import {
+  addAllowRuleForOwner,
+  insertAllowRule,
+  removeAllowRuleFromAlias,
+} from "../../src/aliases/allowRules.js";
 import {
   deleteAliasAtVersion,
+  pauseAlias,
+  resumeAlias,
+  setAliasLabel,
   setAliasRenderMode,
   toggleAliasBodyDedup,
   toggleAliasPrivacyMode,
@@ -681,5 +688,70 @@ describe.skipIf(!hasTestDatabase)("alias menu mutations on Postgres", () => {
   it("toggles answer not_found for a missing alias", async () => {
     expect(await toggleAliasBodyDedup(pgdb.db, MISSING)).toEqual({ kind: "not_found" });
     expect(await toggleAliasPrivacyMode(pgdb.db, MISSING)).toEqual({ kind: "not_found" });
+  });
+
+  it("pauses an active alias once", async () => {
+    expect(await pauseAlias(pgdb.db, alias.id)).toEqual({ kind: "paused" });
+    expect(await current()).toMatchObject({ status: "paused" });
+    expect(await pauseAlias(pgdb.db, alias.id)).toEqual({ kind: "already_paused" });
+    expect(await pauseAlias(pgdb.db, MISSING)).toEqual({ kind: "not_found" });
+  });
+
+  it("resumes a paused alias and says whether any sender gets through", async () => {
+    expect(await resumeAlias(pgdb.db, alias.id)).toEqual({ kind: "already_active" });
+
+    await pauseAlias(pgdb.db, alias.id);
+    const bare = await resumeAlias(pgdb.db, alias.id);
+    expect(bare).toMatchObject({ kind: "resumed", hasAllowRules: false });
+    expect(bare.kind === "resumed" && bare.alias.status).toBe("active");
+    expect(await current()).toMatchObject({ status: "active" });
+
+    await addAllowRuleForOwner(pgdb.db, alias, { matchType: "domain", normalized: "github.com" });
+    await pauseAlias(pgdb.db, alias.id);
+    expect(await resumeAlias(pgdb.db, alias.id)).toMatchObject({
+      kind: "resumed",
+      hasAllowRules: true,
+    });
+    expect(await resumeAlias(pgdb.db, MISSING)).toEqual({ kind: "not_found" });
+  });
+
+  it("refuses to pause or resume a deleted alias", async () => {
+    await softDeleteAliasWithCas(pgdb.db, { aliasId: alias.id, expectedVersion: 0 });
+    expect(await pauseAlias(pgdb.db, alias.id)).toEqual({ kind: "not_found" });
+    expect(await resumeAlias(pgdb.db, alias.id)).toEqual({ kind: "not_found" });
+  });
+
+  it("sets a trimmed label, clears it, and writes nothing for a bad one", async () => {
+    expect(await setAliasLabel(pgdb.db, alias.id, "  Billing  ")).toEqual({
+      kind: "set",
+      label: "Billing",
+    });
+    expect(await current()).toMatchObject({ label: "Billing" });
+
+    expect(await setAliasLabel(pgdb.db, alias.id, "   ")).toEqual({ kind: "empty" });
+    expect(await setAliasLabel(pgdb.db, alias.id, "x".repeat(65))).toEqual({
+      kind: "too_long",
+      max: 64,
+    });
+    expect(await current()).toMatchObject({ label: "Billing" });
+
+    expect(await setAliasLabel(pgdb.db, alias.id, "--clear")).toEqual({ kind: "cleared" });
+    expect(await current()).toMatchObject({ label: null });
+    await setAliasLabel(pgdb.db, alias.id, "Again");
+    expect(await setAliasLabel(pgdb.db, alias.id, null)).toEqual({ kind: "cleared" });
+    expect(await current()).toMatchObject({ label: null });
+
+    expect(await setAliasLabel(pgdb.db, MISSING, "Billing")).toEqual({ kind: "not_found" });
+  });
+
+  it("removes an allow rule by its stored value and says when none matched", async () => {
+    await addAllowRuleForOwner(pgdb.db, alias, { matchType: "domain", normalized: "github.com" });
+
+    expect(await removeAllowRuleFromAlias(pgdb.db, alias.id, " GitHub.com ")).toEqual({
+      kind: "removed",
+    });
+    expect(await removeAllowRuleFromAlias(pgdb.db, alias.id, "github.com")).toEqual({
+      kind: "not_found",
+    });
   });
 });

@@ -14,6 +14,8 @@
  * Round-trip guarantee: pattern.test(build(...args)) === true for all inputs.
  */
 
+import { SUPPORTED_LOCALES, type Locale } from "../i18n/locale.js";
+
 // ─── Static callbacks ─────────────────────────────────────────────────────────
 
 /** Back to chat selection list. */
@@ -298,8 +300,8 @@ export const CB_CANCEL_ADD_RULE = {
 
 /** Set bot language — lang:{locale} */
 export const CB_LANGUAGE_SET = {
-  pattern: /^lang:(en|uk|fr|it)$/,
-  build: (locale: "en" | "uk" | "fr" | "it"): string => `lang:${locale}`,
+  pattern: new RegExp(`^lang:(${SUPPORTED_LOCALES.join("|")})$`),
+  build: (locale: Locale): string => `lang:${locale}`,
 } as const;
 
 /** Close (dismiss) the language menu */
