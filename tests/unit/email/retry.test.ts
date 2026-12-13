@@ -22,6 +22,12 @@ const mockFindDeliveryLogByRawEmailPath = vi.fn();
 const mockListPendingRawEmails = vi.fn();
 const mockDeletePendingRawEmailMeta = vi.fn();
 const mockDeleteFile = vi.fn();
+const mockDiscardPendingRawEmail = vi.fn();
+const mockReadPreparation = vi.fn();
+const mockMarkPrepared = vi.fn();
+const mockMarkProcessing = vi.fn();
+const mockCreateAttachment = vi.fn();
+const mockWriteAttachment = vi.fn();
 const mockQueueInboundEmail = vi.fn();
 const mockDeliverQueuedEmail = vi.fn();
 const mockPipelineTrackerIsActive = vi.fn();
@@ -41,12 +47,16 @@ vi.mock("../../../src/db/repos/deliveryLogs.js", () => ({
     Promise.resolve(mockReopenLog(...args)),
   resetDeliveryLogAfterError: (...args: unknown[]): Promise<unknown> =>
     Promise.resolve(mockResetLog(...args)),
+  readDeliveryLogPreparation: (...args: unknown[]): unknown => mockReadPreparation(...args),
+  markDeliveryLogPrepared: (...args: unknown[]): unknown => mockMarkPrepared(...args),
+  markDeliveryLogProcessing: (...args: unknown[]): unknown => mockMarkProcessing(...args),
 }));
 vi.mock("../../../src/db/repos/aliases.js", () => ({
   findAliasById: (...args: unknown[]): unknown => mockFindAliasById(...args),
 }));
 vi.mock("../../../src/db/repos/attachments.js", () => ({
   listAttachmentsByDeliveryLogId: (...args: unknown[]): unknown => mockListAttachments(...args),
+  createAttachment: (...args: unknown[]): unknown => mockCreateAttachment(...args),
 }));
 vi.mock("../../../src/db/repos/attachmentLinks.js", () => ({
   createAttachmentLink: (...args: unknown[]): unknown => mockCreateAttachmentLink(...args),
@@ -69,6 +79,10 @@ vi.mock("../../../src/storage/disk.js", () => ({
   deletePendingRawEmailMeta: (...args: unknown[]): unknown =>
     mockDeletePendingRawEmailMeta(...args),
   deleteFile: (...args: unknown[]): unknown => mockDeleteFile(...args),
+  discardPendingRawEmail: (...args: unknown[]): unknown => mockDiscardPendingRawEmail(...args),
+  writeAttachment: (...args: unknown[]): unknown => mockWriteAttachment(...args),
+  isMissingFileError: (err: unknown): boolean =>
+    (err as { code?: unknown } | null)?.code === "ENOENT",
 }));
 vi.mock("../../../src/telegram/sender.js", () => ({
   sendTelegramMessage: (...args: unknown[]): unknown => mockSendTelegramMessage(...args),
@@ -119,6 +133,7 @@ const fakeAlias = {
   renderMode: "plaintext",
   privacyModeEnabled: false,
   bodyDedupEnabled: false,
+  createdBy: 7n,
 };
 
 const fakeLog = {
@@ -135,10 +150,20 @@ const { runRetryWorker, createRetryRunner } = await import("../../../src/email/r
 const { createShutdown } = await import("../../../src/startup/shutdown.js");
 
 const fakeDb = {
-  // retryDelivery persists the attempt + final status inside a transaction.
-  // Pass fakeDb itself as the tx handle so repo calls keep the same first arg.
+  // retryDelivery prepares attachments and persists the attempt + final
+  // status inside transactions. Pass fakeDb itself as the tx handle so repo
+  // calls keep the same first arg.
   transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => fn(fakeDb),
-} as Parameters<typeof runRetryWorker>[0];
+  // The preparation's advisory lock.
+  execute: (): Promise<void> => Promise.resolve(),
+} as unknown as Parameters<typeof runRetryWorker>[0];
+const settings = {
+  publicBaseUrl: "https://mail.example.com",
+  attachmentDir: "/data/attachments",
+  attachmentTtlHours: 24,
+  rawEmailTtlHours: 24,
+  telegramRichMessagesEnabled: true,
+};
 const fakeApi = { sendMessage: vi.fn() } as unknown as Parameters<typeof runRetryWorker>[1];
 
 describe("runRetryWorker", () => {
@@ -163,6 +188,11 @@ describe("runRetryWorker", () => {
     mockListPendingRawEmails.mockResolvedValue([]);
     mockDeletePendingRawEmailMeta.mockResolvedValue(undefined);
     mockDeleteFile.mockResolvedValue(undefined);
+    mockDiscardPendingRawEmail.mockResolvedValue(undefined);
+    // Default: the first attempt already prepared the attachments.
+    mockReadPreparation.mockResolvedValue({ prepared: true });
+    mockMarkPrepared.mockResolvedValue(undefined);
+    mockMarkProcessing.mockResolvedValue(undefined);
     mockQueueInboundEmail.mockResolvedValue({
       queued: true,
       job: { deliveryLog: { id: "recovered-log" } },
@@ -177,19 +207,19 @@ describe("runRetryWorker", () => {
 
   it("does nothing when there are no failed logs", async () => {
     mockFindFailedLogs.mockResolvedValue([]);
-    await runRetryWorker(fakeDb, fakeApi);
+    await runRetryWorker(fakeDb, fakeApi, { settings });
     expect(mockSendTelegramMessage).not.toHaveBeenCalled();
   });
 
   it("does nothing when api is null", async () => {
     mockFindFailedLogs.mockResolvedValue([fakeLog]);
-    await runRetryWorker(fakeDb, null);
+    await runRetryWorker(fakeDb, null, { settings });
     expect(mockSendTelegramMessage).not.toHaveBeenCalled();
   });
 
   it("successfully retries a failed log and marks it delivered", async () => {
     mockFindFailedLogs.mockResolvedValue([fakeLog]);
-    await runRetryWorker(fakeDb, fakeApi);
+    await runRetryWorker(fakeDb, fakeApi, { settings });
 
     expect(mockClaimLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
     expect(mockReadRawEmail).toHaveBeenCalledWith(
@@ -210,7 +240,7 @@ describe("runRetryWorker", () => {
     // Not running the work shows the retry is started only through the tracker.
     mockPipelineTrackerRunFor.mockResolvedValue(undefined);
 
-    await runRetryWorker(fakeDb, fakeApi);
+    await runRetryWorker(fakeDb, fakeApi, { settings });
 
     expect(mockPipelineTrackerRunFor).toHaveBeenCalledWith(fakeLog.id, expect.any(Function));
     expect(mockReadRawEmail).not.toHaveBeenCalled();
@@ -249,7 +279,7 @@ describe("runRetryWorker", () => {
       mockCountCountedFailed.mockResolvedValue(2);
       mockSendTelegramMessage.mockResolvedValue({ ok: false, error: "Telegram error" });
 
-      await runRetryWorker(fakeDb, fakeApi);
+      await runRetryWorker(fakeDb, fakeApi, { settings });
 
       expect(mockSettleLog).toHaveBeenCalledWith(fakeDb, fakeLog.id, "permanently_failed");
       expect(await lostAt("retry")).toBe(1);
@@ -266,7 +296,7 @@ describe("runRetryWorker", () => {
     it("counts and logs a delivered retry", async () => {
       mockFindFailedLogs.mockResolvedValue([fakeLog]);
 
-      await runRetryWorker(fakeDb, fakeApi);
+      await runRetryWorker(fakeDb, fakeApi, { settings });
 
       expect(await retryResult("succeeded")).toBe(1);
       expect(await sendFailures()).toBe(0);
@@ -280,7 +310,7 @@ describe("runRetryWorker", () => {
       mockFindFailedLogs.mockResolvedValue([fakeLog]);
       mockSendTelegramMessage.mockResolvedValue({ ok: false, error: "Telegram error" });
 
-      await runRetryWorker(fakeDb, fakeApi);
+      await runRetryWorker(fakeDb, fakeApi, { settings });
 
       expect(await retryResult("failed")).toBe(1);
       expect(await retryResult("permanently_failed")).toBe(0);
@@ -295,7 +325,7 @@ describe("runRetryWorker", () => {
       const log = { ...fakeLog, rawEmailPath: null, userId: 7n };
       mockFindFailedLogs.mockResolvedValue([log]);
 
-      await runRetryWorker(fakeDb, fakeApi);
+      await runRetryWorker(fakeDb, fakeApi, { settings });
 
       expect(await lostAt("retry")).toBe(1);
       expect(mockRefundAcceptedEmail).toHaveBeenCalledTimes(1);
@@ -310,10 +340,10 @@ describe("runRetryWorker", () => {
       // Cleanup deleted the expired raw file and closed the log while this
       // retry held its claim; the retry then cannot read the file.
       mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
-      mockReadRawEmail.mockRejectedValue(new Error("ENOENT"));
+      mockReadRawEmail.mockRejectedValue(Object.assign(new Error("ENOENT"), { code: "ENOENT" }));
       mockCloseLog.mockResolvedValue(false);
 
-      await runRetryWorker(fakeDb, fakeApi);
+      await runRetryWorker(fakeDb, fakeApi, { settings });
 
       expect(mockCloseLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
       expect(await lostAt("retry")).toBe(0);
@@ -325,7 +355,7 @@ describe("runRetryWorker", () => {
       mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, rawEmailPath: null }]);
       mockCloseLog.mockRejectedValue(new Error("db down"));
 
-      await runRetryWorker(fakeDb, fakeApi);
+      await runRetryWorker(fakeDb, fakeApi, { settings });
 
       expect(await lostAt("retry")).toBe(0);
     });
@@ -336,7 +366,13 @@ describe("runRetryWorker", () => {
     // reads the route once at attempt start, so text, attachment fallback and
     // the attempt record all target the new chat.
     mockFindFailedLogs.mockResolvedValue([fakeLog]);
-    mockFindAliasById.mockResolvedValue({ ...fakeAlias, chatId: -777n, messageThreadId: null });
+    // The attempt-start read sees the move; the locked liveness recheck before
+    // the attachments are prepared must not re-route the attempt.
+    mockFindAliasById.mockResolvedValueOnce({
+      ...fakeAlias,
+      chatId: -777n,
+      messageThreadId: null,
+    });
     mockListAttachments.mockResolvedValue([
       {
         id: "att-1",
@@ -349,15 +385,14 @@ describe("runRetryWorker", () => {
         kekKeyId: null,
       },
     ]);
-    mockSendTelegramPhotos.mockResolvedValue({
-      ok: false,
-      failedPhotos: [{ id: "att-1", storagePath: "/data/att-1.bin" }],
-    });
+    mockSendTelegramPhotos.mockImplementation((_api: unknown, opts: { photos: unknown[] }) =>
+      Promise.resolve({ ok: false, failedPhotos: opts.photos }),
+    );
 
-    await runRetryWorker(fakeDb, fakeApi);
+    await runRetryWorker(fakeDb, fakeApi, { settings });
 
-    // One alias read for the whole attempt.
-    expect(mockFindAliasById).toHaveBeenCalledTimes(1);
+    // One route read for the whole attempt, plus the preparation's liveness recheck.
+    expect(mockFindAliasById).toHaveBeenCalledTimes(2);
     for (const call of mockSendTelegramMessage.mock.calls) {
       expect((call[1] as { chatId: bigint }).chatId).toBe(-777n);
     }
@@ -374,10 +409,12 @@ describe("runRetryWorker", () => {
   it("retries to the route from the single fresh attempt-start read", async () => {
     mockFindFailedLogs.mockResolvedValue([fakeLog]);
     // The alias moved to chat -200n / thread 9n since the original delivery.
-    mockFindAliasById.mockResolvedValue({ ...fakeAlias, chatId: -200n, messageThreadId: 9n });
-    await runRetryWorker(fakeDb, fakeApi);
+    mockFindAliasById.mockResolvedValueOnce({ ...fakeAlias, chatId: -200n, messageThreadId: 9n });
+    await runRetryWorker(fakeDb, fakeApi, { settings });
 
-    expect(mockFindAliasById).toHaveBeenCalledTimes(1);
+    // The route read, then the preparation's liveness recheck (which returns
+    // the old chat here and must not re-route the attempt).
+    expect(mockFindAliasById).toHaveBeenCalledTimes(2);
     expect(mockSendTelegramMessage).toHaveBeenCalledWith(
       fakeApi,
       expect.objectContaining({ chatId: -200n, threadId: 9n }),
@@ -403,7 +440,7 @@ describe("runRetryWorker", () => {
         migrateToChatId: -1002222333444n,
       },
     });
-    await runRetryWorker(fakeDb, fakeApi);
+    await runRetryWorker(fakeDb, fakeApi, { settings });
 
     expect(mockInsertAttempt).toHaveBeenCalledWith(
       fakeDb,
@@ -420,7 +457,7 @@ describe("runRetryWorker", () => {
     mockFindFailedLogs.mockResolvedValue([fakeLog]);
     mockCountAttempts.mockResolvedValue(3);
     mockCountCountedFailed.mockResolvedValue(3); // counted failures already at MAX_RETRIES
-    await runRetryWorker(fakeDb, fakeApi);
+    await runRetryWorker(fakeDb, fakeApi, { settings });
 
     expect(mockSendTelegramMessage).not.toHaveBeenCalled();
     expect(mockCloseLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
@@ -429,7 +466,7 @@ describe("runRetryWorker", () => {
   it("marks permanently_failed when alias is deleted", async () => {
     mockFindFailedLogs.mockResolvedValue([fakeLog]);
     mockFindAliasById.mockResolvedValue({ ...fakeAlias, status: "deleted" });
-    await runRetryWorker(fakeDb, fakeApi);
+    await runRetryWorker(fakeDb, fakeApi, { settings });
 
     expect(mockCloseLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
     expect(mockSendTelegramMessage).not.toHaveBeenCalled();
@@ -438,14 +475,117 @@ describe("runRetryWorker", () => {
   it("marks permanently_failed when raw email file is missing", async () => {
     mockFindFailedLogs.mockResolvedValue([fakeLog]);
     mockReadRawEmail.mockRejectedValue(Object.assign(new Error("ENOENT"), { code: "ENOENT" }));
-    await runRetryWorker(fakeDb, fakeApi);
+    await runRetryWorker(fakeDb, fakeApi, { settings });
 
     expect(mockCloseLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
   });
 
+  it("resets the log to failed on a transient raw read error, without closing or refunding", async () => {
+    mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
+    mockReadRawEmail.mockRejectedValue(
+      Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" }),
+    );
+    await runRetryWorker(fakeDb, fakeApi, { settings });
+
+    expect(mockCloseLog).not.toHaveBeenCalled();
+    expect(mockRefundAcceptedEmail).not.toHaveBeenCalled();
+    expect(mockSendTelegramMessage).not.toHaveBeenCalled();
+    expect(mockResetLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
+  });
+
+  it("closes the log as permanently_failed only when the raw file is gone (ENOENT)", async () => {
+    mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
+    mockReadRawEmail.mockRejectedValue(
+      Object.assign(new Error("ENOENT: no such file"), { code: "ENOENT" }),
+    );
+    await runRetryWorker(fakeDb, fakeApi, { settings });
+
+    expect(mockCloseLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
+    expect(mockRefundAcceptedEmail).toHaveBeenCalledOnce();
+    expect(mockResetLog).not.toHaveBeenCalled();
+  });
+
+  it("stores the parsed attachments when the first attempt never prepared them", async () => {
+    // Deferred over the in-flight cap: the log is still unprepared.
+    mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
+    mockReadPreparation.mockResolvedValue({ prepared: false });
+    mockReadRawEmail.mockResolvedValue(
+      Buffer.from(
+        [
+          "From: sender@example.com",
+          "To: alias@example.com",
+          "Subject: With photo",
+          "MIME-Version: 1.0",
+          'Content-Type: multipart/mixed; boundary="b"',
+          "",
+          "--b",
+          "Content-Type: text/plain",
+          "",
+          "Hello world",
+          "--b",
+          'Content-Type: image/png; name="photo.png"',
+          'Content-Disposition: attachment; filename="photo.png"',
+          "Content-Transfer-Encoding: base64",
+          "",
+          Buffer.from("png-bytes").toString("base64"),
+          "--b--",
+          "",
+        ].join("\r\n"),
+      ),
+    );
+    mockWriteAttachment.mockResolvedValue({
+      encryptionMode: "none",
+      wrappedDek: null,
+      kekKeyId: null,
+      encryptedAt: null,
+    });
+    mockCreateAttachment.mockImplementation((_db: unknown, row: Record<string, unknown>) =>
+      Promise.resolve({ ...row, createdAt: new Date() }),
+    );
+
+    await runRetryWorker(fakeDb, fakeApi, { settings });
+
+    // The retry keeps its claim: it stamps the log, never marks it processing.
+    expect(mockMarkPrepared).toHaveBeenCalledWith(fakeDb, fakeLog.id);
+    expect(mockMarkProcessing).not.toHaveBeenCalled();
+    expect(mockListAttachments).not.toHaveBeenCalled();
+    expect(mockCreateAttachment).toHaveBeenCalledOnce();
+    const [storagePath] = mockWriteAttachment.mock.calls[0] as [string];
+    expect(storagePath.startsWith(`/data/attachments/${fakeLog.id}/`)).toBe(true);
+    expect(mockSendTelegramPhotos).toHaveBeenCalledWith(
+      fakeApi,
+      expect.objectContaining({
+        photos: [expect.objectContaining({ filename: "photo.png", storagePath })],
+      }),
+    );
+    expect(mockSettleLog).toHaveBeenCalledWith(fakeDb, fakeLog.id, "delivered");
+  });
+
+  it("reuses the stored attachments of a prepared log without storing again", async () => {
+    mockFindFailedLogs.mockResolvedValue([fakeLog]);
+    await runRetryWorker(fakeDb, fakeApi, { settings });
+
+    expect(mockListAttachments).toHaveBeenCalledWith(fakeDb, fakeLog.id);
+    expect(mockMarkPrepared).not.toHaveBeenCalled();
+    expect(mockWriteAttachment).not.toHaveBeenCalled();
+    expect(mockCreateAttachment).not.toHaveBeenCalled();
+  });
+
+  it("gives up when the alias is gone by the locked preparation recheck", async () => {
+    mockFindFailedLogs.mockResolvedValue([fakeLog]);
+    mockFindAliasById
+      .mockResolvedValueOnce(fakeAlias)
+      .mockResolvedValueOnce({ ...fakeAlias, status: "deleted" });
+    await runRetryWorker(fakeDb, fakeApi, { settings });
+
+    expect(mockCloseLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
+    expect(mockListAttachments).not.toHaveBeenCalled();
+    expect(mockSendTelegramMessage).not.toHaveBeenCalled();
+  });
+
   it("marks permanently_failed when rawEmailPath is null", async () => {
     mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, rawEmailPath: null }]);
-    await runRetryWorker(fakeDb, fakeApi);
+    await runRetryWorker(fakeDb, fakeApi, { settings });
 
     expect(mockCloseLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
     expect(mockSendTelegramMessage).not.toHaveBeenCalled();
@@ -455,7 +595,7 @@ describe("runRetryWorker", () => {
     mockFindFailedLogs.mockResolvedValue([fakeLog]);
     mockCountAttempts.mockResolvedValue(0); // first attempt
     mockSendTelegramMessage.mockResolvedValue({ ok: false, error: "Telegram error" });
-    await runRetryWorker(fakeDb, fakeApi);
+    await runRetryWorker(fakeDb, fakeApi, { settings });
 
     expect(mockInsertAttempt).toHaveBeenCalledWith(
       fakeDb,
@@ -471,7 +611,7 @@ describe("runRetryWorker", () => {
     markBotUnhealthy();
     mockFindFailedLogs.mockResolvedValue([fakeLog]);
 
-    await runRetryWorker(fakeDb, fakeApi, { rawEmailDir: "/data/rawemails" });
+    await runRetryWorker(fakeDb, fakeApi, { settings, rawEmailDir: "/data/rawemails" });
 
     expect(mockListPendingRawEmails).not.toHaveBeenCalled();
     expect(mockFindFailedLogs).not.toHaveBeenCalled();
@@ -484,7 +624,7 @@ describe("runRetryWorker", () => {
     mockCountCountedFailed.mockResolvedValue(0);
     mockSendTelegramMessage.mockResolvedValue({ ok: false, error: "fetch failed" });
 
-    await runRetryWorker(fakeDb, fakeApi);
+    await runRetryWorker(fakeDb, fakeApi, { settings });
 
     expect(mockInsertAttempt).toHaveBeenCalledWith(
       fakeDb,
@@ -502,7 +642,7 @@ describe("runRetryWorker", () => {
       error: "Call to 'sendMessage' failed! (403: Forbidden: bot was blocked by the user)",
     });
 
-    await runRetryWorker(fakeDb, fakeApi);
+    await runRetryWorker(fakeDb, fakeApi, { settings });
 
     expect(mockInsertAttempt).toHaveBeenCalledWith(
       fakeDb,
@@ -515,7 +655,7 @@ describe("runRetryWorker", () => {
     mockFindFailedLogs.mockResolvedValue([fakeLog]);
     mockClaimLog.mockResolvedValue(false);
 
-    await runRetryWorker(fakeDb, fakeApi);
+    await runRetryWorker(fakeDb, fakeApi, { settings });
 
     expect(mockSendTelegramMessage).not.toHaveBeenCalled();
     expect(mockReadRawEmail).not.toHaveBeenCalled();
@@ -525,7 +665,7 @@ describe("runRetryWorker", () => {
     mockFindFailedLogs.mockResolvedValue([fakeLog]);
     mockPipelineTrackerIsActive.mockReturnValue(true);
 
-    await runRetryWorker(fakeDb, fakeApi);
+    await runRetryWorker(fakeDb, fakeApi, { settings });
 
     expect(mockClaimLog).not.toHaveBeenCalled();
     expect(mockSendTelegramMessage).not.toHaveBeenCalled();
@@ -537,7 +677,7 @@ describe("runRetryWorker", () => {
     // retry, so the worker's catch-all safety net is what resets the status.
     mockListAttachments.mockRejectedValueOnce(new Error("db exploded"));
 
-    await runRetryWorker(fakeDb, fakeApi);
+    await runRetryWorker(fakeDb, fakeApi, { settings });
 
     expect(mockResetLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
   });
@@ -556,9 +696,9 @@ describe("runRetryWorker", () => {
     };
 
     mockReadRawEmail.mockResolvedValue(raw("<p>x</p>".repeat(501)));
-    await runRetryWorker(fakeDb, fakeApi, config);
+    await runRetryWorker(fakeDb, fakeApi, { settings: { ...settings, ...config } });
     mockReadRawEmail.mockResolvedValue(raw("<p>x</p>"));
-    await runRetryWorker(fakeDb, fakeApi, config);
+    await runRetryWorker(fakeDb, fakeApi, { settings: { ...settings, ...config } });
 
     const [[, over], [, fits]] = mockSendTelegramMessage.mock.calls as [
       [unknown, { richHtml?: string; richIneligibleReason?: string }],
@@ -597,9 +737,7 @@ describe("runRetryWorker", () => {
     ]);
 
     await runRetryWorker(fakeDb, fakeApi, {
-      publicBaseUrl: "https://mail.example.com",
-      attachmentTtlHours: 12,
-      rawEmailTtlHours: 72,
+      settings: { ...settings, attachmentTtlHours: 12, rawEmailTtlHours: 72 },
     });
 
     expect(mockCreateAttachmentLink).not.toHaveBeenCalled();
@@ -643,16 +781,12 @@ describe("runRetryWorker", () => {
         kekKeyId: null,
       },
     ]);
-    mockSendTelegramPhotos.mockResolvedValueOnce({
-      ok: false,
-      failedPhotos: [{ id: "att-img", storagePath: "/data/att-img.bin" }],
-    });
+    // sendTelegramPhotos hands back the caller's own items that failed.
+    mockSendTelegramPhotos.mockImplementationOnce((_api: unknown, opts: { photos: unknown[] }) =>
+      Promise.resolve({ ok: false, failedPhotos: opts.photos }),
+    );
 
-    await runRetryWorker(fakeDb, fakeApi, {
-      publicBaseUrl: "https://mail.example.com",
-      attachmentTtlHours: 24,
-      rawEmailTtlHours: 24,
-    });
+    await runRetryWorker(fakeDb, fakeApi, { settings });
 
     // 1st message includes only the non-photo PDF download link (inline PNG is filtered out).
     const [, firstMsg] = mockSendTelegramMessage.mock.calls[0] as [unknown, { text: string }];
@@ -687,7 +821,7 @@ describe("runRetryWorker", () => {
       ),
     );
 
-    await runRetryWorker(fakeDb, fakeApi);
+    await runRetryWorker(fakeDb, fakeApi, { settings });
 
     const [, opts] = mockSendTelegramMessage.mock.calls[0] as [
       unknown,
@@ -717,9 +851,7 @@ describe("runRetryWorker", () => {
     ]);
 
     await runRetryWorker(fakeDb, fakeApi, {
-      attachmentDir: "/data/attachments",
-      attachmentTtlHours: 24,
-      publicBaseUrl: "https://mail.example.com",
+      settings,
       rawEmailDir: "/data/rawemails",
     });
 
@@ -768,9 +900,7 @@ describe("runRetryWorker", () => {
     mockPipelineTrackerRunFor.mockResolvedValue(undefined);
 
     await runRetryWorker(fakeDb, fakeApi, {
-      attachmentDir: "/data/attachments",
-      attachmentTtlHours: 24,
-      publicBaseUrl: "https://mail.example.com",
+      settings,
       rawEmailDir: "/data/rawemails",
     });
 
@@ -798,9 +928,7 @@ describe("runRetryWorker", () => {
     ]);
 
     await runRetryWorker(fakeDb, fakeApi, {
-      attachmentDir: "/data/attachments",
-      attachmentTtlHours: 24,
-      publicBaseUrl: "https://mail.example.com",
+      settings,
       rawEmailDir: "/data/rawemails",
     });
 
@@ -821,9 +949,7 @@ describe("runRetryWorker", () => {
     ]);
 
     await runRetryWorker(fakeDb, fakeApi, {
-      attachmentDir: "/data/attachments",
-      attachmentTtlHours: 24,
-      publicBaseUrl: "https://mail.example.com",
+      settings,
       rawEmailDir: "/data/rawemails",
     });
 
@@ -846,7 +972,7 @@ describe("runRetryWorker", () => {
     mockFindDeliveryLogByRawEmailPath.mockResolvedValue({ id: "existing-log" });
 
     await runRetryWorker(fakeDb, fakeApi, {
-      attachmentDir: "/data/attachments",
+      settings,
       rawEmailDir: "/data/rawemails",
     });
 
@@ -873,12 +999,12 @@ describe("runRetryWorker", () => {
     });
 
     await runRetryWorker(fakeDb, fakeApi, {
-      attachmentDir: "/data/attachments",
+      settings,
       rawEmailDir: "/data/rawemails",
     });
 
-    expect(mockDeletePendingRawEmailMeta).toHaveBeenCalledWith(fakeLog.rawEmailPath);
-    expect(mockDeleteFile).toHaveBeenCalledWith(fakeLog.rawEmailPath);
+    expect(mockDiscardPendingRawEmail).toHaveBeenCalledWith(fakeLog.rawEmailPath);
+    expect(mockDeletePendingRawEmailMeta).not.toHaveBeenCalled();
     expect(mockDeliverQueuedEmail).not.toHaveBeenCalled();
   });
 
@@ -905,12 +1031,12 @@ describe("runRetryWorker", () => {
       });
 
       await runRetryWorker(fakeDb, fakeApi, {
-        attachmentDir: "/data/attachments",
+        settings,
         rawEmailDir: "/data/rawemails",
       });
 
       expect(mockDeletePendingRawEmailMeta).not.toHaveBeenCalled();
-      expect(mockDeleteFile).not.toHaveBeenCalled();
+      expect(mockDiscardPendingRawEmail).not.toHaveBeenCalled();
       expect(mockDeliverQueuedEmail).not.toHaveBeenCalled();
     },
   );
@@ -984,7 +1110,7 @@ describe("retry runs at shutdown", () => {
   it("claims nothing after shutdown begins, and closes the DB after the run", async () => {
     const events: string[] = [];
     const runner = createRetryRunner((shouldStop) =>
-      runRetryWorker(fakeDb, fakeApi, { shouldStop }),
+      runRetryWorker(fakeDb, fakeApi, { settings, shouldStop }),
     );
     const shutdown = processWith(runner, events);
     let shutdownDone: Promise<void> | undefined;
@@ -1017,6 +1143,7 @@ describe("retry runs at shutdown", () => {
     mockDeliverQueuedEmail.mockResolvedValue({ ok: true });
 
     await runRetryWorker(fakeDb, fakeApi, {
+      settings,
       rawEmailDir: "/data/rawemails",
       shouldStop: () => stop,
     });
@@ -1044,6 +1171,7 @@ describe("retry runs at shutdown", () => {
     });
 
     const run = runRetryWorker(fakeDb, fakeApi, {
+      settings,
       rawEmailDir: "/data/rawemails",
       shouldStop: () => stop,
     });
@@ -1061,7 +1189,7 @@ describe("retry runs at shutdown", () => {
   it("skips a tick while a run is active, runs on the next one, and awaits the run at shutdown", async () => {
     const events: string[] = [];
     const run = vi.fn((shouldStop: () => boolean) =>
-      runRetryWorker(fakeDb, fakeApi, { shouldStop }),
+      runRetryWorker(fakeDb, fakeApi, { settings, shouldStop }),
     );
     const runner = createRetryRunner(run);
     mockFindFailedLogs.mockResolvedValue([dueLogs[0]]);

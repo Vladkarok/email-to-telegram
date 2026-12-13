@@ -29,10 +29,10 @@ import { createPrivacyViewUrl } from "./privacy.js";
 import {
   sendTelegramMessage,
   sendTelegramPhotos,
-  type PhotoItem,
   type SendOptions,
   type SendResult,
 } from "../telegram/sender.js";
+import type { DeliveryPhoto } from "./deliveryAttachments.js";
 import {
   classifyTelegramError,
   retryDispositionForError,
@@ -98,14 +98,6 @@ export const ATTEMPT_EVENTS: Record<DeliveryPath, AttemptEvents> = {
   },
 };
 
-/** An image that gets a download link if its photo upload fails. */
-export interface FallbackAttachment {
-  attachmentId: string;
-  storagePath: string;
-  filename: string;
-  sizeBytes: number;
-}
-
 /** The text send's outcome, once its attempt row and log status are committed. */
 export interface SettledAttempt {
   attemptNo: number;
@@ -127,10 +119,8 @@ export interface DeliveryAttemptInput {
   message: Omit<SendOptions, "chatId" | "threadId">;
   /** Privacy mode sends no photos (and so no fallback links). */
   privacyMode: boolean;
-  /** Sent as photos replying to the text, in this order. */
-  photos: PhotoItem[];
-  /** Candidates for links when photos fail; matched by storage path. */
-  fallbackAttachments: FallbackAttachment[];
+  /** Sent as photos replying to the text, in this order; a failed one gets a download link. */
+  photos: DeliveryPhoto[];
   publicBaseUrl: string;
   attachmentTtlHours: number;
   /** The status a failed text send leaves the log in. */
@@ -297,22 +287,16 @@ export async function runDeliveryAttempt(
       if (photoMigrateTo != null) {
         return await abortAttemptForMigration(photoMigrateTo);
       } else if (photoResult.failedPhotos.length > 0) {
-        const failedPaths = new Set(photoResult.failedPhotos.map((photo) => photo.storagePath));
         const fallbackLinks: AttachmentLink[] = await Promise.all(
-          input.fallbackAttachments
-            .filter((attachment) => failedPaths.has(attachment.storagePath))
-            .map(async (attachment) => {
-              const { token, expiresAt } = generateDownloadToken(
-                attachment.attachmentId,
-                input.attachmentTtlHours,
-              );
-              await createAttachmentLink(db, attachment.attachmentId, token, expiresAt);
-              return {
-                filename: attachment.filename,
-                sizeBytes: attachment.sizeBytes,
-                url: `${input.publicBaseUrl}/dl/${token}`,
-              };
-            }),
+          photoResult.failedPhotos.map(async (photo) => {
+            const { token, expiresAt } = generateDownloadToken(photo.id, input.attachmentTtlHours);
+            await createAttachmentLink(db, photo.id, token, expiresAt);
+            return {
+              filename: photo.filename,
+              sizeBytes: photo.sizeBytes,
+              url: `${input.publicBaseUrl}/dl/${token}`,
+            };
+          }),
         );
 
         const fallbackResult = await sendTelegramMessage(api, {

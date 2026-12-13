@@ -75,7 +75,7 @@ async function queueAllowedInboundEmail(
   parsed: Awaited<ReturnType<typeof parseEmail>>,
   envelopeFrom: string | null,
 ): Promise<QueueInboundResult> {
-  const { rawEmail, publicBaseUrl, attachmentDir, attachmentTtlHours, rawEmailTtlHours } = input;
+  const { rawEmail } = input;
 
   const reservedAttachmentBytes = parsed.attachments.reduce(
     (sum, attachment) => sum + BigInt(attachment.sizeBytes ?? 0),
@@ -209,11 +209,6 @@ async function queueAllowedInboundEmail(
       parsed,
       deliveryLog: queueResult.deliveryLog,
       envelopeFrom,
-      publicBaseUrl,
-      attachmentDir,
-      attachmentTtlHours,
-      rawEmailTtlHours,
-      telegramRichMessagesEnabled: input.telegramRichMessagesEnabled ?? true,
       correlationId: input.correlationId,
     },
   };

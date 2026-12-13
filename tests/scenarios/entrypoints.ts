@@ -12,6 +12,7 @@ export { closeDb, getDb, initDb } from "../../src/db/client.js";
 export { setApi, getApi } from "../../src/telegram/api.js";
 export { markBotHealthy, markBotUnhealthy } from "../../src/telegram/health.js";
 export { runRetryWorker } from "../../src/email/retry.js";
+export { runCleanup } from "../../src/storage/cleanup.js";
 export { pipelineTracker } from "../../src/utils/inFlight.js";
 export { signWorkerRequest } from "../../src/utils/workerAuth.js";
 export { applyPlanLimitOverrides, getPlanDefinition } from "../../src/billing/plans.js";

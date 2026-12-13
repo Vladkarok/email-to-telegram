@@ -3,6 +3,8 @@ import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import {
+  discardPendingRawEmail,
+  isMissingFileError,
   listPendingRawEmails,
   openAttachmentStream,
   readRawEmail,
@@ -324,5 +326,76 @@ describe("openAttachmentStream temp files", () => {
 
     expect(Buffer.concat(chunks)).toEqual(plaintext);
     await vi.waitFor(async () => expect(await readdir(scratch)).toEqual([]));
+  });
+});
+
+describe("discardPendingRawEmail", () => {
+  const roots: string[] = [];
+
+  afterEach(async () => {
+    await Promise.all(roots.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  });
+
+  async function pendingRawEmail(): Promise<{ dir: string; rawEmailPath: string }> {
+    const root = await mkdtemp(join(tmpdir(), "email-to-telegram-discard-"));
+    roots.push(root);
+    const rawEmailPath = join(root, "2026-04-07", "message.eml");
+    await writeRawEmail(rawEmailPath, Buffer.from("Subject: hi\r\n\r\nbody"));
+    await writePendingRawEmailMeta(rawEmailPath, {
+      localPart: "alerts",
+      recipientDomain: null,
+      envelopeFrom: null,
+      rawEmailEncryptionMode: "none",
+      rawEmailWrappedDek: null,
+      rawEmailKekKeyId: null,
+      correlationId: "req-1",
+    });
+    return { dir: dirname(rawEmailPath), rawEmailPath };
+  }
+
+  it("deletes the .eml and then its .pending.json", async () => {
+    const { dir, rawEmailPath } = await pendingRawEmail();
+
+    await discardPendingRawEmail(rawEmailPath);
+
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  it("keeps the .pending.json when the .eml cannot be deleted", async () => {
+    const { dir, rawEmailPath } = await pendingRawEmail();
+    // A non-empty directory at the .eml path: unlink fails with EISDIR/EPERM.
+    await rm(rawEmailPath);
+    await mkdir(rawEmailPath);
+    await writeFile(join(rawEmailPath, "keep"), "x");
+
+    const failure: unknown = await discardPendingRawEmail(rawEmailPath).catch(
+      (err: unknown) => err,
+    );
+    expect(["EISDIR", "EPERM"]).toContain((failure as NodeJS.ErrnoException).code);
+
+    // Recovery still finds the mail and retries the discard.
+    expect((await readdir(dir)).sort()).toEqual(["message.eml", "message.eml.pending.json"]);
+    expect(await listPendingRawEmails(join(dir, ".."))).toEqual([
+      expect.objectContaining({ rawEmailPath }),
+    ]);
+  });
+
+  it("deletes the .pending.json when the .eml is already gone", async () => {
+    const { dir, rawEmailPath } = await pendingRawEmail();
+    await rm(rawEmailPath);
+
+    await discardPendingRawEmail(rawEmailPath);
+
+    expect(await readdir(dir)).toEqual([]);
+  });
+});
+
+describe("isMissingFileError", () => {
+  it("is true only for ENOENT", () => {
+    expect(isMissingFileError(Object.assign(new Error("gone"), { code: "ENOENT" }))).toBe(true);
+    expect(isMissingFileError(Object.assign(new Error("io"), { code: "EIO" }))).toBe(false);
+    expect(isMissingFileError(new Error("ENOENT"))).toBe(false);
+    expect(isMissingFileError(null)).toBe(false);
+    expect(isMissingFileError("ENOENT")).toBe(false);
   });
 });

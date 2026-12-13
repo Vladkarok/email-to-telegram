@@ -332,11 +332,32 @@ function rawEmailAads(storagePath: string): string[] {
   return stableAad === legacyAad ? [stableAad] : [stableAad, legacyAad];
 }
 
+/**
+ * True when a filesystem error means the file is gone (ENOENT). Every other
+ * error (EIO, EACCES, a failed decrypt) may be transient and must not be
+ * read as the file's permanent loss.
+ */
+export function isMissingFileError(err: unknown): boolean {
+  return err != null && typeof err === "object" && (err as NodeJS.ErrnoException).code === "ENOENT";
+}
+
 /** Delete a file, ignoring ENOENT (already gone). */
 export async function deleteFile(filePath: string): Promise<void> {
   await unlink(filePath).catch((err: unknown) => {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    if (!isMissingFileError(err)) throw err;
   });
+}
+
+/**
+ * Discards a raw email that no delivery log will own: the `.eml` first, then
+ * its `.pending.json`. The metadata is what recovery scans for, so it goes
+ * only once the `.eml` is gone: a crash or a failed unlink in between leaves
+ * a pending record recovery retries, never an orphaned `.eml` (carrying
+ * message content) that no cleanup path can see. Throws the first failure.
+ */
+export async function discardPendingRawEmail(rawEmailPath: string): Promise<void> {
+  await deleteFile(rawEmailPath);
+  await deletePendingRawEmailMeta(rawEmailPath);
 }
 
 /** Delete a directory tree, ignoring ENOENT. */

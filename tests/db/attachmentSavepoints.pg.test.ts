@@ -16,6 +16,7 @@ import { createPgTestDatabase, hasTestDatabase, type PgTestDatabase } from "../h
 import { createLogger, setLogger } from "../../src/utils/logger.js";
 import { deliverQueuedEmail } from "../../src/email/pipeline.js";
 import type { QueuedInboundEmail } from "../../src/email/pipeline/types.js";
+import type { DeliverySettings } from "../../src/email/deliverySettings.js";
 
 setLogger(createLogger("silent"));
 
@@ -99,6 +100,11 @@ describe.skipIf(!hasTestDatabase)("attachment inserts on real Postgres", () => {
         attachments,
         rawSizeBytes: 100,
       },
+    };
+  }
+
+  function settings(): DeliverySettings {
+    return {
       publicBaseUrl: "https://mail.example.com",
       attachmentDir,
       attachmentTtlHours: 24,
@@ -117,7 +123,7 @@ describe.skipIf(!hasTestDatabase)("attachment inserts on real Postgres", () => {
       attachment("last.pdf", "last file!"),
     ]);
 
-    const result = await deliverQueuedEmail(t.db, null, job);
+    const result = await deliverQueuedEmail(t.db, null, job, settings());
 
     expect(result).toEqual({ ok: true });
     const rows = await t.db
@@ -153,7 +159,7 @@ describe.skipIf(!hasTestDatabase)("attachment inserts on real Postgres", () => {
     );
 
     try {
-      const result = await deliverQueuedEmail(t.db, null, job);
+      const result = await deliverQueuedEmail(t.db, null, job, settings());
       expect(result).toEqual({ ok: true });
     } finally {
       await t.pool.query("alter table attachment_links drop constraint test_no_links");

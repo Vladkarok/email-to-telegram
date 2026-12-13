@@ -17,6 +17,7 @@ const mockWriteRawEmail = vi.fn();
 const mockWritePendingRawEmailMeta = vi.fn();
 const mockDeletePendingRawEmailMeta = vi.fn();
 const mockDeleteFile = vi.fn();
+const mockDiscardPendingRawEmail = vi.fn();
 
 vi.mock("../../../src/email/inboundAdmission/queue.js", () => ({
   queueInboundEmail: (...args: unknown[]): unknown => mockQueueInboundEmail(...args),
@@ -30,6 +31,7 @@ vi.mock("../../../src/storage/disk.js", () => ({
   deletePendingRawEmailMeta: (...args: unknown[]): unknown =>
     mockDeletePendingRawEmailMeta(...args),
   deleteFile: (...args: unknown[]): unknown => mockDeleteFile(...args),
+  discardPendingRawEmail: (...args: unknown[]): unknown => mockDiscardPendingRawEmail(...args),
 }));
 
 const mockFindAlias = vi.fn();
@@ -175,6 +177,7 @@ describe("POST /inbound/preflight", () => {
     mockWritePendingRawEmailMeta.mockResolvedValue(undefined);
     mockDeletePendingRawEmailMeta.mockResolvedValue(undefined);
     mockDeleteFile.mockResolvedValue(undefined);
+    mockDiscardPendingRawEmail.mockResolvedValue(undefined);
     mockFindAlias.mockReset();
     mockFindAlias.mockResolvedValue({
       id: "uuid-1",
@@ -566,6 +569,8 @@ describe("POST /inbound/raw", () => {
     mockDeletePendingRawEmailMeta.mockResolvedValue(undefined);
     mockDeleteFile.mockReset();
     mockDeleteFile.mockResolvedValue(undefined);
+    mockDiscardPendingRawEmail.mockReset();
+    mockDiscardPendingRawEmail.mockResolvedValue(undefined);
     mockFindAlias.mockReset();
     mockFindAlias.mockResolvedValue({
       id: "uuid-1",
@@ -955,15 +960,11 @@ describe("POST /inbound/raw", () => {
       expect(res.json()).toEqual(
         policy.rawStatus === 202 ? { status: "accepted" } : { error: "rejected" },
       );
-      const deleted = policy.deleteLive ? 1 : 0;
-      expect(mockDeleteFile).toHaveBeenCalledTimes(deleted);
-      expect(mockDeletePendingRawEmailMeta).toHaveBeenCalledTimes(deleted);
-      if (policy.deleteLive) {
-        // The .eml goes first: a stale .pending.json alone is harmless.
-        expect(mockDeleteFile.mock.invocationCallOrder[0]).toBeLessThan(
-          mockDeletePendingRawEmailMeta.mock.invocationCallOrder[0] ?? 0,
-        );
-      }
+      // A dropped mail goes through the ordered discard (.eml first; pinned
+      // in disk.test.ts); a kept one keeps both files for recovery.
+      expect(mockDiscardPendingRawEmail).toHaveBeenCalledTimes(policy.deleteLive ? 1 : 0);
+      expect(mockDeleteFile).not.toHaveBeenCalled();
+      expect(mockDeletePendingRawEmailMeta).not.toHaveBeenCalled();
       expect(mockDeliverQueuedEmail).not.toHaveBeenCalled();
       const metrics = await metricsRegistry.metrics();
       expect(
@@ -983,13 +984,12 @@ describe("POST /inbound/raw", () => {
       queued: false,
       result: { ok: false, reason: "duplicate" },
     });
-    mockDeleteFile.mockRejectedValueOnce(new Error("EIO"));
-    mockDeletePendingRawEmailMeta.mockRejectedValueOnce(new Error("EIO"));
+    mockDiscardPendingRawEmail.mockRejectedValueOnce(new Error("EIO"));
 
     const res = await postRaw(RAW);
 
     expect(res.statusCode).toBe(202);
-    expect(mockDeletePendingRawEmailMeta).toHaveBeenCalledOnce();
+    expect(mockDiscardPendingRawEmail).toHaveBeenCalledOnce();
   });
 
   it("notifies a queue quota rejection with the queue's owner and month, without counting", async () => {
@@ -1095,8 +1095,7 @@ describe("POST /inbound/raw", () => {
 
       expect(res.statusCode).toBe(403);
       expect(res.json()).toEqual({ error: "rejected" });
-      expect(mockDeleteFile).toHaveBeenCalledOnce();
-      expect(mockDeletePendingRawEmailMeta).toHaveBeenCalledOnce();
+      expect(mockDiscardPendingRawEmail).toHaveBeenCalledOnce();
       expect(mockDeliverQueuedEmail).not.toHaveBeenCalled();
       // Only a rule mismatch tells the owner; an authentication failure does not.
       if (reason === "sender_not_allowed") {
