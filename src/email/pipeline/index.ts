@@ -9,6 +9,7 @@ import type { Api } from "grammy";
 import { queueInboundEmail } from "../inboundAdmission/queue.js";
 import { deliverQueuedEmail } from "./deliver.js";
 import type { Db, PipelineInput, PipelineResult } from "./types.js";
+import type { DeliverySettings } from "../deliverySettings.js";
 
 export type {
   Db,
@@ -20,6 +21,7 @@ export type {
 } from "./types.js";
 export { queueInboundEmail } from "../inboundAdmission/queue.js";
 export { deliverQueuedEmail } from "./deliver.js";
+export type { DeliverySettings } from "../deliverySettings.js";
 
 /**
  * Full synchronous pipeline: queue + deliver in one call.
@@ -29,10 +31,11 @@ export async function processInboundEmail(
   db: Db,
   api: Api | null,
   input: PipelineInput,
+  settings: DeliverySettings,
 ): Promise<PipelineResult> {
   const queued = await queueInboundEmail(db, input);
   if (!queued.queued) {
     return queued.result;
   }
-  return deliverQueuedEmail(db, api, queued.job);
+  return deliverQueuedEmail(db, api, queued.job, settings);
 }

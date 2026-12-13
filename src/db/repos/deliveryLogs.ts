@@ -196,14 +196,50 @@ export async function resetDeliveryLogAfterError(db: Db, id: string): Promise<vo
 }
 
 /**
- * Marks a delivery log as "processing" and stamps processing_started_at, so the
- * retry worker can tell an in-progress delivery from a stranded one.
+ * Marks a queued (`received`) delivery log as "processing" and stamps
+ * processing_started_at, so the retry worker can tell an in-progress delivery
+ * from a stranded one. The stamp also records that the attachments were
+ * prepared (see `readDeliveryLogPreparation`). False when the log is no
+ * longer `received`: the retry worker claimed it (or already delivered it),
+ * and the first attempt must not take it back.
  */
-export async function markDeliveryLogProcessing(db: Db, id: string): Promise<void> {
-  await db
+export async function markDeliveryLogProcessing(db: Db, id: string): Promise<boolean> {
+  const rows = await db
     .update(deliveryLogs)
     .set({ finalStatus: "processing", processingStartedAt: new Date() })
+    .where(and(eq(deliveryLogs.id, id), eq(deliveryLogs.finalStatus, "received")))
+    .returning({ id: deliveryLogs.id });
+  return rows.length > 0;
+}
+
+/**
+ * Stamps processing_started_at without touching the status: the retry
+ * worker's first preparation of a log the first attempt never prepared keeps
+ * its `retrying` claim (cleanup's raw-expiry close skips claimed logs).
+ */
+export async function markDeliveryLogPrepared(db: Db, id: string): Promise<void> {
+  await db
+    .update(deliveryLogs)
+    .set({ processingStartedAt: new Date() })
     .where(eq(deliveryLogs.id, id));
+}
+
+/**
+ * Whether a delivery's attachments were already prepared. Both preparation
+ * stamps (`markDeliveryLogProcessing`, `markDeliveryLogPrepared`) commit in
+ * the transaction that stores the attachments, and nothing clears the
+ * column, so a set processing_started_at means the attachment rows are
+ * final. Null when the log is gone (user erasure).
+ */
+export async function readDeliveryLogPreparation(
+  db: Db,
+  id: string,
+): Promise<{ prepared: boolean } | null> {
+  const [row] = await db
+    .select({ processingStartedAt: deliveryLogs.processingStartedAt })
+    .from(deliveryLogs)
+    .where(eq(deliveryLogs.id, id));
+  return row ? { prepared: row.processingStartedAt != null } : null;
 }
 
 /**

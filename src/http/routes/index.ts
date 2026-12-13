@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../../config.js";
+import type { DeliverySettings } from "../../email/deliverySettings.js";
 import { healthzRoute } from "./healthz.js";
 import { readyzRoute } from "./readyz.js";
 import { preflightRoute } from "./preflight.js";
@@ -11,14 +12,10 @@ import { metricsRoute } from "./metrics.js";
 
 export type RouteConfig = Pick<
   AppConfig,
-  | "publicBaseUrl"
-  | "attachmentDir"
-  | "attachmentTtlHours"
+  | keyof DeliverySettings
   | "rawEmailDir"
-  | "rawEmailTtlHours"
   | "maxSizeBytes"
   | "maxInflightDeliveries"
-  | "telegramRichMessagesEnabled"
   | "adminEnabled"
   | "adminSecret"
   | "adminSessionSecret"

@@ -55,16 +55,17 @@ export interface PhotoItem {
   kekKeyId: string | null;
 }
 
-export interface SendPhotosOptions {
+export interface SendPhotosOptions<T extends PhotoItem = PhotoItem> {
   chatId: bigint;
   threadId: bigint | null;
   replyToMessageId?: number;
-  photos: PhotoItem[];
+  photos: T[];
 }
 
-export interface SendPhotosResult {
+export interface SendPhotosResult<T extends PhotoItem = PhotoItem> {
   ok: boolean;
-  failedPhotos: PhotoItem[];
+  /** The caller's own items (same objects) that did not land. */
+  failedPhotos: T[];
   /**
    * Structured details of the first failure (a migrate failure takes
    * precedence — it aborts the batch); present whenever ok is false.
@@ -192,13 +193,13 @@ async function sendWithRetries(
   };
 }
 
-export async function sendTelegramPhotos(
+export async function sendTelegramPhotos<T extends PhotoItem>(
   api: Api,
-  opts: SendPhotosOptions,
-): Promise<SendPhotosResult> {
+  opts: SendPhotosOptions<T>,
+): Promise<SendPhotosResult<T>> {
   const log = getLogger();
   const chatId = Number(opts.chatId);
-  const failedPhotos: PhotoItem[] = [];
+  const failedPhotos: T[] = [];
   let failure: TelegramSendFailure | undefined;
   let abortedByMigrate = false;
 

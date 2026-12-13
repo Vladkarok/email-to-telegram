@@ -293,10 +293,6 @@ describe.skipIf(!hasTestDatabase)("inbound admission on Postgres", () => {
       localPart: "inbox",
       recipientDomain: DOMAIN,
       envelopeFrom: "bounce@sender.example.net",
-      publicBaseUrl: "https://mail.example.com",
-      attachmentDir: "/data/attachments",
-      attachmentTtlHours: 24,
-      rawEmailTtlHours: 24,
     };
   }
 

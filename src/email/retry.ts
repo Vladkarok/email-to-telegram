@@ -7,7 +7,8 @@ import { refundAcceptedEmail } from "../billing/usageRefund.js";
 import { notifyApproachingMonthlyLimit } from "../billing/quotaNotifier.js";
 import { parseEmail } from "./parser.js";
 import { cleanEmailBody } from "./cleaner.js";
-import { isImageContentType, isInlinePhoto } from "./imageTypes.js";
+import type { DeliverySettings } from "./deliverySettings.js";
+import { closeUnpreparedDeliveryLog, prepareDeliveryAttachments } from "./deliveryAttachments.js";
 import {
   findLogsNeedingRetry,
   claimDeliveryLogForRetry,
@@ -25,15 +26,13 @@ import {
   runDeliveryAttempt,
   sendFailureLogFields,
 } from "./deliveryAttempt.js";
-import { listAttachmentsByDeliveryLogId } from "../db/repos/attachments.js";
-import { createAttachmentLink } from "../db/repos/attachmentLinks.js";
 import {
   readRawEmail,
   listPendingRawEmails,
   deletePendingRawEmailMeta,
-  deleteFile,
+  discardPendingRawEmail,
+  isMissingFileError,
 } from "../storage/disk.js";
-import { generateDownloadToken } from "../utils/tokens.js";
 import { getLogger } from "../utils/logger.js";
 import { pipelineTracker } from "../utils/inFlight.js";
 import {
@@ -61,27 +60,18 @@ const PROCESSING_STALE_MS = 10 * 60 * 1000;
 // the loser's duplicate branch deletes the raw file the winner points to.
 const PENDING_RAW_MIN_AGE_MS = 2 * 60 * 1000;
 
+export interface RetryWorkerOptions {
+  settings: DeliverySettings;
+  /** Where pending raw emails are recovered from; recovery is skipped without it. */
+  rawEmailDir?: string;
+  /** Checked before each claim, each pending file and each queueing; true ends the run there. */
+  shouldStop?: () => boolean;
+}
+
 export async function runRetryWorker(
   db: Db,
   api: Api | null,
-  {
-    attachmentTtlHours = 24,
-    rawEmailTtlHours = 24,
-    publicBaseUrl = "",
-    attachmentDir = "",
-    rawEmailDir,
-    telegramRichMessagesEnabled = true,
-    shouldStop = () => false,
-  }: {
-    attachmentTtlHours?: number;
-    rawEmailTtlHours?: number;
-    publicBaseUrl?: string;
-    attachmentDir?: string;
-    rawEmailDir?: string;
-    telegramRichMessagesEnabled?: boolean;
-    /** Checked before each claim, each pending file and each queueing; true ends the run there. */
-    shouldStop?: () => boolean;
-  } = {},
+  { settings, rawEmailDir, shouldStop = () => false }: RetryWorkerOptions,
 ): Promise<void> {
   if (!api) return;
 
@@ -97,15 +87,7 @@ export async function runRetryWorker(
   }
 
   if (rawEmailDir) {
-    await recoverPendingRawEmails(db, api, {
-      attachmentDir,
-      attachmentTtlHours,
-      rawEmailTtlHours,
-      publicBaseUrl,
-      rawEmailDir,
-      telegramRichMessagesEnabled,
-      shouldStop,
-    });
+    await recoverPendingRawEmails(db, api, { settings, rawEmailDir, shouldStop });
   }
 
   const now = Date.now();
@@ -131,12 +113,7 @@ export async function runRetryWorker(
 
     try {
       await pipelineTracker.runFor(deliveryLog.id, () =>
-        retryDelivery(db, api, deliveryLog, {
-          attachmentTtlHours,
-          rawEmailTtlHours,
-          publicBaseUrl,
-          telegramRichMessagesEnabled,
-        }),
+        retryDelivery(db, api, deliveryLog, settings),
       );
     } catch (err: unknown) {
       log.error({ err, deliveryLogId: deliveryLog.id }, "retry worker: unexpected error");
@@ -198,15 +175,7 @@ export function createRetryRunner(run: (shouldStop: () => boolean) => Promise<vo
 async function recoverPendingRawEmails(
   db: Db,
   api: Api,
-  opts: {
-    attachmentTtlHours: number;
-    rawEmailTtlHours: number;
-    publicBaseUrl: string;
-    attachmentDir: string;
-    rawEmailDir: string;
-    telegramRichMessagesEnabled: boolean;
-    shouldStop: () => boolean;
-  },
+  opts: { settings: DeliverySettings; rawEmailDir: string; shouldStop: () => boolean },
 ): Promise<void> {
   const log = getLogger();
   const pendingRawEmails = await listPendingRawEmails(opts.rawEmailDir);
@@ -215,6 +184,17 @@ async function recoverPendingRawEmails(
     if (opts.shouldStop()) {
       log.info("retry worker: stopping before the next pending raw email");
       return;
+    }
+    // An earlier discard of this rejected mail failed to unlink the .eml:
+    // retry the discard only, never admit (and charge) it again.
+    if (pendingEmail.discardOnly === true) {
+      await discardPendingRawEmail(pendingEmail.rawEmailPath).catch((err: unknown) => {
+        log.warn(
+          { err, rawEmailPath: pendingEmail.rawEmailPath },
+          "retry worker: failed to delete rejected raw email",
+        );
+      });
+      continue;
     }
     // An unreadable timestamp counts as old, so such mail is never stranded.
     const createdAtMs = Date.parse(pendingEmail.createdAt);
@@ -234,7 +214,7 @@ async function recoverPendingRawEmails(
           rawEmailKekKeyId: pendingEmail.rawEmailKekKeyId ?? null,
         });
       } catch (err: unknown) {
-        if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        if (isMissingFileError(err)) {
           await deletePendingRawEmailMeta(pendingEmail.rawEmailPath);
           continue;
         }
@@ -260,17 +240,13 @@ async function recoverPendingRawEmails(
           kekKeyId: pendingEmail.rawEmailKekKeyId ?? null,
           encryptedAt: null,
         },
-        publicBaseUrl: opts.publicBaseUrl,
-        attachmentDir: opts.attachmentDir,
-        attachmentTtlHours: opts.attachmentTtlHours,
-        rawEmailTtlHours: opts.rawEmailTtlHours,
-        telegramRichMessagesEnabled: opts.telegramRichMessagesEnabled,
       });
 
       if (!queued.queued) {
         if (rejectionPolicy(queued.result.reason).deleteInRecovery) {
-          await deletePendingRawEmailMeta(pendingEmail.rawEmailPath);
-          await deleteFile(pendingEmail.rawEmailPath).catch((err: unknown) => {
+          // .eml first; a failure keeps the pending metadata, marked
+          // discard-only, for the next run.
+          await discardPendingRawEmail(pendingEmail.rawEmailPath).catch((err: unknown) => {
             log.warn(
               { err, rawEmailPath: pendingEmail.rawEmailPath },
               "retry worker: failed to delete rejected raw email",
@@ -302,7 +278,7 @@ async function recoverPendingRawEmails(
       }
 
       await pipelineTracker.runFor(queued.job.deliveryLog.id, () =>
-        deliverQueuedEmail(db, api, queued.job),
+        deliverQueuedEmail(db, api, queued.job, opts.settings),
       );
     } catch (err: unknown) {
       log.error(
@@ -326,12 +302,7 @@ async function retryDelivery(
     rawEmailWrappedDek: string | null;
     rawEmailKekKeyId: string | null;
   },
-  opts: {
-    attachmentTtlHours: number;
-    rawEmailTtlHours: number;
-    publicBaseUrl: string;
-    telegramRichMessagesEnabled: boolean;
-  },
+  settings: DeliverySettings,
 ): Promise<void> {
   const log = getLogger();
 
@@ -339,9 +310,7 @@ async function retryDelivery(
   // acceptance path took: the user never received this email, so it must not
   // count against their plan. Counted only when this close ended the log:
   // a log another writer already closed was counted there.
-  const closePermanentlyFailed = async (): Promise<void> => {
-    const closed = await closeDeliveryLogPermanentlyFailed(db, deliveryLog.id);
-    if (!closed) return;
+  const afterClosedPermanentlyFailed = async (): Promise<void> => {
     recordRetryAttempt("permanently_failed");
     recordDeliveryLost("retry");
     await refundAcceptedEmail(db, {
@@ -349,6 +318,11 @@ async function retryDelivery(
       userId: deliveryLog.userId,
       receivedAt: deliveryLog.receivedAt,
     });
+  };
+  const closePermanentlyFailed = async (): Promise<void> => {
+    const closed = await closeDeliveryLogPermanentlyFailed(db, deliveryLog.id);
+    if (!closed) return;
+    await afterClosedPermanentlyFailed();
   };
 
   if (!deliveryLog.rawEmailPath) {
@@ -381,12 +355,19 @@ async function retryDelivery(
       { deliveryLogId: deliveryLog.id, aliasStatus: attemptRoute.aliasStatus ?? undefined },
       "retry worker: alias unavailable, giving up",
     );
-    await closePermanentlyFailed();
+    const released = await closeUnavailableUnpreparedLog(db, deliveryLog, settings.attachmentDir);
+    if (released.handled) {
+      if (released.closed) await afterClosedPermanentlyFailed();
+    } else {
+      await closePermanentlyFailed();
+    }
     return;
   }
   const { alias, route } = attemptRoute;
 
-  // Re-read and re-parse raw email
+  // Re-read and re-parse raw email. Only a missing file is a lost mail; any
+  // other read error (EIO, a failed decrypt) may pass, so it propagates and
+  // the worker resets the log to `failed` for the next cycle.
   let rawEmail: Buffer;
   try {
     rawEmail = await readRawEmail(deliveryLog.rawEmailPath, {
@@ -395,68 +376,50 @@ async function retryDelivery(
       rawEmailKekKeyId: deliveryLog.rawEmailKekKeyId,
     });
   } catch (err: unknown) {
+    if (!isMissingFileError(err)) throw err;
     log.error({ err, deliveryLogId: deliveryLog.id }, "retry worker: raw email file missing");
     await closePermanentlyFailed();
     return;
   }
 
   const parsed = await parseEmail(rawEmail, rawEmail.length);
+  const privacyMode = alias.privacyModeEnabled ?? false;
+
+  // Stores the attachments if the first attempt never did (it was deferred
+  // over the in-flight cap, or the process died after the 202); otherwise
+  // reuses the stored rows.
+  const prepared = await prepareDeliveryAttachments(db, {
+    path: "retry",
+    log,
+    deliveryLogId: deliveryLog.id,
+    aliasId: alias.id,
+    ownerId: deliveryLog.userId ?? alias.createdBy,
+    privacyMode,
+    attachments: parsed.attachments,
+    settings,
+  });
+  if (!prepared.ok) {
+    log.warn({ deliveryLogId: deliveryLog.id }, "retry worker: alias unavailable, giving up");
+    if (prepared.reason === "user_deleted" && prepared.closed) {
+      await afterClosedPermanentlyFailed();
+    } else {
+      await closePermanentlyFailed();
+    }
+    return;
+  }
+
   if (parsed.textBody) {
     parsed.textBody = cleanEmailBody(parsed.textBody);
   }
-
-  const privacyMode = alias.privacyModeEnabled ?? false;
-  const storedAttachments = await listAttachmentsByDeliveryLogId(db, deliveryLog.id);
-  const attachmentLinks = privacyMode
-    ? []
-    : await Promise.all(
-        storedAttachments
-          .filter(
-            (attachment) => !isInlinePhoto(attachment.contentType ?? "", attachment.sizeBytes),
-          )
-          .map(async (attachment) => {
-            const { token, expiresAt } = generateDownloadToken(
-              attachment.id,
-              opts.attachmentTtlHours,
-            );
-            await createAttachmentLink(db, attachment.id, token, expiresAt);
-            return {
-              filename: attachment.originalFilename ?? "attachment",
-              sizeBytes: attachment.sizeBytes ?? 0,
-              url: `${opts.publicBaseUrl}/dl/${token}`,
-            };
-          }),
-      );
-  const imageAttachments = storedAttachments
-    .filter((attachment) => isInlinePhoto(attachment.contentType ?? "", attachment.sizeBytes))
-    .map((attachment) => ({
-      id: attachment.id,
-      storagePath: attachment.storagePath,
-      filename: attachment.originalFilename ?? "attachment",
-      encryptionMode: attachment.encryptionMode,
-      wrappedDek: attachment.wrappedDek,
-      kekKeyId: attachment.kekKeyId,
-    }));
-  // Failed photos are matched against every stored image row, not only the
-  // inline ones, with the same filename/size defaults as above.
-  const fallbackAttachments = storedAttachments
-    .filter((attachment) => isImageContentType(attachment.contentType ?? ""))
-    .map((attachment) => ({
-      attachmentId: attachment.id,
-      storagePath: attachment.storagePath,
-      filename: attachment.originalFilename ?? "attachment",
-      sizeBytes: attachment.sizeBytes ?? 0,
-    }));
-
   const rendered = await renderAttemptMessage(db, {
     privacyMode,
     renderMode: alias.renderMode,
     aliasFullAddress: alias.fullAddress,
     parsed,
-    attachmentLinks,
+    attachmentLinks: prepared.attachmentLinks,
     deliveryLog,
-    publicBaseUrl: opts.publicBaseUrl,
-    rawEmailTtlHours: opts.rawEmailTtlHours,
+    publicBaseUrl: settings.publicBaseUrl,
+    rawEmailTtlHours: settings.rawEmailTtlHours,
   });
 
   await runDeliveryAttempt(db, api, {
@@ -471,13 +434,12 @@ async function retryDelivery(
       parseMode: rendered.parseMode,
       richHtml: rendered.richHtml,
       richIneligibleReason: rendered.richIneligibleReason,
-      richMessagesEnabled: opts.telegramRichMessagesEnabled,
+      richMessagesEnabled: settings.telegramRichMessagesEnabled,
     },
     privacyMode,
-    photos: imageAttachments,
-    fallbackAttachments,
-    publicBaseUrl: opts.publicBaseUrl,
-    attachmentTtlHours: opts.attachmentTtlHours,
+    photos: prepared.photos,
+    publicBaseUrl: settings.publicBaseUrl,
+    attachmentTtlHours: settings.attachmentTtlHours,
     failedStatus: (disposition) => {
       const countedAfterSend =
         disposition === "retry_counted" ? countedFailures + 1 : countedFailures;
@@ -516,5 +478,48 @@ async function retryDelivery(
         );
       }
     },
+  });
+}
+
+/**
+ * Atomically closes an unprepared log whose alias is unavailable and releases
+ * its reserved attachment storage. Only a missing raw file (`ENOENT`) falls
+ * back to closing without releasing; transient read or DB errors propagate so
+ * the retry worker leaves the log retryable instead of leaking bytes.
+ */
+async function closeUnavailableUnpreparedLog(
+  db: Db,
+  deliveryLog: {
+    id: string;
+    userId: bigint | null;
+    rawEmailPath: string | null;
+    rawEmailEncryptionMode: string | null;
+    rawEmailWrappedDek: string | null;
+    rawEmailKekKeyId: string | null;
+  },
+  attachmentDir: string,
+): Promise<{ handled: boolean; closed: boolean }> {
+  if (deliveryLog.userId == null || !deliveryLog.rawEmailPath) {
+    return { handled: false, closed: false };
+  }
+  let rawEmail: Buffer;
+  try {
+    rawEmail = await readRawEmail(deliveryLog.rawEmailPath, {
+      rawEmailEncryptionMode: deliveryLog.rawEmailEncryptionMode,
+      rawEmailWrappedDek: deliveryLog.rawEmailWrappedDek,
+      rawEmailKekKeyId: deliveryLog.rawEmailKekKeyId,
+    });
+  } catch (err: unknown) {
+    if (isMissingFileError(err)) return { handled: false, closed: false };
+    throw err;
+  }
+  const parsed = await parseEmail(rawEmail, rawEmail.length);
+  if (parsed.attachments.length === 0) return { handled: false, closed: false };
+  return closeUnpreparedDeliveryLog(db, {
+    log: getLogger(),
+    deliveryLogId: deliveryLog.id,
+    ownerId: deliveryLog.userId,
+    attachments: parsed.attachments,
+    attachmentDir,
   });
 }

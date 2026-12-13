@@ -24,11 +24,13 @@ import {
   writeRawEmail,
   writePendingRawEmailMeta,
   deletePendingRawEmailMeta,
+  discardPendingRawEmail,
   deleteFile,
 } from "../../storage/disk.js";
 import { getLogger } from "../../utils/logger.js";
 import { pipelineTracker } from "../../utils/inFlight.js";
 import type { AppConfig } from "../../config.js";
+import { deliverySettingsFromConfig, type DeliverySettings } from "../../email/deliverySettings.js";
 import { recordDeliveryDeferred, recordRawInbound } from "../../observability/metrics.js";
 
 function rawEmailPath(rawEmailDir: string): string {
@@ -44,16 +46,10 @@ export function rawRoute(
   app: FastifyInstance,
   config: Pick<
     AppConfig,
-    | "publicBaseUrl"
-    | "attachmentDir"
-    | "attachmentTtlHours"
-    | "rawEmailDir"
-    | "rawEmailTtlHours"
-    | "maxSizeBytes"
-    | "maxInflightDeliveries"
-    | "telegramRichMessagesEnabled"
+    keyof DeliverySettings | "rawEmailDir" | "maxSizeBytes" | "maxInflightDeliveries"
   >,
 ): void {
+  const deliverySettings = deliverySettingsFromConfig(config);
   app.post(
     "/inbound/raw",
     {
@@ -196,29 +192,20 @@ export function rawRoute(
         envelopeFrom,
         correlationId: req.id,
         rawEmailEncryption: rawEmailStorage,
-        publicBaseUrl: config.publicBaseUrl,
-        attachmentDir: config.attachmentDir,
-        attachmentTtlHours: config.attachmentTtlHours,
-        rawEmailTtlHours: config.rawEmailTtlHours,
-        telegramRichMessagesEnabled: config.telegramRichMessagesEnabled,
       });
 
       const rejection = queued.queued ? null : rejectionPolicy(queued.result.reason);
       const isTerminalRejection = rejection?.deleteLive ?? false;
 
-      // For terminal rejections the email never reaches delivery_logs, so the
-      // raw .eml on disk has no lifecycle owner — delete it now. Delete the
-      // file *before* the pending metadata: if the process dies between the
-      // two, a stale .pending.json is harmless and recoverable, whereas an
-      // orphaned .eml (carrying message content) would be invisible to all
-      // cleanup paths.
       if (isTerminalRejection) {
-        await deleteFile(storedPath).catch((err: unknown) => {
+        // The email never reaches delivery_logs, so the raw .eml on disk has
+        // no lifecycle owner: discard it now (.eml first; a failure keeps the
+        // pending metadata, so recovery retries the discard).
+        await discardPendingRawEmail(storedPath).catch((err: unknown) => {
           getLogger().warn({ err, storedPath }, "failed to delete rejected raw email");
         });
-      }
-
-      if (queued.queued || isTerminalRejection) {
+      } else if (queued.queued) {
+        // The delivery log now owns the raw email; recovery must not.
         await deletePendingRawEmailMeta(storedPath).catch((err: unknown) => {
           getLogger().warn({ err, storedPath }, "failed to delete pending raw email metadata");
         });
@@ -309,7 +296,9 @@ export function rawRoute(
       }
 
       pipelineTracker
-        .runFor(queued.job.deliveryLog.id, () => deliverQueuedEmail(getDb(), getApi(), queued.job))
+        .runFor(queued.job.deliveryLog.id, () =>
+          deliverQueuedEmail(getDb(), getApi(), queued.job, deliverySettings),
+        )
         .catch((err: unknown) => {
           getLogger().error({ err, localPart }, "pipeline error");
         });

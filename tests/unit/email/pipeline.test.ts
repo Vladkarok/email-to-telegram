@@ -3,6 +3,7 @@ import {
   processInboundEmail,
   queueInboundEmail,
   deliverQueuedEmail,
+  type DeliverySettings,
 } from "../../../src/email/pipeline.js";
 import { insertDeliveryAttempt } from "../../../src/db/repos/deliveryAttempts.js";
 import { getPlanDefinition } from "../../../src/billing/plans.js";
@@ -20,6 +21,9 @@ const mockSettleLog = vi.fn();
 const mockReopenLog = vi.fn();
 const mockResetLog = vi.fn();
 const mockMarkProcessing = vi.fn();
+const mockMarkPrepared = vi.fn();
+const mockReadPreparation = vi.fn();
+const mockListAttachments = vi.fn();
 const mockCountRecentDeliveries = vi.fn();
 const mockCreateAttachment = vi.fn();
 const mockCreateAttachmentLink = vi.fn();
@@ -60,6 +64,8 @@ vi.mock("../../../src/db/repos/deliveryLogs.js", () => ({
   resetDeliveryLogAfterError: (...args: unknown[]): Promise<unknown> =>
     Promise.resolve(mockResetLog(...args)),
   markDeliveryLogProcessing: (...args: unknown[]): unknown => mockMarkProcessing(...args),
+  markDeliveryLogPrepared: (...args: unknown[]): unknown => mockMarkPrepared(...args),
+  readDeliveryLogPreparation: (...args: unknown[]): unknown => mockReadPreparation(...args),
   countRecentDeliveriesByAlias: (...args: unknown[]): unknown => mockCountRecentDeliveries(...args),
 }));
 vi.mock("../../../src/db/repos/deliveryAttempts.js", () => ({
@@ -83,6 +89,7 @@ vi.mock("../../../src/telegram/chatMigration.js", () => ({
 
 vi.mock("../../../src/db/repos/attachments.js", () => ({
   createAttachment: (...args: unknown[]): unknown => mockCreateAttachment(...args),
+  listAttachmentsByDeliveryLogId: (...args: unknown[]): unknown => mockListAttachments(...args),
 }));
 vi.mock("../../../src/db/repos/attachmentLinks.js", () => ({
   createAttachmentLink: (...args: unknown[]): unknown => mockCreateAttachmentLink(...args),
@@ -90,9 +97,11 @@ vi.mock("../../../src/db/repos/attachmentLinks.js", () => ({
 vi.mock("../../../src/db/repos/deliveryViewLinks.js", () => ({
   createDeliveryViewLink: (...args: unknown[]): unknown => mockCreateDeliveryViewLink(...args),
 }));
+const mockDeleteDir = vi.fn();
 vi.mock("../../../src/storage/disk.js", () => ({
   writeAttachment: (...args: unknown[]): unknown => mockWriteAttachment(...args),
   deleteFile: (...args: unknown[]): unknown => mockDeleteFile(...args),
+  deleteDir: (...args: unknown[]): unknown => mockDeleteDir(...args),
 }));
 const mockResolveInboundPlan = vi.fn();
 vi.mock("../../../src/billing/limits.js", async () => {
@@ -126,7 +135,7 @@ function simpleEmail() {
   return fixture("simple.eml");
 }
 
-const PIPELINE_CONFIG = {
+const PIPELINE_CONFIG: DeliverySettings = {
   publicBaseUrl: "https://mail.example.com",
   attachmentDir: "/tmp/att",
   attachmentTtlHours: 24,
@@ -200,7 +209,11 @@ describe("processInboundEmail", () => {
     mockDeleteFile.mockResolvedValue(undefined);
     mockUsageMonthForDate.mockReturnValue("2026-04");
     mockCountRecentDeliveries.mockResolvedValue(0);
-    mockCreateAttachment.mockResolvedValue({ id: "att-uuid-1" });
+    // createAttachment returns the inserted row.
+    mockCreateAttachment.mockImplementation((_db: unknown, row: object) => Promise.resolve(row));
+    mockReadPreparation.mockResolvedValue({ prepared: false });
+    mockMarkProcessing.mockResolvedValue(true);
+    mockDeleteDir.mockResolvedValue(undefined);
     mockCreateAttachmentLink.mockResolvedValue(undefined);
     mockCreateDeliveryViewLink.mockResolvedValue(undefined);
     mockWriteAttachment.mockResolvedValue({
@@ -221,8 +234,8 @@ describe("processInboundEmail", () => {
       {
         rawEmail: Buffer.from("From: a@one.example, b@two.example\r\nSubject: two\r\n\r\nbody"),
         localPart: "alerts",
-        ...PIPELINE_CONFIG,
       },
+      PIPELINE_CONFIG,
     );
     expect(result).toEqual({
       ok: false,
@@ -241,8 +254,8 @@ describe("processInboundEmail", () => {
       {
         rawEmail: Buffer.from("From: allowed@example.com\r\nSubject: spoof\r\n\r\nbody"),
         localPart: "alerts",
-        ...PIPELINE_CONFIG,
       },
+      PIPELINE_CONFIG,
     );
     expect(result).toEqual({ ok: true });
     expect(mockAuthenticateSender).toHaveBeenCalledWith(expect.any(Buffer), null);
@@ -268,7 +281,6 @@ describe("processInboundEmail", () => {
         rawEmail: simpleEmail(),
         localPart: "alerts",
         envelopeFrom: "sender@example.com",
-        ...PIPELINE_CONFIG,
       });
 
       expect(result).toMatchObject({ queued: false, result: { reason: "rate_limited" } });
@@ -304,7 +316,6 @@ describe("processInboundEmail", () => {
           rawEmail: simpleEmail(),
           localPart: "alerts",
           envelopeFrom: "sender@example.com",
-          ...PIPELINE_CONFIG,
         });
 
         expect(order).toEqual(["lock", "lock", "resolve"]);
@@ -323,13 +334,17 @@ describe("processInboundEmail", () => {
     mockCreateLog.mockResolvedValue({ id: "log-uuid-audit" });
     mockSettleLog.mockResolvedValue(undefined);
 
-    await processInboundEmail(fakeDb() as Parameters<typeof processInboundEmail>[0], null, {
-      rawEmail: simpleEmail(),
-      rawEmailPath: "/data/rawemails/2026-01-01/test.eml",
-      localPart: "alerts",
-      envelopeFrom: "real-sender@sender.example.com",
-      ...PIPELINE_CONFIG,
-    });
+    await processInboundEmail(
+      fakeDb() as Parameters<typeof processInboundEmail>[0],
+      null,
+      {
+        rawEmail: simpleEmail(),
+        rawEmailPath: "/data/rawemails/2026-01-01/test.eml",
+        localPart: "alerts",
+        envelopeFrom: "real-sender@sender.example.com",
+      },
+      PIPELINE_CONFIG,
+    );
 
     expect(mockCreateLog).toHaveBeenCalledWith(
       expect.anything(),
@@ -347,12 +362,16 @@ describe("processInboundEmail", () => {
     mockCreateLog.mockResolvedValue({ id: "log-dedup-enabled" });
     mockSettleLog.mockResolvedValue(undefined);
 
-    await processInboundEmail(fakeDb() as Parameters<typeof processInboundEmail>[0], null, {
-      rawEmail: simpleEmail(),
-      localPart: "alerts",
-      envelopeFrom: "sender@example.com",
-      ...PIPELINE_CONFIG,
-    });
+    await processInboundEmail(
+      fakeDb() as Parameters<typeof processInboundEmail>[0],
+      null,
+      {
+        rawEmail: simpleEmail(),
+        localPart: "alerts",
+        envelopeFrom: "sender@example.com",
+      },
+      PIPELINE_CONFIG,
+    );
 
     expect(mockIsDuplicate).toHaveBeenCalledWith(
       expect.anything(),
@@ -377,8 +396,8 @@ describe("processInboundEmail", () => {
         rawEmail: simpleEmail(),
         localPart: "alerts",
         envelopeFrom: "sender@example.com",
-        ...PIPELINE_CONFIG,
       },
+      PIPELINE_CONFIG,
     );
     expect(result).toEqual({ ok: true });
   });
@@ -398,8 +417,8 @@ describe("processInboundEmail", () => {
         rawEmail: simpleEmail(),
         localPart: "alerts",
         envelopeFrom: "sender@example.com",
-        ...PIPELINE_CONFIG,
       },
+      PIPELINE_CONFIG,
     );
     expect(result).toEqual({ ok: true });
     expect(vi.mocked(insertDeliveryAttempt)).toHaveBeenCalledWith(
@@ -434,8 +453,8 @@ describe("processInboundEmail", () => {
         rawEmail: fixture("quoted-reply.eml"),
         localPart: "alerts",
         envelopeFrom: "colleague@example.com",
-        ...PIPELINE_CONFIG,
       },
+      PIPELINE_CONFIG,
     );
 
     expect(result).toEqual({ ok: true });
@@ -459,8 +478,8 @@ describe("processInboundEmail", () => {
         rawEmail: simpleEmail(),
         localPart: "alerts",
         envelopeFrom: "sender@example.com",
-        ...PIPELINE_CONFIG,
       },
+      PIPELINE_CONFIG,
     );
     expect(result).toEqual({ ok: false, reason: "send_failed" });
     expect(mockSettleLog).toHaveBeenCalledWith(expect.anything(), "log-uuid-3", "failed");
@@ -485,8 +504,8 @@ describe("processInboundEmail", () => {
           rawEmail: fixture(name),
           localPart: "alerts",
           envelopeFrom,
-          ...PIPELINE_CONFIG,
         },
+        PIPELINE_CONFIG,
       );
     }
 
@@ -560,7 +579,6 @@ describe("queueInboundEmail", () => {
       rawEmailPath: "/data/rawemails/test.eml",
       localPart: "alerts",
       envelopeFrom: "sender@example.com",
-      ...PIPELINE_CONFIG,
     });
 
     expect(result).toEqual({ queued: false, result: { ok: false, reason: "duplicate" } });
@@ -576,7 +594,11 @@ describe("deliverQueuedEmail", () => {
     mockFindAliasById.mockResolvedValue(activeAlias);
     mockDeleteFile.mockResolvedValue(undefined);
     mockDecrementOrganizationStorageUsage.mockResolvedValue(undefined);
-    mockCreateAttachment.mockResolvedValue({ id: "att-uuid-1" });
+    // createAttachment returns the inserted row.
+    mockCreateAttachment.mockImplementation((_db: unknown, row: object) => Promise.resolve(row));
+    mockReadPreparation.mockResolvedValue({ prepared: false });
+    mockMarkProcessing.mockResolvedValue(true);
+    mockDeleteDir.mockResolvedValue(undefined);
     mockCreateAttachmentLink.mockResolvedValue(undefined);
     mockCreateDeliveryViewLink.mockResolvedValue(undefined);
     mockRepairChatMigration.mockResolvedValue({ aliasCount: 1 });
@@ -615,8 +637,8 @@ describe("deliverQueuedEmail", () => {
           },
           deliveryLog: { id: "log-failed" } as never,
           envelopeFrom: "sender@example.com",
-          ...PIPELINE_CONFIG,
         },
+        PIPELINE_CONFIG,
       ),
     ).rejects.toThrow("telegram exploded");
 
@@ -648,8 +670,8 @@ describe("deliverQueuedEmail", () => {
         },
         deliveryLog: { id: "log-deleted" } as never,
         envelopeFrom: "sender@example.com",
-        ...PIPELINE_CONFIG,
       },
+      PIPELINE_CONFIG,
     );
 
     expect(result).toEqual({ ok: false, reason: "user_deleted" });
@@ -658,6 +680,55 @@ describe("deliverQueuedEmail", () => {
     expect(mockMarkProcessing).not.toHaveBeenCalled();
     expect(mockSettleLog).not.toHaveBeenCalled();
   });
+
+  it.each(["retrying", "delivered"])(
+    "leaves a log the retry worker already moved to %s alone: no send, no reset, no storage",
+    async () => {
+      // The guarded markDeliveryLogProcessing finds the log no longer `received`.
+      mockMarkProcessing.mockResolvedValue(false);
+
+      const result = await deliverQueuedEmail(
+        fakeDb() as never,
+        {} as Parameters<typeof processInboundEmail>[1],
+        {
+          alias: activeAlias as never,
+          parsed: {
+            messageId: "<id@test>",
+            subject: "Hi",
+            envelopeFrom: "sender@example.com",
+            headerFrom: "Sender <sender@example.com>",
+            headerFromDisplay: "Sender <sender@example.com>",
+            headerFromEmail: "sender@example.com",
+            headerFromDomain: "example.com",
+            textBody: "hello",
+            htmlBody: null,
+            bodySha256: "hash",
+            attachments: [
+              {
+                filename: "report.pdf",
+                contentType: "application/pdf",
+                sizeBytes: 3,
+                sha256: "abc",
+                content: Buffer.from("pdf"),
+              },
+            ],
+            rawSizeBytes: 5,
+          },
+          deliveryLog: { id: "log-claimed" } as never,
+          envelopeFrom: "sender@example.com",
+        },
+        PIPELINE_CONFIG,
+      );
+
+      expect(result).toEqual({ ok: true });
+      expect(mockMarkProcessing).toHaveBeenCalledWith(expect.anything(), "log-claimed");
+      expect(mockWriteAttachment).not.toHaveBeenCalled();
+      expect(mockCreateAttachment).not.toHaveBeenCalled();
+      expect(mockSendTelegram).not.toHaveBeenCalled();
+      expect(mockSettleLog).not.toHaveBeenCalled();
+      expect(mockResetLog).not.toHaveBeenCalled();
+    },
+  );
 
   it("delivers the whole attempt to the route from the fresh pre-send read (move after queue)", async () => {
     // The queued job still carries the old chat (100n); the alias was moved
@@ -686,8 +757,8 @@ describe("deliverQueuedEmail", () => {
         },
         deliveryLog: { id: "log-moved" } as never,
         envelopeFrom: "sender@example.com",
-        ...PIPELINE_CONFIG,
       },
+      PIPELINE_CONFIG,
     );
 
     expect(mockSendTelegram).toHaveBeenCalledWith(
@@ -724,8 +795,8 @@ describe("deliverQueuedEmail", () => {
         },
         deliveryLog: { id: "log-markdown" } as never,
         envelopeFrom: "sender@example.com",
-        ...PIPELINE_CONFIG,
       },
+      PIPELINE_CONFIG,
     );
 
     const [, opts] = mockSendTelegram.mock.calls[0] as [
@@ -763,8 +834,8 @@ describe("deliverQueuedEmail", () => {
         },
         deliveryLog: { id: "log-over-limit" } as never,
         envelopeFrom: "sender@example.com",
-        ...PIPELINE_CONFIG,
       },
+      PIPELINE_CONFIG,
     );
 
     const [, opts] = mockSendTelegram.mock.calls[0] as [
@@ -821,10 +892,8 @@ describe("deliverQueuedEmail", () => {
           receivedAt,
         } as never,
         envelopeFrom: "sender@example.com",
-        ...PIPELINE_CONFIG,
-        attachmentTtlHours: 12,
-        rawEmailTtlHours: 72,
       },
+      { ...PIPELINE_CONFIG, attachmentTtlHours: 12, rawEmailTtlHours: 72 },
     );
 
     expect(result).toEqual({ ok: true });
@@ -882,8 +951,8 @@ describe("deliverQueuedEmail", () => {
         },
         deliveryLog: { id: "log-photo-fallback" } as never,
         envelopeFrom: "sender@example.com",
-        ...PIPELINE_CONFIG,
       },
+      PIPELINE_CONFIG,
     );
 
     expect(result).toEqual({ ok: true });
@@ -937,8 +1006,8 @@ describe("deliverQueuedEmail", () => {
         },
         deliveryLog: { id: "log-photo-migrate" } as never,
         envelopeFrom: "sender@example.com",
-        ...PIPELINE_CONFIG,
       },
+      PIPELINE_CONFIG,
     );
 
     expect(result).toEqual({ ok: false, reason: "chat_migrated" });
@@ -984,8 +1053,8 @@ describe("deliverQueuedEmail", () => {
         },
         deliveryLog: { id: "log-attachment-fail" } as never,
         envelopeFrom: "sender@example.com",
-        ...PIPELINE_CONFIG,
       },
+      PIPELINE_CONFIG,
     );
 
     expect(mockDeleteFile).toHaveBeenCalled();
@@ -1030,8 +1099,8 @@ describe("deliverQueuedEmail", () => {
         },
         deliveryLog: { id: "log-attachment-rollback-fail" } as never,
         envelopeFrom: "sender@example.com",
-        ...PIPELINE_CONFIG,
       },
+      PIPELINE_CONFIG,
     );
 
     expect(mockDecrementOrganizationStorageUsage).not.toHaveBeenCalled();
@@ -1076,8 +1145,8 @@ describe("deliverQueuedEmail", () => {
         },
         deliveryLog: { id: "log-attachment-link-fail" } as never,
         envelopeFrom: "sender@example.com",
-        ...PIPELINE_CONFIG,
       },
+      PIPELINE_CONFIG,
     );
 
     expect(mockDeleteFile).not.toHaveBeenCalled();
@@ -1122,8 +1191,8 @@ describe("deliverQueuedEmail", () => {
         },
         deliveryLog: { id: "log-encrypted" } as never,
         envelopeFrom: "sender@example.com",
-        ...PIPELINE_CONFIG,
       },
+      PIPELINE_CONFIG,
     );
 
     expect(mockCreateAttachment).toHaveBeenCalledWith(
@@ -1159,7 +1228,6 @@ describe("deliverQueuedEmail", () => {
       },
       deliveryLog: deliveryLog as never,
       envelopeFrom: "sender@example.com",
-      ...PIPELINE_CONFIG,
     });
 
     const initialLatency = async (): Promise<{ count: number; sum: number }> => {
@@ -1183,6 +1251,7 @@ describe("deliverQueuedEmail", () => {
         fakeDb() as Parameters<typeof processInboundEmail>[0],
         {} as Parameters<typeof processInboundEmail>[1],
         latencyJob({ id: "log-latency-no-received-at" }),
+        PIPELINE_CONFIG,
       );
 
       expect(result).toEqual({ ok: true });
@@ -1210,6 +1279,7 @@ describe("deliverQueuedEmail", () => {
         fakeDb() as Parameters<typeof processInboundEmail>[0],
         {} as Parameters<typeof processInboundEmail>[1],
         latencyJob({ id: "log-latency", receivedAt: new Date(Date.now() - 90_000) }),
+        PIPELINE_CONFIG,
       );
 
       expect(result).toEqual({ ok: true });
@@ -1234,6 +1304,7 @@ describe("deliverQueuedEmail", () => {
         fakeDb() as Parameters<typeof processInboundEmail>[0],
         {} as Parameters<typeof processInboundEmail>[1],
         latencyJob({ id: "log-lost-blocked", receivedAt: new Date() }),
+        PIPELINE_CONFIG,
       );
 
       expect(result).toEqual({ ok: false, reason: "send_failed" });
@@ -1265,6 +1336,7 @@ describe("deliverQueuedEmail", () => {
         fakeDb() as Parameters<typeof processInboundEmail>[0],
         {} as Parameters<typeof processInboundEmail>[1],
         latencyJob({ id: "log-counted", userId: 1n, receivedAt: new Date() }),
+        PIPELINE_CONFIG,
       );
 
       expect(result).toEqual({ ok: false, reason: "send_failed" });

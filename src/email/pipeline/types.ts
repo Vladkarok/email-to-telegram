@@ -27,18 +27,8 @@ export interface PipelineInput {
    * the email body. When present it takes precedence over the From: header parsed from MIME.
    */
   envelopeFrom?: string;
-  /** Public base URL for building attachment download links, e.g. https://mail.example.com */
-  publicBaseUrl: string;
   /** Encryption metadata for the persisted raw email file, if one exists. */
   rawEmailEncryption?: StorageEncryptionMetadata;
-  /** Directory where attachment files are stored */
-  attachmentDir: string;
-  /** Attachment download link TTL in hours */
-  attachmentTtlHours: number;
-  /** Raw email retention window in hours; privacy-mode links must not outlive it. */
-  rawEmailTtlHours: number;
-  /** Runtime switch for Telegram Rich Messages. Defaults to true for internal callers. */
-  telegramRichMessagesEnabled?: boolean;
 }
 
 export interface PipelineResult {
@@ -76,11 +66,6 @@ export interface QueuedInboundEmail {
   parsed: Awaited<ReturnType<typeof parseEmail>>;
   deliveryLog: DeliveryLog;
   envelopeFrom: string | null;
-  publicBaseUrl: string;
-  attachmentDir: string;
-  attachmentTtlHours: number;
-  rawEmailTtlHours: number;
-  telegramRichMessagesEnabled: boolean;
   correlationId?: string;
 }
 

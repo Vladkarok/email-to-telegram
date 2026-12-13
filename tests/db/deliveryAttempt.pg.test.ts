@@ -18,7 +18,8 @@ import {
 } from "../helpers/deliveryFixtures.js";
 import { setLogger } from "../../src/utils/logger.js";
 import { metricsRegistry, resetMetricsForTests } from "../../src/observability/metrics.js";
-import type { PhotoItem, SendResult, SendPhotosResult } from "../../src/telegram/sender.js";
+import type { SendResult, SendPhotosResult } from "../../src/telegram/sender.js";
+import type { DeliveryPhoto } from "../../src/email/deliveryAttachments.js";
 import { describeSendError, type TelegramSendFailure } from "../../src/telegram/errorClassifier.js";
 
 const mockSendTelegramMessage = vi.fn<(...args: unknown[]) => Promise<SendResult>>();
@@ -179,7 +180,6 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
       message: { text: "hello", parseMode: undefined, richMessagesEnabled: true },
       privacyMode: false,
       photos: [],
-      fallbackAttachments: [],
       publicBaseUrl: BASE_URL,
       attachmentTtlHours: 24,
       failedStatus: (disposition) =>
@@ -188,7 +188,7 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
     });
   }
 
-  function photoItem(row: schema.Attachment): PhotoItem {
+  function photoItem(row: schema.Attachment): DeliveryPhoto {
     return {
       id: row.id,
       storagePath: row.storagePath,
@@ -196,19 +196,12 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
       encryptionMode: row.encryptionMode,
       wrappedDek: row.wrappedDek,
       kekKeyId: row.kekKeyId,
+      sizeBytes: row.sizeBytes ?? 0,
     };
   }
 
   function photoInputs(rows: schema.Attachment[]): Partial<AttemptInput> {
-    return {
-      photos: rows.map(photoItem),
-      fallbackAttachments: rows.map((row) => ({
-        attachmentId: row.id,
-        storagePath: row.storagePath,
-        filename: row.originalFilename ?? "attachment",
-        sizeBytes: row.sizeBytes ?? 0,
-      })),
-    };
+    return { photos: rows.map(photoItem) };
   }
 
   async function attemptRows(): Promise<schema.DeliveryAttempt[]> {

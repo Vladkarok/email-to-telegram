@@ -1,5 +1,6 @@
 import { loadConfig, type AppConfig } from "../config.js";
 import { applyPlanLimitOverrides } from "../billing/plans.js";
+import { deliverySettingsFromConfig, type DeliverySettings } from "../email/deliverySettings.js";
 
 /**
  * Loads config and makes PLAN_LIMITS effective in the same step, so nothing
@@ -28,29 +29,7 @@ export function nextPollingStartOptions(_isInitialPollingStart: boolean): {
 }
 
 export function buildRetryWorkerOptions(
-  config: Pick<
-    AppConfig,
-    | "attachmentDir"
-    | "attachmentTtlHours"
-    | "publicBaseUrl"
-    | "rawEmailDir"
-    | "rawEmailTtlHours"
-    | "telegramRichMessagesEnabled"
-  >,
-): {
-  attachmentDir: string;
-  attachmentTtlHours: number;
-  publicBaseUrl: string;
-  rawEmailDir: string;
-  rawEmailTtlHours: number;
-  telegramRichMessagesEnabled: boolean;
-} {
-  return {
-    attachmentDir: config.attachmentDir,
-    attachmentTtlHours: config.attachmentTtlHours,
-    publicBaseUrl: config.publicBaseUrl,
-    rawEmailDir: config.rawEmailDir,
-    rawEmailTtlHours: config.rawEmailTtlHours,
-    telegramRichMessagesEnabled: config.telegramRichMessagesEnabled,
-  };
+  config: Pick<AppConfig, keyof DeliverySettings | "rawEmailDir">,
+): { settings: DeliverySettings; rawEmailDir: string } {
+  return { settings: deliverySettingsFromConfig(config), rawEmailDir: config.rawEmailDir };
 }

@@ -44,6 +44,7 @@ vi.mock("../../../src/storage/disk.js", () => ({
   writePendingRawEmailMeta: vi.fn().mockResolvedValue(undefined),
   deletePendingRawEmailMeta: vi.fn().mockResolvedValue(undefined),
   deleteFile: vi.fn().mockResolvedValue(undefined),
+  discardPendingRawEmail: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("../../../src/db/repos/aliases.js", () => ({
   findAliasByLocalPart: vi.fn().mockResolvedValue({
