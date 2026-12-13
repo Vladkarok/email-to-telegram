@@ -3,9 +3,9 @@ import { createMockCtx } from "../../../helpers/mockContext.js";
 
 vi.mock("../../../../src/db/client.js", () => ({ getDb: vi.fn(() => ({})) }));
 
-const mockLoadConfig = vi.fn(() => ({ appMode: "self-hosted" }));
+const mockGetConfig = vi.fn(() => ({ appMode: "self-hosted" }));
 vi.mock("../../../../src/config.js", () => ({
-  loadConfig: (): unknown => mockLoadConfig(),
+  getConfig: (): unknown => mockGetConfig(),
 }));
 
 const mockUpsertChat = vi.fn();
@@ -47,7 +47,7 @@ describe("authMiddleware", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockLoadConfig.mockReturnValue({ appMode: "self-hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "self-hosted" });
     mockUpsertChat.mockResolvedValue(undefined);
     mockEnsurePersonalOrganizationForUserWithOnboardingLimit.mockResolvedValue({
       id: "org-1",
@@ -83,7 +83,7 @@ describe("authMiddleware", () => {
   });
 
   it("auto-onboards hosted users and does not require isAllowed", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockUpsertUser.mockResolvedValue(BLOCKED_USER);
     const ctx = createMockCtx({ fromId: 999 });
 
@@ -98,7 +98,7 @@ describe("authMiddleware", () => {
   });
 
   it("in hosted mode: registers private DM after upserting the user", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockUpsertUser.mockResolvedValue(BLOCKED_USER);
     const ctx = createMockCtx({ chatType: "private", fromId: 999 });
 
@@ -115,7 +115,7 @@ describe("authMiddleware", () => {
   });
 
   it("in hosted mode: does not register group chats from auth middleware", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockUpsertUser.mockResolvedValue(BLOCKED_USER);
     const ctx = createMockCtx({ chatType: "supergroup", fromId: 999 });
 
@@ -126,7 +126,7 @@ describe("authMiddleware", () => {
   });
 
   it("in hosted mode: stops when onboarding is rate limited", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockUpsertUser.mockResolvedValue(BLOCKED_USER);
     mockEnsurePersonalOrganizationForUserWithOnboardingLimit.mockRejectedValue(
       new MockHostedOnboardingRateLimitError(),

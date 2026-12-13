@@ -1,6 +1,6 @@
 import { InlineKeyboard } from "grammy";
 import type { Api, Context } from "grammy";
-import { loadConfig } from "../../config.js";
+import { getConfig } from "../../config.js";
 import { getDb } from "../../db/client.js";
 import { upsertChat } from "../../db/repos/chats.js";
 import { upsertUser } from "../../db/repos/users.js";
@@ -39,7 +39,7 @@ export async function startHandler(ctx: Context): Promise<void> {
 
   // Register DM chat so it appears in selection menus
   const db = getDb();
-  if (loadConfig().appMode === "hosted") {
+  if (getConfig().appMode === "hosted") {
     try {
       await ensureUserWithOnboardingLimit(db, {
         id: BigInt(ctx.from.id),

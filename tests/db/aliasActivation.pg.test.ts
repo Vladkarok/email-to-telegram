@@ -1293,21 +1293,20 @@ describe.skipIf(!hasTestDatabase)("first-bounce notice on real Postgres", () => 
     it("two rejections from different domains moments apart both reach the owner", async () => {
       const aliasId = await workingAlias();
       const { api, sent } = fakeApi();
-      // a.example's job authenticates only once b.example's job has claimed
-      // (it authenticates after its claim commits), so b's claim replaces
-      // a's token before a revalidates.
-      let bClaimed: () => void = () => {};
-      const afterB = new Promise<void>((resolve) => {
-        bClaimed = resolve;
+      // Two-party barrier after Phase 1 (claim): neither job authenticates or
+      // revalidates until BOTH claims have committed, so the second claimer is
+      // guaranteed to replace the first claimer's token regardless of order.
+      let arrived = 0;
+      let releaseBoth: () => void = () => {};
+      const bothClaimed = new Promise<void>((resolve) => {
+        releaseBoth = resolve;
       });
       const queue = makeQueue(api, {
         authenticate: async (raw) => {
-          if (raw.toString().includes("b.example")) {
-            bClaimed();
-            return passFor("b.example");
-          }
-          await afterB;
-          return passFor("a.example");
+          arrived++;
+          if (arrived === 2) releaseBoth();
+          await bothClaimed;
+          return passFor(raw.toString().includes("b.example") ? "b.example" : "a.example");
         },
       });
       queue.admit({
@@ -1320,16 +1319,18 @@ describe.skipIf(!hasTestDatabase)("first-bounce notice on real Postgres", () => 
       });
       await queue.whenIdle();
       expect(await rejectionCount("sent")).toBe(2);
-      // Only the live token's notice (b's) keeps a one-tap; a's still says
-      // which sender was rejected.
-      const live = (await activation(aliasId)).token;
-      expect(sent.map((m) => [m.text.includes("a.example"), tokenOf(m)])).toEqual(
-        expect.arrayContaining([
-          [true, null],
-          [false, live],
-        ]),
-      );
+      const act = await activation(aliasId);
+      expect(act.token).not.toBeNull();
+      expect(act.domain).toMatch(/^[ab]\.example$/);
       expect(sent).toHaveLength(2);
+      expect(sent.map((m) => m.chatId)).toEqual([OWNER.toString(), OWNER.toString()]);
+      const otherDomain = act.domain === "a.example" ? "b.example" : "a.example";
+      const winnerNotice = sent.find((m) => m.text.includes(act.domain!));
+      const earlierNotice = sent.find((m) => m.text.includes(otherDomain));
+      expect(winnerNotice).toBeDefined();
+      expect(earlierNotice).toBeDefined();
+      expect(tokenOf(winnerNotice)).toBe(act.token);
+      expect(tokenOf(earlierNotice)).toBeNull();
     });
 
     it("issues a fresh token without touching the first-bounce budget", async () => {

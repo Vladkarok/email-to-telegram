@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import Fastify, { type FastifyInstance } from "fastify";
 import { parse as parseQs } from "querystring";
 import { registerRoutes } from "../../../src/http/routes/index.js";
+import { parseStartupOptions } from "../../../src/cli.js";
 
 const mockFindUserById = vi.fn();
 const mockListSubscriptionDeadlines = vi.fn();
@@ -35,9 +36,15 @@ vi.mock("../../../src/db/repos/manualBillingEvents.js", () => ({
   listRecentManualBillingEvents: (...args: unknown[]): unknown =>
     mockListRecentManualBillingEvents(...args),
 }));
-vi.mock("../../../src/billing/manual.js", () => ({
-  grantManualUserPlan: (...args: unknown[]): unknown => mockGrantManualUserPlan(...args),
-}));
+vi.mock("../../../src/billing/manual.js", async () => {
+  const actual = await vi.importActual<typeof import("../../../src/billing/manual.js")>(
+    "../../../src/billing/manual.js",
+  );
+  return {
+    ...actual,
+    grantManualUserPlan: (...args: unknown[]): unknown => mockGrantManualUserPlan(...args),
+  };
+});
 vi.mock("../../../src/telegram/health.js", () => ({
   isBotHealthy: () => true,
 }));
@@ -1009,63 +1016,75 @@ describe("admin billing mutations", () => {
     expect(mockGrantManualUserPlan).not.toHaveBeenCalled();
   });
 
-  it("rejects payment_reference exceeding 255 characters", async () => {
+  it("forwards an over-long payment_reference to the billing service and shows its rejection", async () => {
     const app = await buildApp();
     const cookie = await loginSession(app);
-    const csrf = await getCsrfToken(app, cookie);
+    const { csrf, userVersion } = await getCsrfAndVersion(app, cookie);
 
     mockFindUserById.mockResolvedValue(MOCK_USER);
+    mockGrantManualUserPlan.mockResolvedValue({ ok: false, code: "payment_reference_too_long" });
     const longRef = "x".repeat(256);
 
     const res = await app.inject({
       method: "POST",
       url: `/admin/users/${USER_ID}/billing`,
       headers: { "content-type": "application/x-www-form-urlencoded", cookie },
-      payload: `_csrf=${csrf}&plan=pro&status=active&paid_through=2026-12-31&payment_reference=${longRef}`,
+      payload: `_csrf=${csrf}&_user_version=${encodeURIComponent(userVersion)}&plan=pro&status=active&paid_through=2026-12-31&payment_reference=${longRef}`,
     });
 
     expect(res.statusCode).toBe(200);
     expect(res.body).toContain("255 characters");
-    expect(mockGrantManualUserPlan).not.toHaveBeenCalled();
+    expect(mockGrantManualUserPlan).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ paymentReference: longRef }),
+    );
   });
 
-  it("rejects note exceeding 1000 characters", async () => {
+  it("forwards an over-long note to the billing service and shows its rejection", async () => {
     const app = await buildApp();
     const cookie = await loginSession(app);
-    const csrf = await getCsrfToken(app, cookie);
+    const { csrf, userVersion } = await getCsrfAndVersion(app, cookie);
 
     mockFindUserById.mockResolvedValue(MOCK_USER);
+    mockGrantManualUserPlan.mockResolvedValue({ ok: false, code: "note_too_long" });
     const longNote = "x".repeat(1001);
 
     const res = await app.inject({
       method: "POST",
       url: `/admin/users/${USER_ID}/billing`,
       headers: { "content-type": "application/x-www-form-urlencoded", cookie },
-      payload: `_csrf=${csrf}&plan=pro&status=active&paid_through=2026-12-31&payment_reference=wise-test-001&note=${longNote}`,
+      payload: `_csrf=${csrf}&_user_version=${encodeURIComponent(userVersion)}&plan=pro&status=active&paid_through=2026-12-31&payment_reference=wise-test-001&note=${longNote}`,
     });
 
     expect(res.statusCode).toBe(200);
     expect(res.body).toContain("1000 characters");
-    expect(mockGrantManualUserPlan).not.toHaveBeenCalled();
+    expect(mockGrantManualUserPlan).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ note: longNote }),
+    );
   });
 
-  it("rejects missing payment_reference", async () => {
+  it("forwards a missing payment_reference to the billing service and shows its rejection", async () => {
     const app = await buildApp();
     const cookie = await loginSession(app);
-    const csrf = await getCsrfToken(app, cookie);
+    const { csrf, userVersion } = await getCsrfAndVersion(app, cookie);
 
     mockFindUserById.mockResolvedValue(MOCK_USER);
+    mockGrantManualUserPlan.mockResolvedValue({ ok: false, code: "payment_reference_required" });
 
     const res = await app.inject({
       method: "POST",
       url: `/admin/users/${USER_ID}/billing`,
       headers: { "content-type": "application/x-www-form-urlencoded", cookie },
-      payload: `_csrf=${csrf}&plan=pro&status=active&paid_through=2026-12-31`,
+      payload: `_csrf=${csrf}&_user_version=${encodeURIComponent(userVersion)}&plan=pro&status=active&paid_through=2026-12-31`,
     });
 
     expect(res.statusCode).toBe(200);
     expect(res.body).toContain("Payment reference is required");
-    expect(mockGrantManualUserPlan).not.toHaveBeenCalled();
+    expect(mockGrantManualUserPlan).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ paymentReference: "" }),
+    );
   });
 
   it("rejects duplicate form fields (array values)", async () => {
@@ -1102,23 +1121,59 @@ describe("admin billing mutations", () => {
     expect(mockGrantManualUserPlan).not.toHaveBeenCalled();
   });
 
-  it("rejects paid plan with free subscription status", async () => {
+  it("forwards a paid plan with free status to the billing service and shows its rejection", async () => {
     const app = await buildApp();
     const cookie = await loginSession(app);
-    const csrf = await getCsrfToken(app, cookie);
+    const { csrf, userVersion } = await getCsrfAndVersion(app, cookie);
 
     mockFindUserById.mockResolvedValue(MOCK_USER);
+    mockGrantManualUserPlan.mockResolvedValue({
+      ok: false,
+      code: "free_status_not_allowed_for_paid_plan",
+    });
 
     const res = await app.inject({
       method: "POST",
       url: `/admin/users/${USER_ID}/billing`,
       headers: { "content-type": "application/x-www-form-urlencoded", cookie },
-      payload: `_csrf=${csrf}&plan=pro&status=free&payment_reference=wise-test-001`,
+      payload: `_csrf=${csrf}&_user_version=${encodeURIComponent(userVersion)}&plan=pro&status=free&payment_reference=wise-test-001`,
     });
 
     expect(res.statusCode).toBe(200);
-    expect(res.body).toContain("Only the free plan can have");
-    expect(mockGrantManualUserPlan).not.toHaveBeenCalled();
+    expect(res.body).toContain("Paid plans cannot use");
+    expect(mockGrantManualUserPlan).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ planCode: "pro", subscriptionStatus: "free" }),
+    );
+  });
+
+  it("stores the same end-of-day paidThroughAt as the CLI for a date-only input", async () => {
+    const app = await buildApp();
+    const cookie = await loginSession(app);
+    const { csrf, userVersion } = await getCsrfAndVersion(app, cookie);
+
+    mockGrantManualUserPlan.mockResolvedValue(makeGrantSuccess());
+
+    await app.inject({
+      method: "POST",
+      url: `/admin/users/${USER_ID}/billing`,
+      headers: { "content-type": "application/x-www-form-urlencoded", cookie },
+      payload: `_csrf=${csrf}&_user_version=${encodeURIComponent(userVersion)}&plan=pro&status=active&paid_through=2099-12-31&payment_reference=wise-parity-001`,
+    });
+
+    const cli = parseStartupOptions([
+      "--hosted-set-user-plan",
+      USER_ID,
+      "--plan",
+      "pro",
+      "--paid-through",
+      "2099-12-31",
+      "--manual-payment-reference",
+      "wise-parity-001",
+    ]);
+    const adminInput = mockGrantManualUserPlan.mock.calls[0][1] as { paidThroughAt: Date };
+    expect(adminInput.paidThroughAt).toEqual(new Date("2099-12-31T23:59:59.999Z"));
+    expect(cli.manualPaidThroughAt).toEqual(adminInput.paidThroughAt);
   });
 
   it("ignores a keep_stripe_link field from a stale form: grants always clear the link", async () => {

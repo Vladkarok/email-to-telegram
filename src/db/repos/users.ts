@@ -228,10 +228,6 @@ export async function updateUserBillingState(
   return user ?? null;
 }
 
-export async function allowUser(db: Db, id: bigint): Promise<void> {
-  await db.update(users).set({ isAllowed: true, updatedAt: new Date() }).where(eq(users.id, id));
-}
-
 export async function upsertAllowedUser(db: Db, id: bigint): Promise<void> {
   await db
     .insert(users)

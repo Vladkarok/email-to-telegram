@@ -1,4 +1,6 @@
 import { escapeHtml, escapeHtmlAttribute } from "../../../utils/html.js";
+import { MANUAL_SUBSCRIPTION_STATUSES } from "../../../billing/manual.js";
+import { PLAN_CODES } from "../../../billing/plans.js";
 
 const ADMIN_CSS = `
 :root {
@@ -460,9 +462,6 @@ export interface UserDetail {
   }>;
 }
 
-const PLAN_CODES = ["free", "personal", "pro", "team", "business"] as const;
-const SUBSCRIPTION_STATUSES = ["free", "active", "canceled"] as const;
-
 export interface BillingFormOverrides {
   plan: string;
   status: string;
@@ -488,7 +487,7 @@ function renderBillingForm(
   ).join("");
 
   const activeStatus = submittedValues?.status ?? user.subscriptionStatus;
-  const statusIsManual = (SUBSCRIPTION_STATUSES as readonly string[]).includes(
+  const statusIsManual = (MANUAL_SUBSCRIPTION_STATUSES as readonly string[]).includes(
     user.subscriptionStatus,
   );
   const currentStatusOption =
@@ -497,7 +496,7 @@ function renderBillingForm(
       : `<option value="${escapeHtmlAttribute(user.subscriptionStatus)}" selected disabled>(current: ${escapeHtml(user.subscriptionStatus)} — read-only)</option>`;
   const statusOptions =
     currentStatusOption +
-    SUBSCRIPTION_STATUSES.map(
+    MANUAL_SUBSCRIPTION_STATUSES.map(
       (s) => `<option value="${s}"${activeStatus === s ? " selected" : ""}>${s}</option>`,
     ).join("");
 

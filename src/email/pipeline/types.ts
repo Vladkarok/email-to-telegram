@@ -23,8 +23,9 @@ export interface PipelineInput {
   correlationId?: string;
   /**
    * SMTP envelope sender (MAIL FROM) as received by the Cloudflare Worker via message.from.
-   * This is the authoritative value for allow-rule enforcement — it cannot be spoofed by
-   * the email body. When present it takes precedence over the From: header parsed from MIME.
+   * Claimed by the sending server, not authenticated: it is stored for logs and used as
+   * the SPF identity, never to decide an allow rule. Allow rules match the From: header
+   * identity, and only when that domain authenticates (see inboundAdmission/queue.ts).
    */
   envelopeFrom?: string;
   /** Encryption metadata for the persisted raw email file, if one exists. */

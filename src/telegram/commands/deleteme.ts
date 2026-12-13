@@ -9,7 +9,7 @@ import {
 import { deleteHostedUser } from "../../dataLifecycle/deleteUser.js";
 import { getLogger } from "../../utils/logger.js";
 import { escapeHtml } from "../../utils/html.js";
-import { loadConfig } from "../../config.js";
+import { getConfig } from "../../config.js";
 import { resolveSupportContact } from "../../billing/selfServe.js";
 import { CB_DELETE_ME_CONFIRM, CB_DELETE_ME_CANCEL } from "../callbacks.js";
 
@@ -120,5 +120,5 @@ export async function deleteMeCancelCallback(ctx: Context): Promise<void> {
 }
 
 function supportContactHtml(): string {
-  return escapeHtml(resolveSupportContact(loadConfig()));
+  return escapeHtml(resolveSupportContact(getConfig()));
 }

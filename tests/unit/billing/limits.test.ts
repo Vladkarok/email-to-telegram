@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mockLoadConfig = vi.fn(() => ({ appMode: "self-hosted" }));
+const mockGetConfig = vi.fn(() => ({ appMode: "self-hosted" }));
 const mockFindUserById = vi.fn();
 const mockCountActiveAliasesByUser = vi.fn();
 const mockCountAllowRulesByUser = vi.fn();
@@ -8,7 +8,7 @@ const mockGetUserUsageMonth = vi.fn();
 const mockGetUserStorageUsage = vi.fn();
 
 vi.mock("../../../src/config.js", () => ({
-  loadConfig: (): unknown => mockLoadConfig(),
+  getConfig: (): unknown => mockGetConfig(),
 }));
 
 vi.mock("../../../src/db/repos/users.js", () => ({
@@ -57,7 +57,7 @@ async function checkInbound(
 describe("billing limits", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockLoadConfig.mockReturnValue({ appMode: "self-hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "self-hosted" });
     mockGetUserStorageUsage.mockResolvedValue(null);
   });
 
@@ -73,7 +73,7 @@ describe("billing limits", () => {
   });
 
   it("enforces hosted alias limits from the effective plan", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockFindUserById.mockResolvedValue({
       id: 1n,
       planCode: "free",
@@ -91,7 +91,7 @@ describe("billing limits", () => {
   });
 
   it("allows hosted alias creation when usage is below the limit", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockFindUserById.mockResolvedValue({
       id: 1n,
       planCode: "free",
@@ -104,7 +104,7 @@ describe("billing limits", () => {
   });
 
   it("returns subscription_inactive when the user row is missing", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockFindUserById.mockResolvedValue(null);
 
     await expect(checkAliasCreateLimit({} as never, 1n)).resolves.toEqual({
@@ -114,7 +114,7 @@ describe("billing limits", () => {
   });
 
   it("enforces hosted allow-rule limits from the effective plan", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockFindUserById.mockResolvedValue({
       id: 1n,
       planCode: "free",
@@ -132,7 +132,7 @@ describe("billing limits", () => {
   });
 
   it("allows hosted allow-rule creation when usage is below the limit", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockFindUserById.mockResolvedValue({
       id: 1n,
       planCode: "free",
@@ -145,7 +145,7 @@ describe("billing limits", () => {
   });
 
   it("treats missing hosted user ids as inactive subscription state", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
 
     await expect(checkAliasCreateLimit({} as never, null)).resolves.toEqual({
       ok: false,
@@ -167,7 +167,7 @@ describe("billing limits", () => {
   });
 
   it("enforces hosted monthly inbound quota from the effective plan", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockFindUserById.mockResolvedValue({
       id: 1n,
       planCode: "free",
@@ -199,7 +199,7 @@ describe("billing limits", () => {
 
     it("uses the owner's effective plan in hosted mode", async () => {
       applyPlanLimitOverrides({ pro: { aliasEmailsPerHour: 240 } });
-      mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+      mockGetConfig.mockReturnValue({ appMode: "hosted" });
       mockFindUserById.mockResolvedValue({
         id: 1n,
         planCode: "pro",
@@ -213,7 +213,7 @@ describe("billing limits", () => {
     });
 
     it("falls back to the free cap but still rejects quota for a missing owner", async () => {
-      mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+      mockGetConfig.mockReturnValue({ appMode: "hosted" });
       mockFindUserById.mockResolvedValue(undefined);
       const inbound = await resolveInboundPlan({} as never, 1n);
       expect(inbound).toEqual({ hosted: true, user: null, plan: getPlanDefinition("free") });
@@ -226,7 +226,7 @@ describe("billing limits", () => {
 
   it("enforces an operator override of the monthly cap", async () => {
     applyPlanLimitOverrides({ free: { deliveredEmailsMonth: 50 } });
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockFindUserById.mockResolvedValue({
       id: 1n,
       planCode: "free",
@@ -246,7 +246,7 @@ describe("billing limits", () => {
   });
 
   it("rejects hosted inbound mail that exceeds the plan message size", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockFindUserById.mockResolvedValue({
       id: 1n,
       planCode: "free",
@@ -267,7 +267,7 @@ describe("billing limits", () => {
   });
 
   it("allows hosted inbound mail when monthly usage is below the plan limit", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockFindUserById.mockResolvedValue({
       id: 1n,
       planCode: "free",
@@ -283,7 +283,7 @@ describe("billing limits", () => {
   });
 
   it("rejects hosted egress when projected monthly bytes exceed the plan limit", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockFindUserById.mockResolvedValue({
       id: 1n,
       planCode: "free",
@@ -305,7 +305,7 @@ describe("billing limits", () => {
   });
 
   it("allows hosted egress when projected monthly bytes stay within the plan limit", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockFindUserById.mockResolvedValue({
       id: 1n,
       planCode: "free",
@@ -322,7 +322,7 @@ describe("billing limits", () => {
   });
 
   it("rejects hosted inbound mail when projected storage exceeds the plan limit", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockFindUserById.mockResolvedValue({
       id: 1n,
       planCode: "free",

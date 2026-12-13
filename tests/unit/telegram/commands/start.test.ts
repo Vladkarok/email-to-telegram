@@ -5,9 +5,9 @@ import { createMockCtx } from "../../../helpers/mockContext.js";
 
 vi.mock("../../../../src/db/client.js", () => ({ getDb: vi.fn(() => ({})) }));
 
-const mockLoadConfig = vi.fn(() => ({ appMode: "self-hosted" }));
+const mockGetConfig = vi.fn(() => ({ appMode: "self-hosted" }));
 vi.mock("../../../../src/config.js", () => ({
-  loadConfig: (): unknown => mockLoadConfig(),
+  getConfig: (): unknown => mockGetConfig(),
 }));
 
 const mockUpsertChat = vi.fn().mockResolvedValue(undefined);
@@ -62,7 +62,7 @@ async function shownCount(): Promise<number> {
 describe("/start command", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockLoadConfig.mockReturnValue({ appMode: "self-hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "self-hosted" });
     mockUpsertUser.mockResolvedValue({
       id: 123456789n,
       username: "testuser",
@@ -137,7 +137,7 @@ describe("/start command", () => {
   });
 
   it("in hosted mode: onboards user and registers DM chat", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     const ctx = createMockCtx({ chatType: "private", fromId: 123456789, languageCode: "uk" });
 
     await startHandler(ctx);
@@ -154,7 +154,7 @@ describe("/start command", () => {
   });
 
   it("in hosted mode: stops when onboarding is rate limited", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockEnsurePersonalOrganizationForUserWithOnboardingLimit.mockRejectedValue(
       new MockHostedOnboardingRateLimitError(),
     );

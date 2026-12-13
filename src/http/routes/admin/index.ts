@@ -15,8 +15,13 @@ import {
   type DashboardData,
 } from "./templates.js";
 import { adminOperatorSource, redactManualBillingForLog } from "../../../billing/audit.js";
-import { grantManualUserPlan, type ManualSubscriptionStatus } from "../../../billing/manual.js";
-import type { PlanCode } from "../../../billing/plans.js";
+import {
+  grantManualUserPlan,
+  MANUAL_GRANT_ERROR_MESSAGES,
+  parseManualPlanCode,
+  parseManualSubscriptionStatus,
+  parsePaidThroughDate,
+} from "../../../billing/manual.js";
 import { getDb } from "../../../db/client.js";
 import {
   findUserById,
@@ -219,9 +224,6 @@ export async function adminRoutes(app: FastifyInstance, config: AdminConfig): Pr
     },
   );
 
-  const VALID_PLAN_CODES: readonly string[] = ["free", "personal", "pro", "team", "business"];
-  const VALID_STATUSES: readonly string[] = ["free", "active", "canceled"];
-
   app.post<{ Params: { id: string } }>(
     "/admin/users/:id/billing",
     { preHandler: guard },
@@ -303,34 +305,22 @@ export async function adminRoutes(app: FastifyInstance, config: AdminConfig): Pr
         return;
       }
 
-      if (!VALID_PLAN_CODES.includes(planRaw)) {
-        await renderError("Invalid plan selected.");
+      // Parse form strings into typed values here; the plan/status/paid-through,
+      // payment-reference and note rules live in grantManualUserPlan.
+      const planCode = parseManualPlanCode(planRaw);
+      if (!planCode) {
+        await renderError(MANUAL_GRANT_ERROR_MESSAGES.invalid_plan);
         return;
       }
-      if (!VALID_STATUSES.includes(statusRaw)) {
-        await renderError("Invalid subscription status.");
+      const subscriptionStatus = parseManualSubscriptionStatus(statusRaw);
+      if (!subscriptionStatus) {
+        await renderError(MANUAL_GRANT_ERROR_MESSAGES.invalid_status);
         return;
       }
-      if (planRaw !== "free" && statusRaw === "free") {
-        await renderError('Only the free plan can have "free" subscription status.');
-        return;
-      }
-      if ((planRaw === "free" || statusRaw === "canceled") && !confirmDowngrade) {
+      if ((planCode === "free" || subscriptionStatus === "canceled") && !confirmDowngrade) {
         await renderError(
           "Downgrade to free or cancellation requires confirmation. Check the confirmation box and resubmit.",
         );
-        return;
-      }
-      if (!paymentReferenceRaw) {
-        await renderError("Payment reference is required.");
-        return;
-      }
-      if (paymentReferenceRaw.length > 255) {
-        await renderError("Payment reference must be 255 characters or fewer.");
-        return;
-      }
-      if (noteRaw.length > 1000) {
-        await renderError("Note must be 1000 characters or fewer.");
         return;
       }
 
@@ -339,72 +329,37 @@ export async function adminRoutes(app: FastifyInstance, config: AdminConfig): Pr
         return;
       }
 
-      const paymentReference = paymentReferenceRaw;
-      const note = noteRaw || null;
-
+      // The free plan carries no paid-through date; a stale form value from a
+      // previous paid selection is dropped rather than rejected.
       let paidThroughAt: Date | null = null;
-      if (planRaw !== "free" && paidThroughRaw) {
-        const dateOnlyRe = /^(\d{4})-(\d{2})-(\d{2})$/;
-        const m = dateOnlyRe.exec(paidThroughRaw);
-        if (!m) {
+      if (planCode !== "free" && paidThroughRaw) {
+        const parsed = parsePaidThroughDate(paidThroughRaw);
+        if (!parsed.ok) {
           await renderError("Invalid paid-through date. Use YYYY-MM-DD format.");
           return;
         }
-        const [, y, mo, d] = m.map(Number) as [unknown, number, number, number];
-        const check = new Date(Date.UTC(y, mo - 1, d));
-        if (
-          check.getUTCFullYear() !== y ||
-          check.getUTCMonth() !== mo - 1 ||
-          check.getUTCDate() !== d
-        ) {
-          await renderError("Invalid paid-through date. Use YYYY-MM-DD format.");
-          return;
-        }
-        // Operator picks a calendar day; intent is "paid through the end of
-        // this day". Storing UTC midnight would list the user under Billing
-        // Attention up to ~24h early. The date is informational for an
-        // active manual plan: nothing downgrades it automatically.
-        paidThroughAt = new Date(`${paidThroughRaw}T23:59:59.999Z`);
+        paidThroughAt = parsed.paidThroughAt;
       }
 
       const db = getDb();
       const result = await grantManualUserPlan(db, {
         telegramUserId: userId,
-        planCode: planRaw as PlanCode,
-        subscriptionStatus: statusRaw as ManualSubscriptionStatus,
+        planCode,
+        subscriptionStatus,
         paidThroughAt,
-        paymentReference,
-        note,
+        paymentReference: paymentReferenceRaw,
+        note: noteRaw || null,
         operatorSource: adminOperatorSource(loginSecret),
         expectedUpdatedAt: userVersionRaw,
       });
 
       if (!result.ok) {
-        const errorMessages: Record<string, string> = {
-          user_not_found: "User not found.",
-          invalid_plan: "Invalid plan selected.",
-          invalid_status: "Invalid subscription status.",
-          free_status_required: 'Free plan requires "free" subscription status.',
-          free_status_not_allowed_for_paid_plan:
-            'Paid plans cannot use "free" subscription status.',
-          paid_through_required: "Paid-through date is required for active paid plans.",
-          paid_through_not_allowed: "Paid-through date must be empty when status is canceled.",
-          canceled_not_allowed_for_business:
-            "Business plan cannot be set to canceled. Downgrade to a lower plan instead.",
-          payment_reference_conflict:
-            "Payment reference already used for a different user or with different billing details.",
-          payment_reference_required: "Payment reference is required.",
-          payment_reference_too_long: "Payment reference must be 255 characters or fewer.",
-          note_too_long: "Note must be 1000 characters or fewer.",
-          concurrent_update:
-            "User billing state was updated since this page was loaded. Please reload and review before resubmitting.",
-        };
         const isConcurrentUpdate = result.code === "concurrent_update";
         logger.warn(
           { userId: userId.toString(), failureCode: result.code },
           "admin.billing.rejected",
         );
-        await renderError(errorMessages[result.code] ?? result.code, !isConcurrentUpdate);
+        await renderError(MANUAL_GRANT_ERROR_MESSAGES[result.code], !isConcurrentUpdate);
         return;
       }
 

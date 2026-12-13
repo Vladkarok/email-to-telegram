@@ -225,6 +225,28 @@ export interface AppConfig {
   trustProxy: boolean;
 }
 
+let startupConfig: AppConfig | null = null;
+
+/**
+ * Runtime config for handlers and helpers. Production parses the environment
+ * once, in `loadStartupConfig()`, and every later read returns that object.
+ * Before startup has cached a config (unit tests that set `process.env` and
+ * call a handler directly) this parses fresh, so such tests see their env.
+ */
+export function getConfig(): AppConfig {
+  return startupConfig ?? loadConfig();
+}
+
+/** Called by `loadStartupConfig()` only; see `getConfig()`. */
+export function cacheStartupConfig(config: AppConfig): void {
+  startupConfig = config;
+}
+
+export function resetStartupConfigForTests(): void {
+  startupConfig = null;
+}
+
+/** Parses `process.env` fresh on every call. Runtime code reads `getConfig()`. */
 export function loadConfig(): AppConfig {
   const result = envSchema.safeParse(process.env);
   if (!result.success) {

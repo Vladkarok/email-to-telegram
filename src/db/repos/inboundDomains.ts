@@ -1,12 +1,9 @@
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { inboundDomains, type InboundDomain, type NewInboundDomain } from "../schema.js";
 import type * as schema from "../schema.js";
 
 type Db = NodePgDatabase<typeof schema>;
-
-export type InboundDomainKind = "shared" | "custom";
-export type InboundDomainStatus = "active" | "pending" | "disabled";
 
 export async function createInboundDomain(
   db: Db,
@@ -71,34 +68,4 @@ export async function findInboundDomainByDomain(
     .from(inboundDomains)
     .where(eq(inboundDomains.domain, domain.toLowerCase()));
   return row ?? null;
-}
-
-export async function findActiveInboundDomainByDomain(
-  db: Db,
-  domain: string,
-): Promise<InboundDomain | null> {
-  const [row] = await db
-    .select()
-    .from(inboundDomains)
-    .where(
-      and(eq(inboundDomains.domain, domain.toLowerCase()), eq(inboundDomains.status, "active")),
-    );
-  return row ?? null;
-}
-
-export async function listInboundDomainsByUser(db: Db, userId: bigint): Promise<InboundDomain[]> {
-  return db.select().from(inboundDomains).where(eq(inboundDomains.userId, userId));
-}
-
-export async function updateInboundDomainStatus(
-  db: Db,
-  id: string,
-  status: InboundDomainStatus,
-): Promise<InboundDomain | null> {
-  const [domain] = await db
-    .update(inboundDomains)
-    .set({ status, updatedAt: new Date() })
-    .where(eq(inboundDomains.id, id))
-    .returning();
-  return domain ?? null;
 }

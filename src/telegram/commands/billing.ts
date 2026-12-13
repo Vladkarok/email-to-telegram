@@ -1,5 +1,5 @@
 import type { Context } from "grammy";
-import { loadConfig } from "../../config.js";
+import { getConfig } from "../../config.js";
 import { getDb } from "../../db/client.js";
 import { getEffectivePlan } from "../../billing/limits.js";
 import { buildBillingStatusText } from "../../billing/usageSummary.js";
@@ -17,7 +17,7 @@ export async function billingHandler(ctx: Context): Promise<void> {
   const db = getDb();
   const locale = await resolveLocale(ctx, db);
   const messages = getMessages(locale);
-  const config = loadConfig();
+  const config = getConfig();
   if (config.appMode !== "hosted") {
     await ctx.reply(messages.billingCommands.billingSelfHosted);
     return;

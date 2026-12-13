@@ -11,17 +11,70 @@ import {
   findOrCreateManualBillingEvent,
   type ManualBillingEventInput,
 } from "../db/repos/manualBillingEvents.js";
-import type { PlanCode } from "./plans.js";
+import { PLAN_CODES, type PlanCode } from "./plans.js";
 import type { OperatorSource } from "./audit.js";
 import type * as schema from "../db/schema.js";
 import { recordManualPlanGrant } from "../observability/metrics.js";
 
 type Db = NodePgDatabase<typeof schema>;
 
-export type ManualSubscriptionStatus = "free" | "active" | "canceled";
+export const MANUAL_SUBSCRIPTION_STATUSES = ["free", "active", "canceled"] as const;
+export type ManualSubscriptionStatus = (typeof MANUAL_SUBSCRIPTION_STATUSES)[number];
 
-const MANUAL_PLAN_CODES: readonly PlanCode[] = ["free", "personal", "pro", "team", "business"];
-const MANUAL_STATUSES: readonly ManualSubscriptionStatus[] = ["free", "active", "canceled"];
+/** Narrows operator input (CLI flag, admin form field) to a plan code. */
+export function parseManualPlanCode(raw: string): PlanCode | null {
+  return (PLAN_CODES as readonly string[]).includes(raw) ? (raw as PlanCode) : null;
+}
+
+/** Narrows operator input (CLI flag, admin form field) to a manual status. */
+export function parseManualSubscriptionStatus(raw: string): ManualSubscriptionStatus | null {
+  return (MANUAL_SUBSCRIPTION_STATUSES as readonly string[]).includes(raw)
+    ? (raw as ManualSubscriptionStatus)
+    : null;
+}
+
+export type PaidThroughParseResult =
+  | { ok: true; paidThroughAt: Date }
+  | { ok: false; reason: "invalid_format" | "invalid_calendar_date" };
+
+const PAID_THROUGH_DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
+const PAID_THROUGH_DATE_TIME =
+  /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * Parses an operator-supplied paid-through value, shared by the CLI and the
+ * admin panel so both store the same instant for the same input.
+ *
+ * A calendar date (`YYYY-MM-DD`) means "paid through the end of this day" and
+ * resolves to `23:59:59.999Z`. Storing UTC midnight would list the user under
+ * Billing Attention ~24h early, and a CLI retry of an admin grant (or the
+ * reverse) would hit a payment-reference conflict over the differing instant.
+ * An explicit ISO 8601 timestamp with an offset is kept as given.
+ */
+export function parsePaidThroughDate(raw: string): PaidThroughParseResult {
+  const dateOnly = PAID_THROUGH_DATE_ONLY.exec(raw);
+  const dateTime = dateOnly ? null : PAID_THROUGH_DATE_TIME.exec(raw);
+  const match = dateOnly ?? dateTime;
+  if (!match) return { ok: false, reason: "invalid_format" };
+
+  const [, year, month, day] = match;
+  if (!isValidCalendarDate(Number(year), Number(month), Number(day))) {
+    return { ok: false, reason: "invalid_calendar_date" };
+  }
+
+  const parsed = new Date(dateOnly ? `${raw}T23:59:59.999Z` : raw);
+  if (Number.isNaN(parsed.getTime())) return { ok: false, reason: "invalid_format" };
+  return { ok: true, paidThroughAt: parsed };
+}
+
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  return (
+    parsed.getUTCFullYear() === year &&
+    parsed.getUTCMonth() === month - 1 &&
+    parsed.getUTCDate() === day
+  );
+}
 
 export interface ManualPlanGrantInput {
   planCode: PlanCode;
@@ -52,6 +105,26 @@ export type ManualGrantErrorCode =
   | "paid_through_not_allowed"
   | "canceled_not_allowed_for_business";
 
+/** Operator-facing text for each rejection, shared by the CLI and admin panel. */
+export const MANUAL_GRANT_ERROR_MESSAGES: Record<ManualGrantErrorCode, string> = {
+  user_not_found: "User not found.",
+  invalid_plan: "Invalid plan selected.",
+  invalid_status: "Invalid subscription status.",
+  free_status_required: 'Free plan requires "free" subscription status.',
+  free_status_not_allowed_for_paid_plan: 'Paid plans cannot use "free" subscription status.',
+  paid_through_required: "Paid-through date is required for active paid plans.",
+  paid_through_not_allowed: "Paid-through date must be empty when status is canceled.",
+  canceled_not_allowed_for_business:
+    "Business plan cannot be set to canceled. Downgrade to a lower plan instead.",
+  payment_reference_conflict:
+    "Payment reference already used for a different user or with different billing details.",
+  payment_reference_required: "Payment reference is required.",
+  payment_reference_too_long: "Payment reference must be 255 characters or fewer.",
+  note_too_long: "Note must be 1000 characters or fewer.",
+  concurrent_update:
+    "User billing state was updated since this page was loaded. Please reload and review before resubmitting.",
+};
+
 export interface ManualGrantSummary {
   telegramUserId: string;
   planCode: PlanCode;
@@ -79,10 +152,10 @@ function normalizePlanInput<T extends ManualPlanGrantInput>(input: T): T {
 function validatePlanInput(
   input: ManualPlanGrantInput,
 ): { ok: true } | { ok: false; code: ManualGrantErrorCode } {
-  if (!MANUAL_PLAN_CODES.includes(input.planCode)) {
+  if (parseManualPlanCode(input.planCode) === null) {
     return { ok: false, code: "invalid_plan" };
   }
-  if (!MANUAL_STATUSES.includes(input.subscriptionStatus)) {
+  if (parseManualSubscriptionStatus(input.subscriptionStatus) === null) {
     return { ok: false, code: "invalid_status" };
   }
   if (input.planCode === "free" && input.subscriptionStatus !== "free") {

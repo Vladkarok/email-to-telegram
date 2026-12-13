@@ -15,6 +15,21 @@ const KEY_LENGTH = 32;
 
 export type StorageEncryptionMode = "none" | "local-v1";
 
+/**
+ * Narrows a persisted encryption-mode value (DB column, sidecar file) to a
+ * known mode. A missing value means plaintext. Anything else throws: treating
+ * an unknown mode as "none" would hand ciphertext to a caller as plaintext,
+ * or let a backfill overwrite data it cannot read.
+ */
+export function parseStorageEncryptionMode(
+  mode: string | null | undefined,
+  context = "storage",
+): StorageEncryptionMode {
+  if (mode == null || mode === "none") return "none";
+  if (mode === "local-v1") return "local-v1";
+  throw new Error(`Unsupported ${context} encryption mode: ${mode}`);
+}
+
 export interface StorageEncryptionMetadata {
   encryptionMode: StorageEncryptionMode;
   wrappedDek: string | null;
@@ -28,7 +43,6 @@ interface KeyProvider {
   unwrapKey(wrappedDek: string, keyId?: string | null): Promise<Buffer>;
   canUseKeyId(keyId?: string | null): boolean;
   currentKeyId(): string;
-  configuredKeyIds(): string[];
 }
 
 let activeProvider: KeyProvider | null = null;
@@ -114,11 +128,6 @@ export function parseMasterEncryptionKeyring(value: string | undefined): Record<
   }
 
   return result;
-}
-
-export function listConfiguredStorageKeyIds(): string[] {
-  if (!activeProvider) return [];
-  return activeProvider.configuredKeyIds();
 }
 
 export function canUseStorageKeyId(
@@ -413,9 +422,6 @@ function createLocalKeyProvider(
     },
     currentKeyId() {
       return keyId;
-    },
-    configuredKeyIds() {
-      return [...keys.keys()];
     },
   };
 }

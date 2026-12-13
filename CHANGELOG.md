@@ -18,6 +18,11 @@ that has been running in production.
 
 ## [Unreleased]
 
+### Changed
+
+- CLI `--paid-through YYYY-MM-DD` now resolves to end-of-day UTC (`23:59:59.999Z`),
+  matching the admin UI and eliminating day-boundary billing-attention drift.
+
 ### Removed
 
 - Removed the Stripe self-serve billing integration (`BILLING_PROVIDER=stripe`,

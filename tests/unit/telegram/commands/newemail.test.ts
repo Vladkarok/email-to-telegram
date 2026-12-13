@@ -27,7 +27,7 @@ vi.mock("../../../../src/telegram/session.js", async (importOriginal) => ({
 }));
 
 const CONFIG = { appMode: "self-hosted", mailDomain: "tgmail.example.com" };
-vi.mock("../../../../src/config.js", () => ({ loadConfig: (): unknown => CONFIG }));
+vi.mock("../../../../src/config.js", () => ({ getConfig: (): unknown => CONFIG }));
 
 const mockCanManageChat = vi.fn().mockResolvedValue(true);
 vi.mock("../../../../src/telegram/authorization.js", () => ({

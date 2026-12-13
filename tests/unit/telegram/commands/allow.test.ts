@@ -4,7 +4,7 @@ import { getMessages } from "../../../../src/i18n/index.js";
 
 vi.mock("../../../../src/db/client.js", () => ({ getDb: vi.fn(() => ({})) }));
 
-vi.mock("../../../../src/config.js", () => ({ loadConfig: (): unknown => ({}) }));
+vi.mock("../../../../src/config.js", () => ({ getConfig: (): unknown => ({}) }));
 
 const mockHigherLimitsContactLine = vi.fn();
 vi.mock("../../../../src/billing/selfServe.js", () => ({

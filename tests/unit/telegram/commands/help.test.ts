@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockCtx } from "../../../helpers/mockContext.js";
 
-const mockLoadConfig = vi.fn(() => ({ appMode: "hosted", billingProvider: "none" }));
+const mockGetConfig = vi.fn(() => ({ appMode: "hosted", billingProvider: "none" }));
 vi.mock("../../../../src/config.js", () => ({
-  loadConfig: (): unknown => mockLoadConfig(),
+  getConfig: (): unknown => mockGetConfig(),
 }));
 
 const { helpHandler } = await import("../../../../src/telegram/commands/help.js");
@@ -11,7 +11,7 @@ const { helpHandler } = await import("../../../../src/telegram/commands/help.js"
 describe("/help command", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockLoadConfig.mockReturnValue({ appMode: "hosted", billingProvider: "none" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted", billingProvider: "none" });
   });
 
   it("shows the language command and support line", async () => {
@@ -26,7 +26,7 @@ describe("/help command", () => {
   });
 
   it("hides all billing commands in hosted mode without a billing provider", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted", billingProvider: "none" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted", billingProvider: "none" });
     const ctx = createMockCtx({ chatType: "private" });
 
     await helpHandler(ctx);
@@ -39,7 +39,7 @@ describe("/help command", () => {
   });
 
   it("lists plan commands and the operator contact in hosted donation mode", async () => {
-    mockLoadConfig.mockReturnValue({
+    mockGetConfig.mockReturnValue({
       appMode: "hosted",
       billingProvider: "donation",
       supportContact: "@op",
@@ -56,7 +56,7 @@ describe("/help command", () => {
   });
 
   it("omits hosted plan and billing commands in self-hosted mode", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "self-hosted", billingProvider: "none" });
+    mockGetConfig.mockReturnValue({ appMode: "self-hosted", billingProvider: "none" });
     const ctx = createMockCtx({ chatType: "private" });
 
     await helpHandler(ctx);

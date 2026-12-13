@@ -16,6 +16,7 @@ import { createAttachmentLink } from "../../../db/repos/attachmentLinks.js";
 import { decrementUserUsageMonth } from "../../../db/repos/usage.js";
 import { parseEmail } from "../../../email/parser.js";
 import { readRawEmail } from "../../../storage/disk.js";
+import { parseStorageEncryptionMode } from "../../../security/encryption.js";
 import {
   generateDownloadTokenForExpiry,
   hashStoredToken,
@@ -112,8 +113,10 @@ export function deliveryViewRoute(
           headerFrom: link.deliveryLog.headerFrom,
           subject: link.deliveryLog.subject,
           metadataCiphertext: link.deliveryLog.metadataCiphertext,
-          metadataEncryptionMode:
-            link.deliveryLog.metadataEncryptionMode === "local-v1" ? "local-v1" : "none",
+          metadataEncryptionMode: parseStorageEncryptionMode(
+            link.deliveryLog.metadataEncryptionMode,
+            "delivery-log metadata",
+          ),
           metadataWrappedDek: link.deliveryLog.metadataWrappedDek,
           metadataKekKeyId: link.deliveryLog.metadataKekKeyId,
           metadataEncryptedAt: link.deliveryLog.metadataEncryptedAt,

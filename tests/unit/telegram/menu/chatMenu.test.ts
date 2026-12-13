@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { createMockCtx } from "../../../helpers/mockContext.js";
 
-const mockLoadConfig = vi.fn(() => ({ appMode: "self-hosted" }));
+const mockGetConfig = vi.fn(() => ({ appMode: "self-hosted" }));
 vi.mock("../../../../src/config.js", () => ({
-  loadConfig: (): unknown => mockLoadConfig(),
+  getConfig: (): unknown => mockGetConfig(),
 }));
 
 const mockGetAccessibleChats = vi.fn();
@@ -42,7 +42,7 @@ const ONE_CHAT = [{ id: -100n, title: "My Group", type: "supergroup" }];
 describe("sendChatSelectionMenu", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockLoadConfig.mockReturnValue({ appMode: "self-hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "self-hosted" });
     mockGetAccessibleChats.mockResolvedValue(ONE_CHAT);
   });
 
@@ -76,7 +76,7 @@ describe("sendChatSelectionMenu", () => {
   });
 
   it("in self-hosted mode does not include a plan/alias footer", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "self-hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "self-hosted" });
     const ctx = createMockCtx({ chatType: "private" });
     await sendChatSelectionMenu(ctx, fakeDb);
     const [text] = (ctx.reply as ReturnType<typeof vi.fn>).mock.calls[0] as [string];
@@ -84,7 +84,7 @@ describe("sendChatSelectionMenu", () => {
   });
 
   it("in hosted mode appends plan/alias footer when org exists", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockFindUserById.mockResolvedValue(FREE_ORG);
     mockCountActiveAliasesByUser.mockResolvedValue(2);
     const ctx = createMockCtx({ chatType: "private" });
@@ -95,7 +95,7 @@ describe("sendChatSelectionMenu", () => {
   });
 
   it("in hosted mode shows no footer when org fetch fails (silently degrades)", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockFindUserById.mockRejectedValue(new Error("db error"));
     const ctx = createMockCtx({ chatType: "private" });
     await sendChatSelectionMenu(ctx, fakeDb);
@@ -106,7 +106,7 @@ describe("sendChatSelectionMenu", () => {
   });
 
   it("in hosted mode shows no footer when no org found", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockFindUserById.mockResolvedValue(null);
     const ctx = createMockCtx({ chatType: "private" });
     await sendChatSelectionMenu(ctx, fakeDb);
@@ -118,7 +118,7 @@ describe("sendChatSelectionMenu", () => {
 describe("editChatSelectionMenu", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockLoadConfig.mockReturnValue({ appMode: "self-hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "self-hosted" });
     mockGetAccessibleChats.mockResolvedValue(ONE_CHAT);
   });
 
@@ -141,7 +141,7 @@ describe("editChatSelectionMenu", () => {
   });
 
   it("in hosted mode appends plan/alias footer when org exists", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockFindUserById.mockResolvedValue(FREE_ORG);
     mockCountActiveAliasesByUser.mockResolvedValue(1);
     const ctx = createMockCtx({ chatType: "private" });

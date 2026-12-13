@@ -34,6 +34,7 @@ import {
   isMissingFileError,
 } from "../storage/disk.js";
 import { getLogger } from "../utils/logger.js";
+import { parseStorageEncryptionMode } from "../security/encryption.js";
 import { pipelineTracker } from "../utils/inFlight.js";
 import {
   recordDeliveryLost,
@@ -235,7 +236,10 @@ async function recoverPendingRawEmails(
         envelopeFrom: pendingEmail.envelopeFrom ?? undefined,
         correlationId: pendingEmail.correlationId,
         rawEmailEncryption: {
-          encryptionMode: pendingEmail.rawEmailEncryptionMode === "local-v1" ? "local-v1" : "none",
+          encryptionMode: parseStorageEncryptionMode(
+            pendingEmail.rawEmailEncryptionMode,
+            "pending raw email",
+          ),
           wrappedDek: pendingEmail.rawEmailWrappedDek ?? null,
           kekKeyId: pendingEmail.rawEmailKekKeyId ?? null,
           encryptedAt: null,

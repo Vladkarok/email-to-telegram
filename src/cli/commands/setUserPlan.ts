@@ -1,6 +1,6 @@
 import type { OperatorCommand } from "../dispatcher.js";
 import { getDb } from "../../db/client.js";
-import { grantManualUserPlan } from "../../billing/manual.js";
+import { grantManualUserPlan, MANUAL_GRANT_ERROR_MESSAGES } from "../../billing/manual.js";
 import {
   buildManualBillingUserInput,
   redactManualBillingForLog,
@@ -25,7 +25,10 @@ export const setUserPlanCommand: OperatorCommand = {
         result.idempotent ? "billing.manual_grant.idempotent" : "billing.manual_grant.created",
       );
     } else {
-      logger.error({ code: result.code }, "Manual user plan grant failed.");
+      logger.error(
+        { code: result.code, reason: MANUAL_GRANT_ERROR_MESSAGES[result.code] },
+        "Manual user plan grant failed.",
+      );
     }
 
     process.stdout.write(

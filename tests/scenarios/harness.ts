@@ -31,6 +31,7 @@ import {
   loadStartupConfig,
   markBotUnhealthy,
   pipelineTracker,
+  resetStartupConfigForTests,
   runRetryWorker,
   setActivationNoticeQueue,
   setApi,
@@ -231,6 +232,7 @@ export class ScenarioHarness {
     this.root = "";
     if (root) await step(() => rm(root, { recursive: true, force: true }));
     this.restoreEnv();
+    resetStartupConfigForTests();
     if (errors.length === 1) throw errors[0];
     if (errors.length > 1) throw new AggregateError(errors, "scenario teardown failed");
   }

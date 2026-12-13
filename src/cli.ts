@@ -1,5 +1,11 @@
-export type ManualPlanCode = "free" | "personal" | "pro" | "team" | "business";
-export type ManualSubscriptionStatus = "free" | "active" | "canceled";
+import {
+  MANUAL_SUBSCRIPTION_STATUSES,
+  parseManualPlanCode,
+  parseManualSubscriptionStatus,
+  parsePaidThroughDate,
+  type ManualSubscriptionStatus,
+} from "./billing/manual.js";
+import { PLAN_CODES, type PlanCode } from "./billing/plans.js";
 
 export interface StartupOptions {
   migrateOnly: boolean;
@@ -9,7 +15,7 @@ export interface StartupOptions {
   hostedExportOutputPath: string | null;
   hostedDeleteUserId: string | null;
   hostedSetUserPlanTelegramUserId: string | null;
-  manualPlanCode: ManualPlanCode | null;
+  manualPlanCode: PlanCode | null;
   manualSubscriptionStatus: ManualSubscriptionStatus | null;
   manualPaidThroughAt: Date | null;
   manualPaymentReference: string | null;
@@ -17,11 +23,7 @@ export interface StartupOptions {
   warnings: string[];
 }
 
-const NOTE_MAX_LENGTH = 1000;
 const PAID_THROUGH_BACKFILL_DAYS = 7;
-
-const VALID_PLAN_CODES: readonly ManualPlanCode[] = ["free", "personal", "pro", "team", "business"];
-const VALID_STATUSES: readonly ManualSubscriptionStatus[] = ["free", "active", "canceled"];
 
 const booleanOperationFlags = new Set([
   "--migrate-only",
@@ -129,28 +131,32 @@ export function parseStartupOptions(argv: readonly string[]): StartupOptions {
           options.hostedSetUserPlanTelegramUserId = value;
           operationFlags.push(arg);
           break;
-        case "--plan":
+        case "--plan": {
           if (options.manualPlanCode) {
             throw new Error("CLI argument cannot be repeated: --plan");
           }
-          if (!VALID_PLAN_CODES.includes(value as ManualPlanCode)) {
+          const planCode = parseManualPlanCode(value);
+          if (!planCode) {
             throw new Error(
-              `Invalid value for --plan: ${value}. Valid plans: ${VALID_PLAN_CODES.join(", ")}`,
+              `Invalid value for --plan: ${value}. Valid plans: ${PLAN_CODES.join(", ")}`,
             );
           }
-          options.manualPlanCode = value as ManualPlanCode;
+          options.manualPlanCode = planCode;
           break;
-        case "--status":
+        }
+        case "--status": {
           if (options.manualSubscriptionStatus) {
             throw new Error("CLI argument cannot be repeated: --status");
           }
-          if (!VALID_STATUSES.includes(value as ManualSubscriptionStatus)) {
+          const status: ManualSubscriptionStatus | null = parseManualSubscriptionStatus(value);
+          if (!status) {
             throw new Error(
-              `Invalid value for --status: ${value}. Valid statuses: ${VALID_STATUSES.join(", ")}`,
+              `Invalid value for --status: ${value}. Valid statuses: ${MANUAL_SUBSCRIPTION_STATUSES.join(", ")}`,
             );
           }
-          options.manualSubscriptionStatus = value as ManualSubscriptionStatus;
+          options.manualSubscriptionStatus = status;
           break;
+        }
         case "--paid-through":
           if (options.manualPaidThroughAt) {
             throw new Error("CLI argument cannot be repeated: --paid-through");
@@ -161,17 +167,11 @@ export function parseStartupOptions(argv: readonly string[]): StartupOptions {
           if (options.manualPaymentReference) {
             throw new Error("CLI argument cannot be repeated: --manual-payment-reference");
           }
-          if (value.length === 0 || value.length > 255) {
-            throw new Error("--manual-payment-reference must be 1..255 characters");
-          }
           options.manualPaymentReference = value;
           break;
         case "--note":
           if (options.manualNote) {
             throw new Error("CLI argument cannot be repeated: --note");
-          }
-          if (value.length > NOTE_MAX_LENGTH) {
-            throw new Error(`--note must be ${NOTE_MAX_LENGTH} characters or fewer`);
           }
           options.manualNote = value;
           break;
@@ -207,6 +207,9 @@ export function parseStartupOptions(argv: readonly string[]): StartupOptions {
     throw new Error("Manual billing arguments require --hosted-set-user-plan");
   }
 
+  // Plan/status/paid-through/reference/note rules live in grantManualUserPlan;
+  // this parser only turns flags into typed values and applies CLI-only policy
+  // (status default, backfill window).
   if (isManualPlanOperation) {
     if (!options.manualPlanCode) {
       throw new Error("--plan is required for manual plan operations");
@@ -214,21 +217,6 @@ export function parseStartupOptions(argv: readonly string[]): StartupOptions {
 
     if (!options.manualSubscriptionStatus) {
       options.manualSubscriptionStatus = options.manualPlanCode === "free" ? "free" : "active";
-    }
-
-    if (options.manualPlanCode === "free" && options.manualSubscriptionStatus !== "free") {
-      throw new Error("--plan free must be used with --status free");
-    }
-
-    const requiresPaidThrough =
-      (options.manualPlanCode === "personal" ||
-        options.manualPlanCode === "pro" ||
-        options.manualPlanCode === "team") &&
-      options.manualSubscriptionStatus === "active";
-    if (requiresPaidThrough && !options.manualPaidThroughAt) {
-      throw new Error(
-        "--paid-through is required for paid plans (personal/pro/team). Use --plan business to grant without a paid-through date.",
-      );
     }
 
     if (options.manualPaidThroughAt) {
@@ -253,37 +241,12 @@ export function parseStartupOptions(argv: readonly string[]): StartupOptions {
 }
 
 function parsePaidThrough(value: string): Date {
-  const isoDateOnly = /^(\d{4})-(\d{2})-(\d{2})$/;
-  const isoDateTime =
-    /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/;
-  const dateOnlyMatch = isoDateOnly.exec(value);
-  const dateTimeMatch = isoDateTime.exec(value);
-  if (!dateOnlyMatch && !dateTimeMatch) {
-    throw new Error(
-      `--paid-through could not be parsed as a date: ${value}. Use YYYY-MM-DD or ISO 8601.`,
-    );
-  }
-
-  const [, year, month, day] = dateOnlyMatch ?? dateTimeMatch!;
-  if (!isValidCalendarDate(Number(year), Number(month), Number(day))) {
+  const result = parsePaidThroughDate(value);
+  if (result.ok) return result.paidThroughAt;
+  if (result.reason === "invalid_calendar_date") {
     throw new Error(`--paid-through is not a valid calendar date: ${value}`);
   }
-
-  const candidate = dateOnlyMatch ? `${value}T00:00:00.000Z` : value;
-  const parsed = new Date(candidate);
-  if (Number.isNaN(parsed.getTime())) {
-    throw new Error(
-      `--paid-through could not be parsed as a date: ${value}. Use YYYY-MM-DD or ISO 8601.`,
-    );
-  }
-  return parsed;
-}
-
-function isValidCalendarDate(year: number, month: number, day: number): boolean {
-  const parsed = new Date(Date.UTC(year, month - 1, day));
-  return (
-    parsed.getUTCFullYear() === year &&
-    parsed.getUTCMonth() === month - 1 &&
-    parsed.getUTCDate() === day
+  throw new Error(
+    `--paid-through could not be parsed as a date: ${value}. Use YYYY-MM-DD or ISO 8601.`,
   );
 }

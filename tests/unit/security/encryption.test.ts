@@ -8,6 +8,7 @@ import {
   encryptBufferForStorage,
   parseMasterEncryptionKey,
   parseMasterEncryptionKeyring,
+  parseStorageEncryptionMode,
   rewrapStorageEncryptionMetadata,
   resetStorageEncryptionForTests,
 } from "../../../src/security/encryption.js";
@@ -160,5 +161,25 @@ describe("storage encryption", () => {
     }
 
     expect(Buffer.concat(chunks)).toEqual(plaintext);
+  });
+});
+
+describe("parseStorageEncryptionMode", () => {
+  it("maps a missing or explicit none to none", () => {
+    expect(parseStorageEncryptionMode(null)).toBe("none");
+    expect(parseStorageEncryptionMode(undefined)).toBe("none");
+    expect(parseStorageEncryptionMode("none")).toBe("none");
+  });
+
+  it("accepts local-v1", () => {
+    expect(parseStorageEncryptionMode("local-v1")).toBe("local-v1");
+  });
+
+  it("throws on anything else, naming the context", () => {
+    expect(() => parseStorageEncryptionMode("local-v2", "attachment")).toThrow(
+      "Unsupported attachment encryption mode: local-v2",
+    );
+    expect(() => parseStorageEncryptionMode("")).toThrow(/Unsupported storage encryption mode/);
+    expect(() => parseStorageEncryptionMode("LOCAL-V1")).toThrow();
   });
 });

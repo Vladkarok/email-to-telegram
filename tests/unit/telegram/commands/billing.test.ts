@@ -3,9 +3,9 @@ import { createMockCtx } from "../../../helpers/mockContext.js";
 
 vi.mock("../../../../src/db/client.js", () => ({ getDb: vi.fn(() => ({})) }));
 
-const mockLoadConfig = vi.fn(() => ({ appMode: "hosted", billingProvider: "none" }));
+const mockGetConfig = vi.fn(() => ({ appMode: "hosted", billingProvider: "none" }));
 vi.mock("../../../../src/config.js", () => ({
-  loadConfig: (): unknown => mockLoadConfig(),
+  getConfig: (): unknown => mockGetConfig(),
 }));
 
 const mockFindUserById = vi.fn();
@@ -40,7 +40,7 @@ const { billingHandler } = await import("../../../../src/telegram/commands/billi
 describe("/billing command", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockLoadConfig.mockReturnValue({ appMode: "hosted", billingProvider: "none" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted", billingProvider: "none" });
     mockFindUserById.mockResolvedValue(null);
     mockUsageMonthForDate.mockReturnValue("2026-04");
     mockGetUserUsageMonth.mockResolvedValue({
@@ -59,7 +59,7 @@ describe("/billing command", () => {
   });
 
   it("in self-hosted mode replies with billing-disabled message", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "self-hosted", billingProvider: "none" });
+    mockGetConfig.mockReturnValue({ appMode: "self-hosted", billingProvider: "none" });
     const ctx = createMockCtx({ chatType: "private" });
 
     await billingHandler(ctx);
@@ -79,7 +79,7 @@ describe("/billing command", () => {
   });
 
   it("uses the donation copy with no buttons in donation mode", async () => {
-    mockLoadConfig.mockReturnValue({
+    mockGetConfig.mockReturnValue({
       appMode: "hosted",
       billingProvider: "donation",
       supportContact: "@operator",
@@ -108,7 +108,7 @@ describe("/billing command", () => {
   });
 
   it("uses the operator-managed copy with no buttons without a billing provider", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "hosted", billingProvider: "none" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted", billingProvider: "none" });
     mockFindUserById.mockResolvedValue({
       id: "org-1",
       username: "acme",

@@ -10,7 +10,7 @@ import { getEffectivePlan } from "./limits.js";
 import { isHostedMode } from "../hostedMode.js";
 import { DEFAULT_LOCALE, getMessages, normalizeLocale } from "../i18n/index.js";
 import { getLogger } from "../utils/logger.js";
-import { loadConfig } from "../config.js";
+import { getConfig } from "../config.js";
 import type { Messages } from "../i18n/index.js";
 import { higherLimitsContactLine } from "./selfServe.js";
 
@@ -25,7 +25,7 @@ export const APPROACHING_LIMIT_THRESHOLD = 0.8;
  * donations are gifts, the legal basis of the model), as the limit replies do.
  */
 function higherLimitsLine(messages: Messages): string {
-  return higherLimitsContactLine(loadConfig(), messages);
+  return higherLimitsContactLine(getConfig(), messages);
 }
 
 /**

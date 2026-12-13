@@ -3,7 +3,7 @@ import { CB_ADD_RULE, CB_SKIP_ALIAS, CB_NEW_CANCEL, CB_QUICK_ALLOW_RULES } from 
 import type { CommandContext, Context } from "grammy";
 import { getDb } from "../../db/client.js";
 import { findChatById } from "../../db/repos/chats.js";
-import { loadConfig } from "../../config.js";
+import { getConfig } from "../../config.js";
 import { higherLimitsContactLine } from "../../billing/selfServe.js";
 import { hasActiveHostedUser, type LimitResult } from "../../billing/limits.js";
 import { afterRejection, clearPromptEnded, setPending, type PendingNewEmail } from "../session.js";
@@ -186,7 +186,7 @@ export async function createEmailAlias(
   } = {},
 ): Promise<AliasCreationResult | null> {
   if (!ctx.from) return null;
-  const config = loadConfig();
+  const config = getConfig();
   const locale = await resolveLocale(ctx, getDb());
 
   const result = await createAliasForChat(
@@ -276,7 +276,7 @@ async function replyForAliasLimitFailure(ctx: Context, limit: LimitResult): Prom
     const text = messages.newemail.aliasLimitReached(
       limit.used,
       limit.limit ?? 0,
-      higherLimitsContactLine(loadConfig(), messages),
+      higherLimitsContactLine(getConfig(), messages),
     );
     await ctx.reply(text, { parse_mode: "HTML" });
     return;

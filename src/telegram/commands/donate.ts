@@ -1,10 +1,10 @@
 import { InlineKeyboard, type Context } from "grammy";
-import { loadConfig } from "../../config.js";
+import { getConfig } from "../../config.js";
 import { getDb } from "../../db/client.js";
 import { getMessages, resolveLocale } from "../../i18n/index.js";
 
 export async function donateHandler(ctx: Context): Promise<void> {
-  const config = loadConfig();
+  const config = getConfig();
   const locale = await resolveDonateLocale(ctx);
   const messages = getMessages(locale);
 

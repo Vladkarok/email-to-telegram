@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockReserveHostedRateLimitBucketsInTransaction = vi.fn();
-const mockLoadConfig = vi.fn(() => ({ appMode: "hosted" }));
+const mockGetConfig = vi.fn(() => ({ appMode: "hosted" }));
 
 vi.mock("../../../src/config.js", () => ({
-  loadConfig: (): unknown => mockLoadConfig(),
+  getConfig: (): unknown => mockGetConfig(),
 }));
 
 vi.mock("../../../src/db/repos/hostedOnboardingAttempts.js", () => ({
@@ -20,12 +20,12 @@ describe("reserveHostedAliasCreateAttempt", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     delete process.env["APP_MODE"];
-    mockLoadConfig.mockReturnValue({ appMode: "hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "hosted" });
     mockReserveHostedRateLimitBucketsInTransaction.mockResolvedValue(true);
   });
 
   it("does nothing in self-hosted mode", async () => {
-    mockLoadConfig.mockReturnValue({ appMode: "self-hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "self-hosted" });
     await reserveHostedAliasCreateAttempt({} as never, 123n);
     expect(mockReserveHostedRateLimitBucketsInTransaction).not.toHaveBeenCalled();
   });

@@ -2,7 +2,7 @@ import { InlineKeyboard } from "grammy";
 import type { Context } from "grammy";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type * as schema from "../../db/schema.js";
-import { loadConfig } from "../../config.js";
+import { getConfig } from "../../config.js";
 import { getAccessibleChats } from "../authorization.js";
 import { findUserById } from "../../db/repos/users.js";
 import { getEffectivePlan } from "../../billing/limits.js";
@@ -30,7 +30,7 @@ function chatIcon(type: string): string {
  * Returns null in self-hosted mode or when user billing info is unavailable.
  */
 async function buildPlanFooter(db: Db, userId: number, locale: Locale): Promise<string | null> {
-  if (loadConfig().appMode !== "hosted") return null;
+  if (getConfig().appMode !== "hosted") return null;
 
   try {
     const user = await findUserById(db, BigInt(userId));

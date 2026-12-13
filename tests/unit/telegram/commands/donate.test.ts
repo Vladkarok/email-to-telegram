@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockCtx } from "../../../helpers/mockContext.js";
 
-const mockLoadConfig = vi.fn();
+const mockGetConfig = vi.fn();
 vi.mock("../../../../src/config.js", () => ({
-  loadConfig: (): unknown => mockLoadConfig(),
+  getConfig: (): unknown => mockGetConfig(),
 }));
 
 vi.mock("../../../../src/db/client.js", () => ({
@@ -30,7 +30,7 @@ describe("/donate command", () => {
   });
 
   it("replies with title, body, and inline button linking to DONATION_URL", async () => {
-    mockLoadConfig.mockReturnValue({ billingProvider: "donation", donationUrl: DONATION_URL });
+    mockGetConfig.mockReturnValue({ billingProvider: "donation", donationUrl: DONATION_URL });
     const ctx = createMockCtx({ chatType: "private" });
 
     await donateHandler(ctx);
@@ -48,7 +48,7 @@ describe("/donate command", () => {
   });
 
   it("replies with unavailable message when donationUrl is not set", async () => {
-    mockLoadConfig.mockReturnValue({ billingProvider: "donation", donationUrl: undefined });
+    mockGetConfig.mockReturnValue({ billingProvider: "donation", donationUrl: undefined });
     const ctx = createMockCtx({ chatType: "private" });
 
     await donateHandler(ctx);
@@ -60,7 +60,7 @@ describe("/donate command", () => {
   });
 
   it("replies with unavailable when DONATION_URL is set but provider is not donation", async () => {
-    mockLoadConfig.mockReturnValue({ billingProvider: "none", donationUrl: DONATION_URL });
+    mockGetConfig.mockReturnValue({ billingProvider: "none", donationUrl: DONATION_URL });
     const ctx = createMockCtx({ chatType: "private" });
 
     await donateHandler(ctx);

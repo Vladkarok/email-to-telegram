@@ -1,5 +1,5 @@
 import type { Context } from "grammy";
-import { loadConfig } from "../../config.js";
+import { getConfig } from "../../config.js";
 import { getDb } from "../../db/client.js";
 import { upsertChat, deactivateChat } from "../../db/repos/chats.js";
 import {
@@ -28,7 +28,7 @@ export async function chatMemberHandler(ctx: Context): Promise<void> {
   invalidateReachabilityCache(chatId);
 
   if (status === "member" || status === "administrator") {
-    if (loadConfig().appMode === "hosted") {
+    if (getConfig().appMode === "hosted") {
       // Ensure the inviting user has a hosted user row (rate-limited). If we cannot
       // resolve them, still register the chat — Telegram membership is the source
       // of truth for chat-level permissions.
@@ -43,7 +43,7 @@ export async function chatMemberHandler(ctx: Context): Promise<void> {
 }
 
 async function ensureHostedActingUser(ctx: Context): Promise<void> {
-  if (loadConfig().appMode !== "hosted" || !ctx.from) return;
+  if (getConfig().appMode !== "hosted" || !ctx.from) return;
 
   const db = getDb();
   try {

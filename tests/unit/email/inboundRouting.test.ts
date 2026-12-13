@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mockLoadConfig = vi.fn(() => ({ appMode: "self-hosted" }));
+const mockGetConfig = vi.fn(() => ({ appMode: "self-hosted" }));
 vi.mock("../../../src/config.js", () => ({
-  loadConfig: (): unknown => mockLoadConfig(),
+  getConfig: (): unknown => mockGetConfig(),
 }));
 
 const mockFindAliasByLocalPart = vi.fn();
@@ -24,7 +24,7 @@ const { findAliasForInbound } = await import("../../../src/email/inboundRouting.
 describe("inbound routing", () => {
   beforeEach(() => {
     delete process.env["APP_MODE"];
-    mockLoadConfig.mockReturnValue({ appMode: "self-hosted" });
+    mockGetConfig.mockReturnValue({ appMode: "self-hosted" });
     mockFindAliasByLocalPart.mockReset();
     mockFindAliasByLocalPartAndDomainId.mockReset();
     mockFindInboundDomainByDomain.mockReset();
