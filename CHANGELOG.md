@@ -18,17 +18,55 @@ that has been running in production.
 
 ## [Unreleased]
 
+## [1.18.0] — 2026-12-13
+
+Stripe self-serve billing is removed in favor of operator-managed and donation
+modes, deferred attachment delivery and storage quota accounting are hardened
+against crashes and retries, and Telegram group prompts no longer swallow
+unrelated messages or lose state to stale button taps.
+
+### Upgrade notes
+
+- **No database migrations are required** — existing Stripe columns and tables
+  remain in place for zero-downtime compatibility.
+- Hosted instances that still set `BILLING_PROVIDER=stripe` must switch to
+  `none` or `donation` before upgrading (startup now rejects `stripe`). Leftover
+  `STRIPE_*`, `BILLING_SUCCESS_URL`, and `BILLING_CANCEL_URL` variables are
+  ignored.
+- Before deploying on a hosted instance that previously ran Stripe, verify no
+  users still carry active Stripe links
+  (`SELECT count(*) FROM users WHERE stripe_customer_id IS NOT NULL OR stripe_subscription_id IS NOT NULL`)
+  and remove the old Stripe webhook endpoint.
+
 ### Changed
 
-- CLI `--paid-through YYYY-MM-DD` now resolves to end-of-day UTC (`23:59:59.999Z`),
-  matching the admin UI and eliminating day-boundary billing-attention drift.
-- `/allow remove` now reports when no allow rule matches instead of claiming removal.
+- CLI `--paid-through YYYY-MM-DD` now resolves to end-of-day UTC
+  (`23:59:59.999Z`), matching the admin UI and eliminating day-boundary
+  billing-attention drift.
+- `/allow remove` now reports when no allow rule matches instead of claiming
+  removal (all four locales), and the allow-rules menu deletes rules by primary
+  key.
+- Slash commands and inline menu callbacks now share unified alias mutations
+  (`pause`, `resume`, `label`, `renderMode`) with SQL `status <> 'deleted'`
+  guards so concurrent soft-deletes cannot resurrect tombstoned aliases.
+- Invalid or unknown storage encryption modes now fail fast everywhere
+  (including backfill sidecars) instead of silently falling back to plaintext.
 
 ### Fixed
 
-- Inline add-rule and label-edit prompts now register pending state only after
-  Telegram accepts the message edit, and stale Cancel taps no longer clear a
-  prompt opened on another message or chat.
+- Deferred attachment preparation, orphan-file cleanup, and storage quota
+  release now run atomically across initial delivery, retries, and terminal
+  failures without losing attachments or leaking reserved bytes.
+- Failed `.eml` deletion after rejection now records a discard-only state so
+  recovery never resurrects a rejected email, and `markDeliveryLogProcessing`
+  guards status transitions to prevent duplicate sends during retry races.
+- Inline add-rule (`aa`) and label-edit (`ale`) prompts register pending state
+  only after Telegram accepts the message edit; replacing or closing a group
+  menu message clears any hidden prompt on it; stale Cancel taps no longer
+  clear prompts on other messages or buttonless `/newemail` retries; and queued
+  quick-allow picks (`qr`) are rejected after Cancel.
+- Fixed `scripts/render-preview.ts` when invoked without `--mode`, cached
+  runtime config at startup, and added a GDPR table-completeness test guard.
 
 ### Removed
 
