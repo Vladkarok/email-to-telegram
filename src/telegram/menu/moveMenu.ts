@@ -26,6 +26,7 @@ import { chatTitleForMenu } from "../chatTitle.js";
 import { getMessages, resolveLocale } from "../../i18n/index.js";
 import { getLogger } from "../../utils/logger.js";
 import { CB_ALIAS_DETAIL, CB_ALIAS_MOVE_CONFIRM, CB_ALIAS_MOVE_TARGET } from "../callbacks.js";
+import { clearPendingOnMessage } from "../session.js";
 
 type Db = NodePgDatabase<typeof schema>;
 
@@ -223,6 +224,10 @@ export async function executeAliasMove(
     // DM itself; that is the live-DM evidence.
     interactionChatId: ctx.chat?.id !== undefined ? BigInt(ctx.chat.id) : undefined,
   });
+  const msg = ctx.callbackQuery?.message;
+  const forgetHiddenPrompt = (): void => {
+    if (msg) clearPendingOnMessage(msg.chat.id, msg.message_id);
+  };
   if (!allowed.ok) {
     await ctx.editMessageText(messages.aliasMenu.moveDenied(allowed.reason), {
       parse_mode: "HTML",
@@ -231,6 +236,7 @@ export async function executeAliasMove(
         CB_ALIAS_DETAIL.build(alias.id),
       ),
     });
+    forgetHiddenPrompt();
     return;
   }
 
@@ -265,11 +271,13 @@ export async function executeAliasMove(
         CB_ALIAS_DETAIL.build(alias.id),
       ),
     });
+    forgetHiddenPrompt();
     return;
   }
 
   if (!moved.ok) {
     await ctx.editMessageText(messages.aliasActions.routingChanged, { parse_mode: "HTML" });
+    forgetHiddenPrompt();
     return;
   }
 
@@ -306,4 +314,5 @@ export async function executeAliasMove(
       ),
     },
   );
+  forgetHiddenPrompt();
 }

@@ -35,6 +35,8 @@ import {
   toggleAliasPrivacyMode,
 } from "../../src/aliases/settings.js";
 import { softDeleteAliasWithCas } from "../../src/db/repos/aliasRouting.js";
+import { updateAliasLabel, updateAliasStatus } from "../../src/db/repos/aliases.js";
+import { listAllowRules, removeAllowRuleById } from "../../src/db/repos/allowRules.js";
 import { reserveHostedAliasCreateAttempt } from "../../src/abuse/hostedAliasCreation.js";
 
 // A fixed suffix lets a test make every automatic candidate collide; null
@@ -714,10 +716,15 @@ describe.skipIf(!hasTestDatabase)("alias menu mutations on Postgres", () => {
     expect(await resumeAlias(pgdb.db, MISSING)).toEqual({ kind: "not_found" });
   });
 
-  it("refuses to pause or resume a deleted alias", async () => {
+  it("refuses to pause, resume, or mutate status/label directly on a deleted tombstone", async () => {
     await softDeleteAliasWithCas(pgdb.db, { aliasId: alias.id, expectedVersion: 0 });
     expect(await pauseAlias(pgdb.db, alias.id)).toEqual({ kind: "not_found" });
     expect(await resumeAlias(pgdb.db, alias.id)).toEqual({ kind: "not_found" });
+    // Direct repo calls exercise the SQL WHERE status <> 'deleted' guard itself.
+    expect(await updateAliasStatus(pgdb.db, alias.id, "paused")).toBe(false);
+    expect(await updateAliasStatus(pgdb.db, alias.id, "active")).toBe(false);
+    expect(await updateAliasLabel(pgdb.db, alias.id, "Resurrected")).toBe(false);
+    expect(await current()).toMatchObject({ status: "deleted", label: null });
   });
 
   it("sets a trimmed label, clears it, and writes nothing for a bad one", async () => {
@@ -751,7 +758,7 @@ describe.skipIf(!hasTestDatabase)("alias menu mutations on Postgres", () => {
     expect(await setAliasLabel(pgdb.db, alias.id, "After delete")).toEqual({ kind: "not_found" });
   });
 
-  it("removes an allow rule by its stored value and says when none matched", async () => {
+  it("removes an allow rule by value or primary key without deleting a replacement row", async () => {
     await addAllowRuleForOwner(pgdb.db, alias, { matchType: "domain", normalized: "github.com" });
 
     expect(await removeAllowRuleFromAlias(pgdb.db, alias.id, " GitHub.com ")).toEqual({
@@ -760,5 +767,30 @@ describe.skipIf(!hasTestDatabase)("alias menu mutations on Postgres", () => {
     expect(await removeAllowRuleFromAlias(pgdb.db, alias.id, "github.com")).toEqual({
       kind: "not_found",
     });
+
+    const first = await addAllowRuleForOwner(pgdb.db, alias, {
+      matchType: "domain",
+      normalized: "gitlab.com",
+    });
+    expect(first.kind).toBe("added");
+    const [firstRule] = await listAllowRules(pgdb.db, alias.id);
+    expect(firstRule).toBeDefined();
+    expect(await removeAllowRuleById(pgdb.db, firstRule.id)).toBe(true);
+
+    const replacement = await addAllowRuleForOwner(pgdb.db, alias, {
+      matchType: "domain",
+      normalized: "gitlab.com",
+    });
+    expect(replacement.kind).toBe("added");
+    const [replacementRule] = await listAllowRules(pgdb.db, alias.id);
+    expect(replacementRule).toBeDefined();
+
+    // Deleting with the obsolete rule id must not touch the replacement row.
+    expect(await removeAllowRuleById(pgdb.db, firstRule.id)).toBe(false);
+    expect((await listAllowRules(pgdb.db, alias.id)).map((r) => r.id)).toEqual([
+      replacementRule.id,
+    ]);
+    expect(await removeAllowRuleById(pgdb.db, replacementRule.id)).toBe(true);
+    expect(await listAllowRules(pgdb.db, alias.id)).toEqual([]);
   });
 });

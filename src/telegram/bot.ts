@@ -283,7 +283,7 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
       return;
     }
     await ctx.answerCallbackQuery();
-    await editChatSelectionMenu(ctx, getDb());
+    await replaceTappedMessage(ctx, () => editChatSelectionMenu(ctx, getDb()));
   });
 
   // cm:{chatId} — chat management menu
@@ -297,7 +297,9 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
       await ctx.answerCallbackQuery(messages.common.chatNotFoundShort);
       return;
     }
-    await editChatManagementMenu(ctx, getDb(), ctx.match[1], chat.title);
+    await replaceTappedMessage(ctx, () =>
+      editChatManagementMenu(ctx, getDb(), ctx.match[1], chat.title),
+    );
   });
 
   // cl:{chatId} — alias list for a chat
@@ -307,7 +309,7 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     await ctx.answerCallbackQuery();
     const chat = await findChatById(getDb(), chatId);
     const title = chat?.title ?? `Chat ${ctx.match[1]}`;
-    await editAliasListMenu(ctx, getDb(), chatId, title);
+    await replaceTappedMessage(ctx, () => editAliasListMenu(ctx, getDb(), chatId, title));
   });
 
   // cn:{chatId} — start new email flow
@@ -418,7 +420,7 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     const aliasId = ctx.match[1];
     if (await canManageAlias(getDb(), ctx.api, ctx.from.id, aliasId)) {
       await ctx.answerCallbackQuery();
-      await editAliasDetailMenu(ctx, getDb(), aliasId);
+      await replaceTappedMessage(ctx, () => editAliasDetailMenu(ctx, getDb(), aliasId));
       return;
     }
     // Every Back/Cancel in the move flow points here, including when that
@@ -440,7 +442,7 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     }
     // Already paused (a double tap): the menu shows the same state.
     await ctx.answerCallbackQuery(messages.aliasActions.pausedToast);
-    await editAliasDetailMenu(ctx, getDb(), ctx.match[1]);
+    await replaceTappedMessage(ctx, () => editAliasDetailMenu(ctx, getDb(), ctx.match[1]));
   });
 
   // ar:{aliasId} — resume alias
@@ -455,14 +457,14 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     // Already active (a double tap): the menu shows the same state. With no
     // allow rule, the redrawn menu itself says no sender gets through.
     await ctx.answerCallbackQuery(messages.aliasActions.resumedToast);
-    await editAliasDetailMenu(ctx, getDb(), ctx.match[1]);
+    await replaceTappedMessage(ctx, () => editAliasDetailMenu(ctx, getDb(), ctx.match[1]));
   });
 
   // ad:{aliasId} — ask for delete confirmation
   bot.callbackQuery(CB_ALIAS_DELETE.pattern, async (ctx) => {
     if (!(await assertAliasAccess(ctx, ctx.match[1]))) return;
     await ctx.answerCallbackQuery();
-    await editAliasDeleteConfirmMenu(ctx, getDb(), ctx.match[1]);
+    await replaceTappedMessage(ctx, () => editAliasDeleteConfirmMenu(ctx, getDb(), ctx.match[1]));
   });
 
   // adx:{aliasId} — cancel delete confirmation
@@ -470,7 +472,7 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     if (!(await assertAliasAccess(ctx, ctx.match[1]))) return;
     const messages = getMessages(await resolveLocale(ctx, getDb()));
     await ctx.answerCallbackQuery(messages.aliasActions.keptToast);
-    await editAliasDetailMenu(ctx, getDb(), ctx.match[1]);
+    await replaceTappedMessage(ctx, () => editAliasDetailMenu(ctx, getDb(), ctx.match[1]));
   });
 
   // adc:{aliasId} — confirmed delete alias
@@ -497,7 +499,7 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     await ctx.answerCallbackQuery(messages.aliasActions.deletedToast);
     const chat = await findChatById(getDb(), alias.chatId);
     const title = chat?.title ?? alias.chatId.toString();
-    await editAliasListMenu(ctx, getDb(), alias.chatId, title);
+    await replaceTappedMessage(ctx, () => editAliasListMenu(ctx, getDb(), alias.chatId, title));
   });
 
   // Move entry points accept EITHER normal admin rights or the orphan
@@ -515,19 +517,15 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
   bot.callbackQuery(CB_ALIAS_MOVE.pattern, async (ctx) => {
     if (!(await assertMoveAccess(ctx, ctx.match[1]))) return;
     await ctx.answerCallbackQuery();
-    await editMovePickerMenu(ctx, getDb(), ctx.match[1]);
+    await replaceTappedMessage(ctx, () => editMovePickerMenu(ctx, getDb(), ctx.match[1]));
   });
 
   // mt:{aliasId}:{chatId}:{version} — confirm a chosen move target
   bot.callbackQuery(CB_ALIAS_MOVE_TARGET.pattern, async (ctx) => {
     if (!(await assertMoveAccess(ctx, ctx.match[1]))) return;
     await ctx.answerCallbackQuery();
-    await editMoveConfirmMenu(
-      ctx,
-      getDb(),
-      ctx.match[1],
-      BigInt(ctx.match[2]),
-      Number(ctx.match[3]),
+    await replaceTappedMessage(ctx, () =>
+      editMoveConfirmMenu(ctx, getDb(), ctx.match[1], BigInt(ctx.match[2]), Number(ctx.match[3])),
     );
   });
 
@@ -569,7 +567,7 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     await ctx.answerCallbackQuery(
       threadId === null ? messages.aliasMenu.topicCleared : messages.aliasMenu.topicSet,
     );
-    await editAliasDetailMenu(ctx, getDb(), ctx.match[1]);
+    await replaceTappedMessage(ctx, () => editAliasDetailMenu(ctx, getDb(), ctx.match[1]));
   });
 
   // tg:{aliasId}:{version} — clear the topic, deliver in General
@@ -587,7 +585,7 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
       return;
     }
     await ctx.answerCallbackQuery(messages.aliasMenu.topicCleared);
-    await editAliasDetailMenu(ctx, getDb(), ctx.match[1]);
+    await replaceTappedMessage(ctx, () => editAliasDetailMenu(ctx, getDb(), ctx.match[1]));
   });
 
   // mx:{openerId} — dismiss a menu. Only the opener may close it (matters in
@@ -658,7 +656,7 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
   bot.callbackQuery(CB_ALLOW_RULES.pattern, async (ctx) => {
     if (!(await assertAliasAccess(ctx, ctx.match[1]))) return;
     await ctx.answerCallbackQuery();
-    await editAllowRulesMenu(ctx, getDb(), ctx.match[1]);
+    await replaceTappedMessage(ctx, () => editAllowRulesMenu(ctx, getDb(), ctx.match[1]));
   });
 
   // dr:{ruleId} — delete allow rule
@@ -674,7 +672,7 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     await ctx.answerCallbackQuery(
       removed ? messages.allowCommand.removedToast : messages.common.ruleNotFoundShort,
     );
-    await editAllowRulesMenu(ctx, getDb(), rule.emailAddressId);
+    await replaceTappedMessage(ctx, () => editAllowRulesMenu(ctx, getDb(), rule.emailAddressId));
   });
 
   // aa:{aliasId} — start add allow rule flow
@@ -702,6 +700,9 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     ) {
       return;
     }
+    // Reopening on a menu message whose earlier add-rule prompt ended: quick
+    // picks on this fresh prompt work again.
+    clearPromptEnded(promptMessage.chat.id, promptMessage.message_id);
     openPromptOnMessage(ctx.from.id, {
       action: "allowrule",
       aliasId: alias.id,
@@ -717,7 +718,10 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     const messages = getMessages(await resolveLocale(ctx, getDb()));
     await ctx.answerCallbackQuery(messages.aliasActions.cancelledToast);
     endPromptsOnTappedMessage(ctx);
-    await editAllowRulesMenu(ctx, getDb(), ctx.match[1]);
+    const tapped = ctx.callbackQuery.message;
+    // A queued quick-allow pick from the cancelled prompt must not add a rule.
+    if (tapped) markPromptEnded(tapped.chat.id, tapped.message_id);
+    await replaceTappedMessage(ctx, () => editAllowRulesMenu(ctx, getDb(), ctx.match[1]));
   });
 
   // si:{aliasId}:{o|g|a} — "who will send to this address?" on the alias-created message
@@ -860,7 +864,7 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
       return;
     }
     await ctx.answerCallbackQuery(messages.label.clearedToast);
-    await editAliasDetailMenu(ctx, getDb(), aliasId);
+    await replaceTappedMessage(ctx, () => editAliasDetailMenu(ctx, getDb(), aliasId));
   });
 
   // alx:{aliasId} — cancel label-edit
@@ -870,7 +874,7 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     endPromptsOnTappedMessage(ctx);
     const messages = getMessages(await resolveLocale(ctx, getDb()));
     await ctx.answerCallbackQuery(messages.label.cancelledToast);
-    await editAliasDetailMenu(ctx, getDb(), aliasId);
+    await replaceTappedMessage(ctx, () => editAliasDetailMenu(ctx, getDb(), aliasId));
   });
 
   return bot;
@@ -1253,6 +1257,13 @@ async function quickAllow(
 ): Promise<void> {
   if (!(await assertHostedAliasReady(ctx, aliasId))) return;
   if (!(await assertAliasAccess(ctx, aliasId, { fresh: true }))) return;
+  const tapped = ctx.callbackQuery.message;
+  // A queued quick pick from an add-rule prompt that was already cancelled or
+  // answered must not add the domain.
+  if (then === "rules" && tapped && promptEnded(tapped.chat.id, tapped.message_id)) {
+    await ctx.answerCallbackQuery();
+    return;
+  }
   const messages = getMessages(await resolveLocale(ctx, getDb()));
   const alias = await findAliasById(getDb(), aliasId);
   if (!alias) {
@@ -1263,12 +1274,16 @@ async function quickAllow(
   if (!(await addAllowRuleForAlias(ctx, getDb(), alias, domain))) return;
   if (then === "detail") {
     // The user sees the new state and next steps.
-    await editAliasDetailMenu(ctx, getDb(), aliasId).catch(() => {});
+    await editAliasDetailMenu(ctx, getDb(), aliasId)
+      .then(() => forgetPromptOnTappedMessage(ctx))
+      .catch(() => {});
     return;
   }
   // A quick pick on the add-rule prompt answers it, whoever tapped it:
-  // later text is no longer an allow rule. A prompt open elsewhere stays.
+  // later text is no longer an allow rule, and a second queued quick pick
+  // must not add another domain. A prompt open elsewhere stays.
   forgetPromptOnTappedMessage(ctx);
+  if (tapped) markPromptEnded(tapped.chat.id, tapped.message_id);
   await editAllowRulesMenu(ctx, getDb(), aliasId).catch(() => {});
 }
 
@@ -1280,6 +1295,19 @@ async function redrawAliasSettings(ctx: Context, aliasId: string, locale: Locale
     parse_mode: "HTML",
     reply_markup: buildAliasSettingsKeyboard(alias, true, locale),
   });
+  forgetPromptOnTappedMessage(ctx);
+}
+
+/**
+ * Runs a callback redraw of the tapped message and forgets any prompt that
+ * was previously shown on it once the redraw succeeds, so a hidden prompt
+ * cannot consume the next message in a group.
+ */
+async function replaceTappedMessage(ctx: Context, redraw: () => Promise<unknown>): Promise<void> {
+  await redraw();
+  forgetPromptOnTappedMessage(ctx);
+  const message = ctx.callbackQuery?.message;
+  if (message) markPromptEnded(message.chat.id, message.message_id);
 }
 
 /** Ends the name prompt behind a Cancel tap; the toast and screen depend on the chat. */
@@ -1292,11 +1320,10 @@ async function cancelNamePrompt(ctx: Context): Promise<void> {
   // An Auto name tap sent just before this Cancel must not create an alias.
   if (tapped) markPromptEnded(tapped.chat.id, tapped.message_id);
   if (ctx.chat?.type !== "private") {
-    forgetPromptOnTappedMessage(ctx);
     await closeMenuMessage(ctx);
     return;
   }
-  await editChatSelectionMenu(ctx, getDb());
+  await replaceTappedMessage(ctx, () => editChatSelectionMenu(ctx, getDb()));
 }
 
 /**
@@ -1326,6 +1353,9 @@ async function closeMenuMessage(ctx: Context): Promise<void> {
   } catch {
     await ctx.editMessageReplyMarkup().catch(() => {});
   }
+  forgetPromptOnTappedMessage(ctx);
+  const message = ctx.callbackQuery?.message;
+  if (message) markPromptEnded(message.chat.id, message.message_id);
 }
 
 /**

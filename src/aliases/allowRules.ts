@@ -4,8 +4,9 @@
  * the pending text reply and the activation button all end in
  * `insertAllowRule`; each caller keeps its own transaction and locks (see
  * Appendix A3 of the 2026-11-21 deepen-delivery-and-admission contract).
- * `/allow remove` and the rules menu's delete button share
- * `removeAllowRuleFromAlias`.
+ * `/allow remove` uses `removeAllowRuleFromAlias` to match by normalized
+ * value, while the rules menu's delete button removes a specific row by
+ * primary key via `removeAllowRuleById`.
  */
 import { eq } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";

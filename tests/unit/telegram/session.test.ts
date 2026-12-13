@@ -172,10 +172,10 @@ describe("ended prompts", () => {
       expect(matchPendingOnMessage(allowRule, at, "alias_label")).toBeUndefined();
     });
 
-    it("matches a prompt from before prompts knew their message anywhere in its chat", () => {
-      const legacy = { action: "newemail", chatId: -7n, chatTitle: "G", promptChatId: -7 } as const;
-      expect(matchPendingOnMessage(legacy, { chatId: -7, messageId: 9 })).toBe(legacy);
-      expect(matchPendingOnMessage(legacy, { chatId: -8, messageId: 9 })).toBeUndefined();
+    it("does not match a buttonless prompt (no promptMessageId) against a tapped button", () => {
+      const retry = { action: "newemail", chatId: -7n, chatTitle: "G", promptChatId: -7 } as const;
+      expect(matchPendingOnMessage(retry, { chatId: -7, messageId: 9 })).toBeUndefined();
+      expect(matchPendingOnMessage(retry, { chatId: -7 })).toBeUndefined();
     });
 
     it("clears the user's prompt only when it is the one on the tapped message", () => {

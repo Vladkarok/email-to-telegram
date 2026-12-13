@@ -131,9 +131,10 @@ export interface TappedMessage {
 
 /**
  * `pending` when it is the prompt shown on the tapped message (and of
- * `action`, when given): same chat, and same message whenever both ids are
- * known. Anything else, such as a newer prompt in another chat or on another
- * message, gets undefined, so a stale button never ends or answers it.
+ * `action`, when given): same chat and same message id. Prompts without a
+ * message id (such as a buttonless `/newemail <name>` retry) never match a
+ * callback button on another message, so a stale button never ends or answers
+ * them.
  */
 export function matchPendingOnMessage<A extends PendingAction["action"]>(
   pending: PendingAction | undefined,
@@ -142,7 +143,7 @@ export function matchPendingOnMessage<A extends PendingAction["action"]>(
 ): Extract<PendingAction, { action: A }> | undefined {
   if (!pending || pending.promptChatId !== tapped.chatId) return undefined;
   if (action !== undefined && pending.action !== action) return undefined;
-  if (pending.promptMessageId !== undefined && tapped.messageId !== pending.promptMessageId) {
+  if (pending.promptMessageId === undefined || tapped.messageId !== pending.promptMessageId) {
     return undefined;
   }
   return pending as Extract<PendingAction, { action: A }>;

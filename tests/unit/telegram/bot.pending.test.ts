@@ -9,8 +9,10 @@ const mockGetPending = vi.fn();
 const mockClearPending = vi.fn();
 const mockSetPending = vi.fn();
 const mockClearPendingOnMessage = vi.fn();
+let realSession!: typeof import("../../../src/telegram/session.js");
 vi.mock("../../../src/telegram/session.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../src/telegram/session.js")>();
+  realSession = actual;
   return {
     ...actual,
     getPending: (...args: unknown[]): unknown => mockGetPending(...args),
@@ -197,14 +199,15 @@ const mockEditReplyMarkup = vi
 function buildCallbackUpdate(
   data: string,
   chat: { id: number; type: "private" | "group" | "supergroup" } = { id: 123, type: "private" },
-  message: { message_thread_id?: number; is_topic_message?: boolean } = {},
+  message: { message_id?: number; message_thread_id?: number; is_topic_message?: boolean } = {},
+  fromId = 123,
 ) {
   return {
     update_id: 1,
     callback_query: {
       id: "cb-1",
       from: {
-        id: 123,
+        id: fromId,
         is_bot: false,
         first_name: "Test",
       },
@@ -249,6 +252,18 @@ function useSessionStore(initial: unknown): { current: () => unknown } {
     stored = undefined;
   });
   return { current: () => stored };
+}
+
+/** Backs the session mocks with the real multi-user session store. */
+function useRealSessionStore(): void {
+  mockGetPending.mockImplementation((userId: number) => realSession.getPending(userId));
+  mockSetPending.mockImplementation((userId: number, pending: never) =>
+    realSession.setPending(userId, pending),
+  );
+  mockClearPending.mockImplementation((userId: number) => realSession.clearPending(userId));
+  mockClearPendingOnMessage.mockImplementation((chatId: number, messageId: number) =>
+    realSession.clearPendingOnMessage(chatId, messageId),
+  );
 }
 
 function markupEdits(ctx: ReturnType<typeof createMockCtx>): unknown[][] {
@@ -803,6 +818,7 @@ describe("pending text flow", () => {
         chatTitle: "Group",
         messageThreadId: 77n,
         promptChatId: group.id,
+        promptMessageId: 1,
         rejections: 2,
       });
       const bot = createInitializedBot();
@@ -897,6 +913,7 @@ describe("pending text flow", () => {
         chatId: BigInt(group.id),
         chatTitle: "Group",
         promptChatId: group.id,
+        promptMessageId: 1,
         inFlight: true,
       });
       const bot = createInitializedBot();
@@ -1535,6 +1552,138 @@ describe("pending text flow", () => {
         expect(store.current()).toBeUndefined();
         expect(mockClearPending).toHaveBeenCalledWith(123);
       });
+
+      it("does not clear a newer buttonless /newemail retry (no promptMessageId)", async () => {
+        const buttonlessRetry = {
+          action: "newemail",
+          chatId: 123n,
+          chatTitle: "DM",
+          promptChatId: 123,
+          rejections: 1,
+        };
+        const store = useSessionStore(buttonlessRetry);
+        const bot = createInitializedBot();
+
+        await bot.handleUpdate(buildCallbackUpdate(`${prefix}:${ALIAS}`) as never);
+
+        expect(store.current()).toBe(buttonlessRetry);
+        expect(mockClearPending).not.toHaveBeenCalled();
+      });
+
+      it("clears another member's prompt on the tapped message while keeping the tapper's own prompt on another message", async () => {
+        useRealSessionStore();
+        const group = { id: GROUP_CHAT, type: "supergroup" } as const;
+        realSession.setPending(123, {
+          action,
+          aliasId: ALIAS,
+          ...(action === "allowrule" ? { aliasLocalPart: "alerts" } : {}),
+          promptChatId: group.id,
+          promptMessageId: 1,
+        } as never);
+        const otherPrompt = {
+          action: "alias_label" as const,
+          aliasId: ALIAS,
+          promptChatId: group.id,
+          promptMessageId: 2,
+        };
+        realSession.setPending(456, otherPrompt);
+        const bot = createInitializedBot();
+
+        await bot.handleUpdate(
+          buildCallbackUpdate(`${prefix}:${ALIAS}`, group, { message_id: 1 }, 456) as never,
+        );
+
+        expect(realSession.getPending(123)).toBeUndefined();
+        expect(realSession.getPending(456)).toEqual(otherPrompt);
+      });
+    });
+
+    it("nc does not clear a newer buttonless /newemail retry", async () => {
+      const group = { id: GROUP_CHAT, type: "supergroup" } as const;
+      const buttonlessRetry = {
+        action: "newemail",
+        chatId: BigInt(group.id),
+        chatTitle: "Group",
+        promptChatId: group.id,
+        rejections: 1,
+      };
+      const store = useSessionStore(buttonlessRetry);
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate("nc:123", group) as never);
+
+      expect(store.current()).toBe(buttonlessRetry);
+      expect(mockClearPending).not.toHaveBeenCalled();
+    });
+
+    it("aa -> na -> qr refuses the queued quick pick, while aa -> na -> aa -> qr works again", async () => {
+      useRealSessionStore();
+      mockFindAliasById.mockResolvedValue({
+        id: ALIAS,
+        localPart: "alerts",
+        fullAddress: "alerts@mail.example",
+        label: null,
+      });
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate(`aa:${ALIAS}`) as never);
+      await bot.handleUpdate(buildCallbackUpdate(`na:${ALIAS}`) as never);
+      await bot.handleUpdate(buildCallbackUpdate(`qr:${ALIAS}:github.com`) as never);
+
+      expect(mockAddAllowRuleForAlias).not.toHaveBeenCalled();
+
+      await bot.handleUpdate(buildCallbackUpdate(`aa:${ALIAS}`) as never);
+      await bot.handleUpdate(buildCallbackUpdate(`qr:${ALIAS}:github.com`) as never);
+
+      expect(mockAddAllowRuleForAlias).toHaveBeenCalledTimes(1);
+      expect(mockAddAllowRuleForAlias).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({ id: ALIAS }),
+        "github.com",
+      );
+    });
+
+    it("clears an open prompt when another group admin replaces or closes its message (alc, mx, am)", async () => {
+      useRealSessionStore();
+      const group = { id: GROUP_CHAT, type: "supergroup" } as const;
+      mockFindAliasById.mockResolvedValue({
+        id: ALIAS,
+        localPart: "alerts",
+        fullAddress: "alerts@mail.example",
+        label: "Ops",
+      });
+      const bot = createInitializedBot();
+
+      // Admin A opens ale -> Admin B's queued alc replaces the message
+      await bot.handleUpdate(
+        buildCallbackUpdate(`ale:${ALIAS}`, group, { message_id: 10 }, 123) as never,
+      );
+      expect(realSession.getPending(123)?.action).toBe("alias_label");
+      await bot.handleUpdate(
+        buildCallbackUpdate(`alc:${ALIAS}`, group, { message_id: 10 }, 456) as never,
+      );
+      expect(realSession.getPending(123)).toBeUndefined();
+
+      // Admin A opens ale -> Admin B (menu opener) closes the message with mx
+      await bot.handleUpdate(
+        buildCallbackUpdate(`ale:${ALIAS}`, group, { message_id: 11 }, 123) as never,
+      );
+      expect(realSession.getPending(123)?.action).toBe("alias_label");
+      await bot.handleUpdate(
+        buildCallbackUpdate("mx:456", group, { message_id: 11 }, 456) as never,
+      );
+      expect(realSession.getPending(123)).toBeUndefined();
+
+      // Admin A opens aa -> Admin B's queued am replaces the message
+      await bot.handleUpdate(
+        buildCallbackUpdate(`aa:${ALIAS}`, group, { message_id: 12 }, 123) as never,
+      );
+      expect(realSession.getPending(123)?.action).toBe("allowrule");
+      await bot.handleUpdate(
+        buildCallbackUpdate(`am:${ALIAS}`, group, { message_id: 12 }, 456) as never,
+      );
+      expect(realSession.getPending(123)).toBeUndefined();
     });
   });
 
