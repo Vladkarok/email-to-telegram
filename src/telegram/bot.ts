@@ -127,7 +127,6 @@ import {
   toggleAliasBodyDedup,
   toggleAliasPrivacyMode,
 } from "../aliases/settings.js";
-import { removeAllowRuleFromAlias } from "../aliases/allowRules.js";
 import {
   editMovePickerMenu,
   editMoveConfirmMenu,
@@ -136,7 +135,7 @@ import {
 } from "./menu/moveMenu.js";
 import { editOrphanMenu, executeOrphanDelete } from "./menu/orphanMenu.js";
 import { findChatById } from "../db/repos/chats.js";
-import { findAllowRuleById } from "../db/repos/allowRules.js";
+import { findAllowRuleById, removeAllowRuleById } from "../db/repos/allowRules.js";
 import {
   afterRejection,
   clearPending,
@@ -671,9 +670,10 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
       return;
     }
     if (!(await assertAliasAccess(ctx, rule.emailAddressId, { fresh: true }))) return;
-    // The rule was found a moment ago, so the toast goes before the write.
-    await ctx.answerCallbackQuery(messages.allowCommand.removedToast);
-    await removeAllowRuleFromAlias(getDb(), rule.emailAddressId, rule.matchValue);
+    const removed = await removeAllowRuleById(getDb(), rule.id);
+    await ctx.answerCallbackQuery(
+      removed ? messages.allowCommand.removedToast : messages.common.ruleNotFoundShort,
+    );
     await editAllowRulesMenu(ctx, getDb(), rule.emailAddressId);
   });
 
@@ -760,6 +760,9 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
       ),
     );
     if (!shown) return;
+    // Re-check after the edit await: a concurrent answer on this message may
+    // have ended the prompt while editMessageText was in flight.
+    if (promptEnded(chatId, messageId)) return;
     openPromptOnMessage(ctx.from.id, {
       action: "allowrule",
       aliasId,
@@ -947,7 +950,7 @@ async function labelHandler(ctx: Context): Promise<void> {
 
   const alias = result.alias;
   const address = escapeHtml(alias.fullAddress);
-  const labelled = await setAliasLabel(getDb(), alias.id, labelInput);
+  const labelled = await setAliasLabel(getDb(), alias.id, labelInput, { allowClearFlag: true });
   switch (labelled.kind) {
     case "set":
       await ctx.reply(messages.label.setSuccess(escapeHtml(labelled.label), address), {
@@ -1095,7 +1098,11 @@ export async function handlePendingTextMessage(ctx: Context, next: NextFunction)
     // Ended before the write, so a second message meanwhile is not a label.
     clearPending(ctx.from.id);
     await clearPromptKeyboard(ctx, pending);
-    const labelled = await setAliasLabel(getDb(), pending.aliasId, text);
+    const labelled = await setAliasLabel(
+      getDb(),
+      pending.aliasId,
+      input.kind === "set" ? input.label : null,
+    );
     if (labelled.kind === "not_found") {
       await ctx.reply(messages.common.aliasNotFound);
       return;
@@ -1202,20 +1209,21 @@ async function showPromptOnTappedMessage(
     return true;
   } catch (error) {
     if (isMessageNotModified(error)) return true;
-    getLogger().warn({ err: error }, "Prompt not shown: edit failed");
+    getLogger().warn(
+      { err: error, chatId: ctx.chat?.id, messageId: ctx.callbackQuery?.message?.message_id },
+      "Prompt not shown: edit failed",
+    );
     return false;
   }
 }
 
 /**
  * Registers a prompt that is on screen on its message. One prompt per
- * message: another member's open prompt on it ends here. The message may
- * have carried a prompt that ended; its buttons work again.
+ * message: another member's open prompt on it ends here.
  */
 function openPromptOnMessage(userId: number, pending: PendingAction): void {
   if (pending.promptMessageId !== undefined) {
     clearPendingOnMessage(pending.promptChatId, pending.promptMessageId);
-    clearPromptEnded(pending.promptChatId, pending.promptMessageId);
   }
   setPending(userId, pending);
 }

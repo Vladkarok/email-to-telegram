@@ -55,31 +55,31 @@ export async function pauseAlias(db: Db, aliasId: string): Promise<AliasPauseRes
   const alias = await findAliasById(db, aliasId);
   if (!alias || alias.status === "deleted") return { kind: "not_found" };
   if (alias.status === "paused") return { kind: "already_paused" };
-  await updateAliasStatus(db, aliasId, "paused");
+  if (!(await updateAliasStatus(db, aliasId, "paused"))) return { kind: "not_found" };
   return { kind: "paused" };
 }
 
 export type AliasResumeResult =
-  | { kind: "resumed"; alias: EmailAddress; hasAllowRules: boolean }
+  | { kind: "resumed"; hasAllowRules: boolean }
   | { kind: "already_active" }
   | { kind: "not_found" };
 
 /**
  * Delivers to a paused alias again. `hasAllowRules` is false when the alias
  * still rejects every mail, so the caller can ask who will send instead of
- * saying mail arrives again. `alias` is the row as written.
+ * saying mail arrives again.
  */
 export async function resumeAlias(db: Db, aliasId: string): Promise<AliasResumeResult> {
   const alias = await findAliasById(db, aliasId);
   if (!alias || alias.status === "deleted") return { kind: "not_found" };
   if (alias.status === "active") return { kind: "already_active" };
   const ruleCount = (await countAllowRulesByAliasIds(db, [aliasId])).get(aliasId) ?? 0;
-  await updateAliasStatus(db, aliasId, "active");
-  return { kind: "resumed", alias: { ...alias, status: "active" }, hasAllowRules: ruleCount > 0 };
+  if (!(await updateAliasStatus(db, aliasId, "active"))) return { kind: "not_found" };
+  return { kind: "resumed", hasAllowRules: ruleCount > 0 };
 }
 
 export const MAX_ALIAS_LABEL_LENGTH = 64;
-/** Typed as the label, removes it (the `/label` command and the label prompt). */
+/** Flag accepted by `/label <alias> --clear` to remove the label. */
 export const CLEAR_LABEL_INPUT = "--clear";
 
 export type AliasLabelInput =
@@ -90,14 +90,24 @@ export type AliasLabelInput =
 
 export type AliasLabelResult = AliasLabelInput | { kind: "not_found" };
 
+export interface AliasLabelParseOptions {
+  /** Treat `--clear` as a clear request (used by `/label`; prompts keep it literal). */
+  allowClearFlag?: boolean;
+}
+
 /**
  * What a typed label asks for: trimmed, at most `MAX_ALIAS_LABEL_LENGTH`
- * characters. `null` or `--clear` removes the label. No database access, so
- * a caller can turn a bad label down before it touches anything.
+ * characters. `null` (and `--clear` when `allowClearFlag` is set) removes
+ * the label. No database access, so a caller can turn a bad label down
+ * before it touches anything.
  */
-export function parseAliasLabelInput(rawInput: string | null): AliasLabelInput {
-  const input = rawInput?.trim() ?? null;
-  if (input === null || input === CLEAR_LABEL_INPUT) return { kind: "cleared" };
+export function parseAliasLabelInput(
+  rawInput: string | null,
+  options?: AliasLabelParseOptions,
+): AliasLabelInput {
+  if (rawInput === null) return { kind: "cleared" };
+  const input = rawInput.trim();
+  if (options?.allowClearFlag && input === CLEAR_LABEL_INPUT) return { kind: "cleared" };
   if (!input) return { kind: "empty" };
   if (input.length > MAX_ALIAS_LABEL_LENGTH) {
     return { kind: "too_long", max: MAX_ALIAS_LABEL_LENGTH };
@@ -107,19 +117,19 @@ export function parseAliasLabelInput(rawInput: string | null): AliasLabelInput {
 
 /**
  * Sets or clears an alias label from what the user typed (see
- * `parseAliasLabelInput`). A bad label is turned down before the alias is
- * looked up, so it writes nothing.
+ * `parseAliasLabelInput`). A bad label is turned down before any database
+ * write, and the UPDATE itself guards `status <> 'deleted'`.
  */
 export async function setAliasLabel(
   db: Db,
   aliasId: string,
   rawInput: string | null,
+  options?: AliasLabelParseOptions,
 ): Promise<AliasLabelResult> {
-  const parsed = parseAliasLabelInput(rawInput);
+  const parsed = parseAliasLabelInput(rawInput, options);
   if (parsed.kind === "empty" || parsed.kind === "too_long") return parsed;
-  const alias = await findAliasById(db, aliasId);
-  if (!alias || alias.status === "deleted") return { kind: "not_found" };
-  await updateAliasLabel(db, aliasId, parsed.kind === "set" ? parsed.label : null);
+  const updated = await updateAliasLabel(db, aliasId, parsed.kind === "set" ? parsed.label : null);
+  if (!updated) return { kind: "not_found" };
   return parsed;
 }
 

@@ -202,15 +202,18 @@ export async function countAliasesByStatus(
   return rows.map((row) => ({ status: row.status, count: Number(row.count) }));
 }
 
+/** Updates status on a live (non-deleted) alias; returns whether a row matched. */
 export async function updateAliasStatus(
   db: Db,
   id: string,
   status: "active" | "paused",
-): Promise<void> {
-  await db
+): Promise<boolean> {
+  const updated = await db
     .update(emailAddresses)
     .set({ status, updatedAt: new Date() })
-    .where(eq(emailAddresses.id, id));
+    .where(and(eq(emailAddresses.id, id), ne(emailAddresses.status, "deleted")))
+    .returning({ id: emailAddresses.id });
+  return updated.length > 0;
 }
 
 /**
@@ -316,9 +319,12 @@ export async function updateAliasPrivacyMode(
     .where(eq(emailAddresses.id, id));
 }
 
-export async function updateAliasLabel(db: Db, id: string, label: string | null): Promise<void> {
-  await db
+/** Updates label on a live (non-deleted) alias; returns whether a row matched. */
+export async function updateAliasLabel(db: Db, id: string, label: string | null): Promise<boolean> {
+  const updated = await db
     .update(emailAddresses)
     .set({ label, updatedAt: new Date() })
-    .where(eq(emailAddresses.id, id));
+    .where(and(eq(emailAddresses.id, id), ne(emailAddresses.status, "deleted")))
+    .returning({ id: emailAddresses.id });
+  return updated.length > 0;
 }

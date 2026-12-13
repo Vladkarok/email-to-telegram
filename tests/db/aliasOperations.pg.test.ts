@@ -702,8 +702,7 @@ describe.skipIf(!hasTestDatabase)("alias menu mutations on Postgres", () => {
 
     await pauseAlias(pgdb.db, alias.id);
     const bare = await resumeAlias(pgdb.db, alias.id);
-    expect(bare).toMatchObject({ kind: "resumed", hasAllowRules: false });
-    expect(bare.kind === "resumed" && bare.alias.status).toBe("active");
+    expect(bare).toEqual({ kind: "resumed", hasAllowRules: false });
     expect(await current()).toMatchObject({ status: "active" });
 
     await addAllowRuleForOwner(pgdb.db, alias, { matchType: "domain", normalized: "github.com" });
@@ -735,13 +734,21 @@ describe.skipIf(!hasTestDatabase)("alias menu mutations on Postgres", () => {
     });
     expect(await current()).toMatchObject({ label: "Billing" });
 
-    expect(await setAliasLabel(pgdb.db, alias.id, "--clear")).toEqual({ kind: "cleared" });
+    expect(await setAliasLabel(pgdb.db, alias.id, "--clear", { allowClearFlag: true })).toEqual({
+      kind: "cleared",
+    });
     expect(await current()).toMatchObject({ label: null });
-    await setAliasLabel(pgdb.db, alias.id, "Again");
+    expect(await setAliasLabel(pgdb.db, alias.id, "--clear")).toEqual({
+      kind: "set",
+      label: "--clear",
+    });
+    expect(await current()).toMatchObject({ label: "--clear" });
     expect(await setAliasLabel(pgdb.db, alias.id, null)).toEqual({ kind: "cleared" });
     expect(await current()).toMatchObject({ label: null });
 
     expect(await setAliasLabel(pgdb.db, MISSING, "Billing")).toEqual({ kind: "not_found" });
+    await softDeleteAliasWithCas(pgdb.db, { aliasId: alias.id, expectedVersion: 0 });
+    expect(await setAliasLabel(pgdb.db, alias.id, "After delete")).toEqual({ kind: "not_found" });
   });
 
   it("removes an allow rule by its stored value and says when none matched", async () => {

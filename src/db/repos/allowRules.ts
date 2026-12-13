@@ -51,6 +51,15 @@ export async function removeAllowRule(
   return removed.length;
 }
 
+/** Deletes one allow rule by its primary key; returns whether a row went. */
+export async function removeAllowRuleById(db: Db, id: string): Promise<boolean> {
+  const removed = await db
+    .delete(allowRules)
+    .where(eq(allowRules.id, id))
+    .returning({ id: allowRules.id });
+  return removed.length > 0;
+}
+
 export async function findAllowRuleById(db: Db, id: string): Promise<AllowRule | null> {
   const [rule] = await db.select().from(allowRules).where(eq(allowRules.id, id)).limit(1);
   return rule ?? null;

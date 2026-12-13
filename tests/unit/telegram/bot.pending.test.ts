@@ -136,10 +136,12 @@ vi.mock("../../../src/db/repos/chats.js", () => ({
 }));
 const mockFindAllowRuleById = vi.fn();
 const mockRemoveAllowRule = vi.fn();
+const mockRemoveAllowRuleById = vi.fn();
 const mockCountAllowRulesByAliasIds = vi.fn();
 vi.mock("../../../src/db/repos/allowRules.js", () => ({
   findAllowRuleById: (...args: unknown[]): unknown => mockFindAllowRuleById(...args),
   removeAllowRule: (...args: unknown[]): unknown => mockRemoveAllowRule(...args),
+  removeAllowRuleById: (...args: unknown[]): unknown => mockRemoveAllowRuleById(...args),
   countAllowRulesByAliasIds: (...args: unknown[]): unknown =>
     mockCountAllowRulesByAliasIds(...args),
 }));
@@ -280,6 +282,9 @@ describe("pending text flow", () => {
     });
     mockAddAllowRuleForAlias.mockResolvedValue(true);
     mockCreateEmailAlias.mockResolvedValue(undefined);
+    mockUpdateAliasStatus.mockResolvedValue(true);
+    mockUpdateAliasLabel.mockResolvedValue(true);
+    mockRemoveAllowRuleById.mockResolvedValue(true);
   });
 
   afterAll(() => {
@@ -1211,11 +1216,11 @@ describe("pending text flow", () => {
 
       expect(mockAnswerCallbackQuery).toHaveBeenCalledTimes(1);
       expect(mockAnswerCallbackQuery).toHaveBeenCalledWith(expect.stringMatching(/access denied/i));
-      expect(mockRemoveAllowRule).not.toHaveBeenCalled();
+      expect(mockRemoveAllowRuleById).not.toHaveBeenCalled();
       expect(mockEditAllowRulesMenu).not.toHaveBeenCalled();
     });
 
-    it("runs the fresh access check before the removed toast, then removes the rule", async () => {
+    it("runs the fresh access check, deletes by rule id, then answers the removed toast", async () => {
       mockFindAllowRuleById.mockResolvedValue(rule);
       const bot = createInitializedBot();
 
@@ -1228,18 +1233,27 @@ describe("pending text flow", () => {
         rule.emailAddressId,
         { fresh: true },
       );
+      expect(mockRemoveAllowRuleById).toHaveBeenCalledWith(expect.anything(), ruleId);
+      expect(mockCanManageAlias.mock.invocationCallOrder[0]).toBeLessThan(
+        mockRemoveAllowRuleById.mock.invocationCallOrder[0],
+      );
       expect(mockAnswerCallbackQuery).toHaveBeenCalledTimes(1);
       expect(mockAnswerCallbackQuery).toHaveBeenCalledWith("Rule removed.");
-      expect(mockCanManageAlias.mock.invocationCallOrder[0]).toBeLessThan(
-        mockAnswerCallbackQuery.mock.invocationCallOrder[0],
+      expect(mockEditAllowRulesMenu).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        rule.emailAddressId,
       );
-      expect(mockRemoveAllowRule).toHaveBeenCalledWith(expect.anything(), {
-        emailAddressId: rule.emailAddressId,
-        matchValue: rule.matchValue,
-      });
-      expect(mockAnswerCallbackQuery.mock.invocationCallOrder[0]).toBeLessThan(
-        mockRemoveAllowRule.mock.invocationCallOrder[0],
-      );
+    });
+
+    it("toasts rule not found when the rule was already deleted before the delete landed", async () => {
+      mockFindAllowRuleById.mockResolvedValue(rule);
+      mockRemoveAllowRuleById.mockResolvedValue(false);
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate(`dr:${ruleId}`) as never);
+
+      expect(mockAnswerCallbackQuery).toHaveBeenCalledWith("Rule not found.");
       expect(mockEditAllowRulesMenu).toHaveBeenCalledWith(
         expect.anything(),
         expect.anything(),
@@ -1256,7 +1270,7 @@ describe("pending text flow", () => {
       expect(mockAnswerCallbackQuery).toHaveBeenCalledTimes(1);
       expect(mockAnswerCallbackQuery).toHaveBeenCalledWith("Rule not found.");
       expect(mockCanManageAlias).not.toHaveBeenCalled();
-      expect(mockRemoveAllowRule).not.toHaveBeenCalled();
+      expect(mockRemoveAllowRuleById).not.toHaveBeenCalled();
     });
   });
 
@@ -1572,16 +1586,16 @@ describe("pending text flow", () => {
     });
 
     it.each([["ap"], ["ar"], ["alc"]])(
-      "%s on a missing alias toasts Alias not found and writes nothing",
+      "%s on a missing alias toasts Alias not found and does not redraw the menu",
       async (prefix) => {
         mockFindAliasById.mockResolvedValue(null);
+        mockUpdateAliasLabel.mockResolvedValue(false);
         const bot = createInitializedBot();
 
         await bot.handleUpdate(buildCallbackUpdate(`${prefix}:${ALIAS}`) as never);
 
         expect(mockAnswerCallbackQuery).toHaveBeenCalledWith(en.common.aliasNotFoundShort);
         expect(mockUpdateAliasStatus).not.toHaveBeenCalled();
-        expect(mockUpdateAliasLabel).not.toHaveBeenCalled();
         expect(mockEditAliasDetailMenu).not.toHaveBeenCalled();
       },
     );
@@ -1651,6 +1665,18 @@ describe("pending text flow", () => {
 
       expect(mockSetPending).not.toHaveBeenCalled();
       expect(mockEditMessageText).not.toHaveBeenCalled();
+    });
+
+    it("opens nothing if the prompt ended while editMessageText was in flight", async () => {
+      mockEditMessageText.mockImplementationOnce((() => {
+        markPromptEnded(123, 1);
+        return Promise.resolve({});
+      }) as never);
+      const bot = createInitializedBot();
+
+      await bot.handleUpdate(buildCallbackUpdate(`si:${ALIAS}:o`) as never);
+
+      expect(mockSetPending).not.toHaveBeenCalled();
     });
 
     it("a double tap shows and counts the prompt once", async () => {

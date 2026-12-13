@@ -47,6 +47,8 @@ function aliasWith(status: string): Record<string, unknown> {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockUpdateAliasStatus.mockResolvedValue(true);
+  mockUpdateAliasLabel.mockResolvedValue(true);
 });
 
 describe("pauseAlias", () => {
@@ -62,6 +64,12 @@ describe("pauseAlias", () => {
     expect(mockUpdateAliasStatus).not.toHaveBeenCalled();
   });
 
+  it("returns not_found if the alias was deleted before the update landed", async () => {
+    mockFindAliasById.mockResolvedValue(aliasWith("active"));
+    mockUpdateAliasStatus.mockResolvedValue(false);
+    expect(await pauseAlias(db, ID)).toEqual({ kind: "not_found" });
+  });
+
   it.each([[null], [aliasWith("deleted")]])("answers not_found for %o", async (row) => {
     mockFindAliasById.mockResolvedValue(row);
     expect(await pauseAlias(db, ID)).toEqual({ kind: "not_found" });
@@ -70,12 +78,11 @@ describe("pauseAlias", () => {
 });
 
 describe("resumeAlias", () => {
-  it("resumes a paused alias and returns the row as written", async () => {
+  it("resumes a paused alias", async () => {
     mockFindAliasById.mockResolvedValue(aliasWith("paused"));
     mockCountAllowRules.mockResolvedValue(new Map([[ID, 2]]));
     expect(await resumeAlias(db, ID)).toEqual({
       kind: "resumed",
-      alias: aliasWith("active"),
       hasAllowRules: true,
     });
     expect(mockUpdateAliasStatus).toHaveBeenCalledWith(db, ID, "active");
@@ -84,13 +91,20 @@ describe("resumeAlias", () => {
   it("says when the resumed alias still lets no sender through", async () => {
     mockFindAliasById.mockResolvedValue(aliasWith("paused"));
     mockCountAllowRules.mockResolvedValue(new Map());
-    expect(await resumeAlias(db, ID)).toMatchObject({ kind: "resumed", hasAllowRules: false });
+    expect(await resumeAlias(db, ID)).toEqual({ kind: "resumed", hasAllowRules: false });
   });
 
   it("writes nothing for an alias already active", async () => {
     mockFindAliasById.mockResolvedValue(aliasWith("active"));
     expect(await resumeAlias(db, ID)).toEqual({ kind: "already_active" });
     expect(mockUpdateAliasStatus).not.toHaveBeenCalled();
+  });
+
+  it("returns not_found if the alias was deleted before the update landed", async () => {
+    mockFindAliasById.mockResolvedValue(aliasWith("paused"));
+    mockCountAllowRules.mockResolvedValue(new Map());
+    mockUpdateAliasStatus.mockResolvedValue(false);
+    expect(await resumeAlias(db, ID)).toEqual({ kind: "not_found" });
   });
 
   it.each([[null], [aliasWith("deleted")]])("answers not_found for %o", async (row) => {
@@ -101,10 +115,6 @@ describe("resumeAlias", () => {
 });
 
 describe("setAliasLabel", () => {
-  beforeEach(() => {
-    mockFindAliasById.mockResolvedValue(aliasWith("active"));
-  });
-
   it("stores the trimmed label", async () => {
     expect(await setAliasLabel(db, ID, "  Billing  ")).toEqual({ kind: "set", label: "Billing" });
     expect(mockUpdateAliasLabel).toHaveBeenCalledWith(db, ID, "Billing");
@@ -115,9 +125,17 @@ describe("setAliasLabel", () => {
     expect(await setAliasLabel(db, ID, label)).toEqual({ kind: "set", label });
   });
 
-  it.each([[null], ["--clear"], ["  --clear  "]])("clears the label for %o", async (input) => {
-    expect(await setAliasLabel(db, ID, input)).toEqual({ kind: "cleared" });
+  it("clears the label for null, and for --clear only when allowClearFlag is set", async () => {
+    expect(await setAliasLabel(db, ID, null)).toEqual({ kind: "cleared" });
     expect(mockUpdateAliasLabel).toHaveBeenCalledWith(db, ID, null);
+
+    expect(await setAliasLabel(db, ID, "  --clear  ", { allowClearFlag: true })).toEqual({
+      kind: "cleared",
+    });
+    expect(mockUpdateAliasLabel).toHaveBeenLastCalledWith(db, ID, null);
+
+    expect(await setAliasLabel(db, ID, "--clear")).toEqual({ kind: "set", label: "--clear" });
+    expect(mockUpdateAliasLabel).toHaveBeenLastCalledWith(db, ID, "--clear");
   });
 
   it.each([
@@ -130,16 +148,16 @@ describe("setAliasLabel", () => {
     expect(mockUpdateAliasLabel).not.toHaveBeenCalled();
   });
 
-  it.each([[null], [aliasWith("deleted")]])("answers not_found for %o", async (row) => {
-    mockFindAliasById.mockResolvedValue(row);
+  it("answers not_found when the guarded UPDATE matches no live alias", async () => {
+    mockUpdateAliasLabel.mockResolvedValue(false);
     expect(await setAliasLabel(db, ID, "Billing")).toEqual({ kind: "not_found" });
     expect(await setAliasLabel(db, ID, null)).toEqual({ kind: "not_found" });
-    expect(mockUpdateAliasLabel).not.toHaveBeenCalled();
   });
 
   it("parses input the same way without a database", () => {
     expect(parseAliasLabelInput(" Ops ")).toEqual({ kind: "set", label: "Ops" });
-    expect(parseAliasLabelInput("--clear")).toEqual({ kind: "cleared" });
+    expect(parseAliasLabelInput("--clear")).toEqual({ kind: "set", label: "--clear" });
+    expect(parseAliasLabelInput("--clear", { allowClearFlag: true })).toEqual({ kind: "cleared" });
     expect(parseAliasLabelInput("")).toEqual({ kind: "empty" });
   });
 });
