@@ -600,7 +600,7 @@ describe("runner", () => {
     ["the alias delivered meanwhile", { working: true }],
   ])("stale when %s: no send", async (_label, change) => {
     const { api, sendMessage } = makeApi();
-    mockRevalidate.mockResolvedValue(revalidation(change as Partial<ActivationRevalidationRow>));
+    mockRevalidate.mockResolvedValue(revalidation(change));
     await run(rawRequest(), { api });
     expect(sendMessage).not.toHaveBeenCalled();
     expect(await noticeCount("raw", "stale")).toBe(1);
@@ -985,9 +985,7 @@ describe("rejected-sender notice: runner", () => {
     ["the alias moved", { routingVersion: 4 }],
     ["the owner turned the notices off", { rejectionNoticesEnabled: false }],
   ])("stale when %s: no send", async (_label, change) => {
-    mockRevalidate.mockResolvedValue(
-      workingRevalidation(change as Partial<ActivationRevalidationRow>),
-    );
+    mockRevalidate.mockResolvedValue(workingRevalidation(change));
     const { api, sendMessage } = makeApi();
     await run(rawRequest(), { api });
     expect(sendMessage).not.toHaveBeenCalled();
@@ -998,9 +996,7 @@ describe("rejected-sender notice: runner", () => {
     ["replaced by a later claim", { token: "ZZZZZZZZZZZZZZZZZZZZZZ" }],
     ["spent", { token: null }],
   ])("a token %s: still sent, without the one-tap", async (_label, change) => {
-    mockRevalidate.mockResolvedValue(
-      workingRevalidation({ domain: "github.com", ...(change as { token: string | null }) }),
-    );
+    mockRevalidate.mockResolvedValue(workingRevalidation({ domain: "github.com", ...change }));
     const { api, sent } = makeApi();
     await run(rawRequest(), { api });
     expect(sent).toHaveLength(1);

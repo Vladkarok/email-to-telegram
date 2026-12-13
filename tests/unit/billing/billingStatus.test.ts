@@ -106,7 +106,7 @@ describe("buildBillingStatusText", () => {
       user: {
         displayName: "Acme Co",
         planCode: "free",
-        subscriptionStatus: "<b>fake</b>" as never,
+        subscriptionStatus: "<b>fake</b>",
         currentPeriodEnd: null,
       },
       month: "2026-04",

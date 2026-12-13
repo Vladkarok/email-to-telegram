@@ -84,12 +84,7 @@ export async function createDeliveryLog(
   } catch (err: unknown) {
     // 23505 = unique_violation — another pipeline inserted the same email
     // concurrently; treat this as a duplicate, not an error.
-    if (
-      err != null &&
-      typeof err === "object" &&
-      "code" in err &&
-      (err as { code: unknown }).code === "23505"
-    ) {
+    if (err != null && typeof err === "object" && "code" in err && err.code === "23505") {
       return null;
     }
     throw err;

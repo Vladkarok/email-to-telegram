@@ -32,6 +32,6 @@ export async function withBoundedTransaction<T>(
     await tx.execute(
       sql`select set_config('statement_timeout', ${timeouts.statementTimeout}, true), set_config('lock_timeout', ${timeouts.lockTimeout}, true)`,
     );
-    return work(tx as Db);
+    return work(tx);
   });
 }

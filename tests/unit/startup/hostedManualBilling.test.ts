@@ -26,7 +26,7 @@ function startupOptions(overrides: Partial<StartupOptions>): StartupOptions {
     manualNote: null,
     warnings: [],
     ...overrides,
-  } as StartupOptions;
+  };
 }
 
 describe("hostedManualBilling helpers", () => {

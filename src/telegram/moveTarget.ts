@@ -55,7 +55,7 @@ async function getMember(
   userId: number,
 ): Promise<ChatMemberShape | null> {
   try {
-    return (await api.getChatMember(Number(chatId), userId)) as unknown as ChatMemberShape;
+    return await api.getChatMember(Number(chatId), userId);
   } catch {
     // Timeouts, chat-not-found, bot-removed — all indistinguishable here and
     // all disqualifying. The orphan probe (layer 3) is the place that cares
