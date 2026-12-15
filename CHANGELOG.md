@@ -1002,3 +1002,40 @@ Planned scope for the first public-tagged release:
 - Operations runbook for the monitoring stack under `docs/operations/`.
 - Hosted-service draft policies (acceptable use, pricing direction,
   privacy and data requests) under `docs/hosted/`.
+
+[Unreleased]: https://github.com/Vladkarok/email-to-telegram/compare/v1.18.0...HEAD
+[1.18.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.17.0...v1.18.0
+[1.17.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.16.0...v1.17.0
+[1.16.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.15.0...v1.16.0
+[1.15.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.14.0...v1.15.0
+[1.14.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.13.7...v1.14.0
+[1.13.7]: https://github.com/Vladkarok/email-to-telegram/compare/v1.13.6...v1.13.7
+[1.13.6]: https://github.com/Vladkarok/email-to-telegram/compare/v1.13.5...v1.13.6
+[1.13.5]: https://github.com/Vladkarok/email-to-telegram/compare/v1.13.4...v1.13.5
+[1.13.4]: https://github.com/Vladkarok/email-to-telegram/compare/v1.13.3...v1.13.4
+[1.13.3]: https://github.com/Vladkarok/email-to-telegram/compare/v1.13.2...v1.13.3
+[1.13.2]: https://github.com/Vladkarok/email-to-telegram/compare/v1.13.1...v1.13.2
+[1.13.1]: https://github.com/Vladkarok/email-to-telegram/compare/v1.13.0...v1.13.1
+[1.13.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.12.2...v1.13.0
+[1.12.2]: https://github.com/Vladkarok/email-to-telegram/compare/v1.12.1...v1.12.2
+[1.12.1]: https://github.com/Vladkarok/email-to-telegram/compare/v1.12.0...v1.12.1
+[1.12.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.11.0...v1.12.0
+[1.11.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.10.0...v1.11.0
+[1.10.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.9.0...v1.10.0
+[1.9.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.8.0...v1.9.0
+[1.8.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.7.0...v1.8.0
+[1.7.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.6.3...v1.7.0
+[1.6.3]: https://github.com/Vladkarok/email-to-telegram/compare/v1.6.2...v1.6.3
+[1.6.2]: https://github.com/Vladkarok/email-to-telegram/compare/v1.6.1...v1.6.2
+[1.6.1]: https://github.com/Vladkarok/email-to-telegram/compare/v1.6.0...v1.6.1
+[1.6.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.5.0...v1.6.0
+[1.5.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.4.3...v1.5.0
+[1.4.3]: https://github.com/Vladkarok/email-to-telegram/compare/v1.4.2...v1.4.3
+[1.4.2]: https://github.com/Vladkarok/email-to-telegram/compare/v1.4.1...v1.4.2
+[1.4.1]: https://github.com/Vladkarok/email-to-telegram/compare/v1.4.0...v1.4.1
+[1.4.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.3.0...v1.4.0
+[1.3.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.2.1...v1.3.0
+[1.2.1]: https://github.com/Vladkarok/email-to-telegram/compare/v1.2.0...v1.2.1
+[1.2.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/Vladkarok/email-to-telegram/releases/tag/v1.0.0
