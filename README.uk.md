@@ -7,7 +7,7 @@ Telegram-бота, вкажіть, хто може на неї писати, і 
 [English](README.md) · Українська · [中文](README.zh-CN.md) ·
 [Français](README.fr.md) · [Italiano](README.it.md)
 
-![Демо: створення аліаса, лист, отримання в Telegram](docs/assets/demo.gif)
+<img src="docs/assets/demo.webp" alt="Демо: створення аліаса, лист, отримання в Telegram" width="380" />
 
 ## Два способи користуватися
 

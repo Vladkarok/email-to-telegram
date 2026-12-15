@@ -7,7 +7,7 @@ topic.
 Read this in: [Українська](README.uk.md) · [中文](README.zh-CN.md) ·
 [Français](README.fr.md) · [Italiano](README.it.md)
 
-![Demo: create alias, send email, receive in Telegram](docs/assets/demo.gif)
+<img src="docs/assets/demo.webp" alt="Demo: create alias, send email, receive in Telegram" width="380" />
 
 ## Two ways to use it
 
