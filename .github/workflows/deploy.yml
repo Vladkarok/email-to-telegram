@@ -71,6 +71,10 @@ jobs:
               echo "package.json version ${pkg_version} does not match release tag ${release_tag}; bump it in a PR before tagging" >&2
               exit 1
             fi
+            if ! git show "${release_sha}:CHANGELOG.md" | grep -qE "^## \[${pkg_version}\]"; then
+              echo "CHANGELOG.md has no '## [${pkg_version}]' section for ${release_tag}; add release notes in a PR before tagging" >&2
+              exit 1
+            fi
           fi
 
           echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
@@ -109,6 +113,14 @@ jobs:
           tags: |
             ghcr.io/vladkarok/email-to-telegram:latest
             ghcr.io/vladkarok/email-to-telegram:${{ needs.resolve-release.outputs.release_tag }}
+          labels: |
+            org.opencontainers.image.title=email-to-telegram
+            org.opencontainers.image.description=Email aliases that deliver to Telegram (Cloudflare Email Routing -> Worker -> VPS -> Telegram)
+            org.opencontainers.image.source=https://github.com/Vladkarok/email-to-telegram
+            org.opencontainers.image.url=https://vladkarok.github.io/email-to-telegram/
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.version=${{ needs.resolve-release.outputs.release_tag }}
+            org.opencontainers.image.revision=${{ needs.resolve-release.outputs.release_sha }}
 
   deploy-from-tag-push:
     name: Deploy to VPS
@@ -195,6 +207,55 @@ jobs:
           if [ -n "${ETG_INCOMING:-}" ]; then
             timeout -k 10 60 ssh prod "rm -rf '$ETG_INCOMING'"
           fi
+
+  publish-release:
+    name: Publish GitHub Release
+    if: github.repository == 'Vladkarok/email-to-telegram' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [resolve-release, deploy-from-tag-push]
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve-release.outputs.release_sha }}
+
+      - name: Create GitHub Release from CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.resolve-release.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "GitHub Release ${RELEASE_TAG} already exists; skipping."
+            exit 0
+          fi
+
+          python3 - "$RELEASE_TAG" <<'PY' > release-notes.md
+          import re, sys
+          from pathlib import Path
+
+          tag = sys.argv[1]
+          version = tag.lstrip("v")
+          text = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(
+              rf"^## \[{re.escape(version)}\][^\n]*\n+(.*?)(?=^## \[|^\[[^\]]+\]:\s*https?://|\Z)",
+              text,
+              flags=re.M | re.S,
+          )
+          if not m or not m.group(1).strip():
+              sys.exit(f"No CHANGELOG.md notes found for {tag}")
+          print(m.group(1).strip())
+          PY
+
+          gh release create "$RELEASE_TAG" \
+            --verify-tag \
+            --title "$RELEASE_TAG" \
+            --notes-file release-notes.md \
+            --latest
 
   redeploy-existing-release:
     name: Redeploy existing release to VPS

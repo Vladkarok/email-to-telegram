@@ -18,9 +18,9 @@ that apply to the operator-run hosted instance.
 - [Pricing and terms](./hosted/pricing-and-terms/)
 - [Support — common issues](./hosted/support/)
 
-The hosted instance is in beta. Live billing is not implemented yet; the
-pricing and terms document describes the planned shape so prospective hosted
-users can review direction early.
+The hosted instance is in donation-only beta: a single free tier for everyone,
+supported by donations and case-by-case arrangements, with no automated
+billing. See [Pricing and terms](./hosted/pricing-and-terms/) for details.
 
 ## Self-hosting
 
