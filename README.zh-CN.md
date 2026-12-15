@@ -5,7 +5,7 @@
 [English](README.md) · [Українська](README.uk.md) · 中文 ·
 [Français](README.fr.md) · [Italiano](README.it.md)
 
-![演示：创建别名、发送邮件、在 Telegram 中收到](docs/assets/demo.gif)
+<img src="docs/assets/demo.webp" alt="演示：创建别名、发送邮件、在 Telegram 中收到" width="380" />
 
 ## 两种使用方式
 

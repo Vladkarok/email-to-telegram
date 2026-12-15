@@ -7,7 +7,7 @@ dans une conversation privée, un groupe ou un sujet de forum.
 [English](README.md) · [Українська](README.uk.md) · [中文](README.zh-CN.md) ·
 Français · [Italiano](README.it.md)
 
-![Démo : créer un alias, envoyer un e-mail, le recevoir dans Telegram](docs/assets/demo.gif)
+<img src="docs/assets/demo.webp" alt="Démo : créer un alias, envoyer un e-mail, le recevoir dans Telegram" width="380" />
 
 ## Deux façons de l'utiliser
 

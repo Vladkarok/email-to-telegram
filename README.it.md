@@ -7,7 +7,7 @@ un gruppo o in un topic del forum.
 [English](README.md) · [Українська](README.uk.md) · [中文](README.zh-CN.md) ·
 [Français](README.fr.md) · Italiano
 
-![Demo: crea un alias, invia un'email, ricevila su Telegram](docs/assets/demo.gif)
+<img src="docs/assets/demo.webp" alt="Demo: crea un alias, invia un'email, ricevila su Telegram" width="380" />
 
 ## Due modi per usarlo
 
