@@ -54,6 +54,7 @@ financiers, ou tout autre contenu très confidentiel.
 
 Qui peut voir votre courrier :
 
+- Cloudflare (achemine le courrier entrant) et Telegram (conserve les messages livrés)
 - l'opérateur du serveur et toute personne ayant accès à ses sauvegardes
 - toute personne ayant accès à la conversation Telegram de destination
 - toute personne ayant accès au jeton du bot

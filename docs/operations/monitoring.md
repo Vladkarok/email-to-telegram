@@ -7,6 +7,9 @@ description: >-
 
 # Monitoring Stack
 
+> This runbook documents the hosted deployment's two-VM monitoring stack; none
+> of it is required to self-host `email-to-telegram`.
+
 <!-- Docker and Go templates below use double braces; keep Jekyll's Liquid away from them. {% raw %} -->
 
 ## Overview
@@ -243,7 +246,7 @@ Push (server: the staging gateway; consumer: prod Promtail), from `promtail-a` t
 
 ## The host lock
 
-Every job that changes a VM (`Deploy`, `Deploy Staging`, `Deploy Monitoring`, `Deploy Monitoring Agent`) shares a job-level concurrency group per VM, `host-prod` or `host-staging`, with `cancel-in-progress: false` and `queue: max`: a second run waits in the queue instead of replacing a pending one. Each workflow also has a workflow-level group of its own (`deploy-release`, `deploy-staging`, `deploy-monitoring`, `deploy-monitoring-agent-<environment>`), also queued, so its runs start in trigger order. On the VM, each remote script also takes `flock -w 900 ~/.etg-deploy.lock` and fails if the lock is still held after 15 minutes. The monitoring deploy jobs time out after 30 minutes; the app deploy jobs (`Deploy`, `Deploy Staging`) after 50, because their deploy script's own bounds add up to 22 minutes for the stages, plus a few for its other Docker calls, on top of the lock wait (README, "Release workflow"). An app deploy job takes the lock once, for the network check, the file install and the deploy script.
+Every job that changes a VM (`Deploy`, `Deploy Staging`, `Deploy Monitoring`, `Deploy Monitoring Agent`) shares a job-level concurrency group per VM, `host-prod` or `host-staging`, with `cancel-in-progress: false` and `queue: max`: a second run waits in the queue instead of replacing a pending one. Each workflow also has a workflow-level group of its own (`deploy-release`, `deploy-staging`, `deploy-monitoring`, `deploy-monitoring-agent-<environment>`), also queued, so its runs start in trigger order. On the VM, each remote script also takes `flock -w 900 ~/.etg-deploy.lock` and fails if the lock is still held after 15 minutes. The monitoring deploy jobs time out after 30 minutes; the app deploy jobs (`Deploy`, `Deploy Staging`) after 55, because their deploy script's own bounds add up to 22 minutes for the stages, plus a few for its other Docker calls, on top of the lock wait (README, "Release workflow"). An app deploy job takes the lock once, for the network check, the file install and the deploy script.
 
 `Deploy Staging` deploys the image its own build pushed, tagged `main-<commit>`, together with that commit's compose file; `:main` is still pushed but no longer deployed.
 
@@ -388,7 +391,7 @@ All gauges/counters are prefixed `email_to_telegram_`. Exposed at `GET /metrics`
 | `email_to_telegram_build_info{version}`                            | gauge     | Always 1; `version` is the running app version from `package.json`                                                                                                                                                                                                          | `max by (version)(email_to_telegram_build_info)`                                                                 |
 | `email_to_telegram_users{state}`                                   | gauge     | Users by state (`total`, `allowed`, `with_alias`, `accepted_mail_this_month`, `ever_delivered`; see below)                                                                                                                                                                  | `email_to_telegram_users{state="ever_delivered"}`                                                                |
 | `email_to_telegram_users_total`                                    | gauge     | Total users across all plans                                                                                                                                                                                                                                                | `email_to_telegram_users_total`                                                                                  |
-| `email_to_telegram_active_users_by_plan{plan}`                     | gauge     | Active users by plan                                                                                                                                                                                                                                                        | `email_to_telegram_active_users_by_plan{plan="pro"}`                                                             |
+| `email_to_telegram_active_users_by_plan{plan}`                     | gauge     | Stored users grouped by plan                                                                                                                                                                                                                                                | `email_to_telegram_active_users_by_plan{plan="free"}`                                                            |
 | `email_to_telegram_chats{state}`                                   | gauge     | Chats by state (`total`, `active`)                                                                                                                                                                                                                                          | `email_to_telegram_chats{state="active"}`                                                                        |
 | `email_to_telegram_aliases{status}`                                | gauge     | Aliases grouped by status (`active`, `paused`, `deleted`)                                                                                                                                                                                                                   | `sum by (status)(email_to_telegram_aliases)`                                                                     |
 | `email_to_telegram_attachments_stored`                             | gauge     | Stored attachment count                                                                                                                                                                                                                                                     | `email_to_telegram_attachments_stored`                                                                           |
@@ -588,7 +591,7 @@ dimensions: `db`, `disk`, `telegram`, `inbound`.
   the VPS app via `wrangler deploy --env production` (see
   `cloudflare-worker/`). This alert exists because a v1.2.0 app change went
   v2-only while the prod Worker was still on v1, and inbound was silently down
-  for ~9 days. See `docs/agent/DECISIONS.md`.
+  for ~9 days.
 
 ### External heartbeat (healthchecks.io)
 

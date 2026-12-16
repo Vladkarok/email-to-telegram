@@ -36,7 +36,7 @@ Core panels:
 - Telegram send failures by coarse error class.
 - Manual plan grants by plan.
 - Quota rejections by reason.
-- Active users by stored plan.
+- Stored users by plan (`email_to_telegram_active_users_by_plan`).
 
 Rollback: set `METRICS_ENABLED=false` and restart the app. No schema changes are
 introduced by metrics.

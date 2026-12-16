@@ -7,6 +7,9 @@ description: >-
 
 # Disaster recovery
 
+> This runbook documents the hosted deployment's backup setup; self-hosted
+> installs can adopt whichever parts fit their host.
+
 How to rebuild a deployment from off-site material after its host is gone,
 and how to rehearse it.
 
@@ -21,8 +24,16 @@ and how to rehearse it.
 | Code, compose file, images             | GitHub, GHCR                                                | —                                                                    |
 | Full-VM image (hosted deployment)      | Backblaze B2, restic repository, weekly                     | Rebuild from the steps below instead of restoring the whole VM.      |
 
-Attachment and raw-email files are **not** copied off-site. They have short
-TTLs; after a rebuild, links to older stored files return "not found".
+The nightly R2 database backup does **not** include attachment or raw-email
+files (those live in Docker volumes and have short TTLs). The weekly B2
+full-VM image (hosted deployment below) captures the entire VM disk, including
+those volumes and `.env`.
+
+> **Encrypted storage note (`STORAGE_ENCRYPTION_MODE=local-v1`):** On startup,
+> `storageReadiness` verifies decryption against the newest stored attachment
+> file on disk. After a database-only restore without `/data/attachments`,
+> either restore `/data/attachments` from the VM image or clear stale
+> attachment rows whose files no longer exist before starting the app.
 
 ## Off-site backup job
 
@@ -63,13 +74,13 @@ sudo bash -c 'set -a; . /etc/etg-r2/restic.env; . /etc/etg-r2/credentials.env; r
 
 The hosted deployment also keeps weekly whole-VM copies off the hypervisor,
 for a faster restore than a rebuild. A cron job on the Proxmox host runs
-`vzdump` for each VM uncompressed into a root-owned staging directory, backs
-the archive up with restic to a private Backblaze B2 bucket (restic encrypts
-and deduplicates, so a week's copy uploads only what changed), deletes the
-staged archive and keeps 4 weekly snapshots per VM. The restic password lives
-only on that host and in the operator's password manager. The bucket keeps
-only the latest version of each object, so pruned data stops counting
-against storage a day later.
+`vzdump` for the prod VM uncompressed into a root-owned staging directory,
+backs the archive up with restic to a private Backblaze B2 bucket (restic
+encrypts and deduplicates), deletes the staged archive, and keeps only the
+latest snapshot (`--keep-last 1`). The restic password lives only on that host
+and in the operator's password manager. The bucket keeps only the latest
+version of each object, so pruned data stops counting against storage a day
+later.
 
 Restore a VM onto any Proxmox host:
 

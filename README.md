@@ -52,10 +52,13 @@ confidential content.
 
 Who can see your mail:
 
-- The VPS operator and anyone with access to its backups may be able to access stored mail content
-- Anyone with access to the destination Telegram chat can read forwarded messages
-- Anyone with access to the bot token has meaningful visibility into bot-delivered content
-- Telegram forwarding is a convenience channel, not a life-safety or sole paging system
+- Cloudflare (routes inbound mail) and Telegram (stores delivered messages)
+- The server operator and anyone with access to its backups
+- Anyone with access to the destination Telegram chat
+- Anyone with access to the bot token
+
+Telegram forwarding is a convenience channel, not a life-safety or sole paging
+system.
 
 ## Architecture
 
@@ -123,6 +126,8 @@ You need:
 - A Telegram bot token from `@BotFather`
 - One Telegram user ID to bootstrap as the first operator
 - A Linux VPS with Docker Engine and the Docker Compose plugin installed
+- Node.js 22 or newer on any machine you use to deploy the Cloudflare Worker
+  with Wrangler
 
 The first operator matters: set `INITIAL_ALLOWED_USERS` in `.env` on the first
 deploy, otherwise the bot starts but nobody is authorized to manage aliases.
@@ -150,7 +155,7 @@ root, for example `alerts@example.com`.
 ### 4. Clone the repo on the VPS
 
 ```bash
-git clone <your-fork-or-repo-url> email-to-telegram
+git clone https://github.com/Vladkarok/email-to-telegram.git
 cd email-to-telegram
 ```
 
@@ -177,7 +182,7 @@ Optional but useful on a real deployment:
 
 - `TRUST_PROXY=true` when the app is reachable EXCLUSIVELY through a trusted reverse proxy. Required for per-client rate limits to work behind the bundled `docker-compose.yml` (Caddy/nginx in front of `HOST_BIND_IP`). Leave unset/`false` if clients can reach the app directly — otherwise `X-Forwarded-For` can be spoofed to bypass rate limits.
 - `BACKUP_DIR=/data/backups`
-- `BACKUP_ARCHIVE_ENCRYPTION=storage-key`
+- `STORAGE_ENCRYPTION_MODE=local-v1` + `MASTER_ENCRYPTION_KEY=<64 hex chars>` + `BACKUP_ARCHIVE_ENCRYPTION=storage-key` (to encrypt stored raw mail, attachments, and nightly database dumps at rest; `BACKUP_ARCHIVE_ENCRYPTION=storage-key` requires `local-v1` encryption to be enabled)
 - `HEALTHCHECKS_URL=...`
 - `ALERT_CHAT_ID=...`
 
@@ -269,22 +274,35 @@ then be forwarded to the VPS over HTTPS.
 
 ### 11. Bootstrap the Telegram side
 
-1. Start a DM with your bot
-2. Run `/start`
-3. Add the bot to the target group or forum if you want deliveries there
-4. In the bot DM, run `/start` again and select the chat
-5. Create an alias with `/newemail alerts`
-6. Add at least one allow rule, for example:
+1. Start a DM with your bot and run `/start`
+2. Create an alias in the DM with `/newemail alerts` (or add the bot to a
+   group/forum topic and run `/newemail alerts` inside that chat, or pick the
+   group from the `/start` menu and tap **New Email**)
+3. Add at least one allow rule, for example:
 
 ```text
-/allow add alerts-ab12cd github.com
+/allow add alerts github.com
 ```
 
 Without an allow rule, all mail to that alias is rejected.
 
+### 12. Send a real test message
+
+Send a message from an allowed sender to the alias you created, for example:
+
+```text
+alerts@example.com
+```
+
+Verify:
+
+- the Telegram message appears
+- attachment links work
+- `/healthz` still returns `200`
+
 ### Alias settings
 
-Each alias currently has three delivery-format settings:
+Each alias has three delivery-format settings:
 
 - Render mode: `html` (default) or `plaintext`
 - Privacy mode: `on` or `off`
@@ -301,13 +319,10 @@ Body dedup is off by default for new aliases because alerting systems often send
 repeated messages with the same body, and hiding those by default is riskier than
 letting a duplicate through.
 
-Upgraded installations keep body dedup enabled on existing aliases so behavior does
-not change unexpectedly until you choose to change that setting.
-
 ### Operator admin UI
 
-Hosted deployments can enable a small internal admin Web UI for support and
-manual billing operations.
+Hosted deployments (`APP_MODE=hosted`) can enable a small internal admin Web UI
+for support and manual limit adjustments.
 
 Enable it in `.env`:
 
@@ -330,12 +345,12 @@ Open:
 https://mail.example.com/admin
 ```
 
-The app redirects to `/admin/login`. There is no username in the first admin
-version: paste `ADMIN_SECRET` into the login form. After login, the admin UI can
-search users and grant/renew/downgrade manual plans from the user detail page.
-Manual plans do not expire on their own: once the paid-through date passes, the
-user is listed under Billing Attention on the dashboard and keeps the plan until
-you downgrade it by hand.
+The app redirects to `/admin/login`. Paste `ADMIN_SECRET` into the login form
+(there is no separate username). After login, the admin UI can search users and
+grant/renew/downgrade manual limit plans from the user detail page. Manual
+plans do not expire on their own: once the review date passes, the user is
+listed under Billing Attention on the dashboard and keeps the plan until you
+change it by hand.
 
 Operational notes:
 
@@ -346,20 +361,6 @@ Operational notes:
 - Disable the admin UI by setting `ADMIN_ENABLED=false` and restarting the app.
 - Keep `/admin` behind your normal HTTPS reverse proxy; adding Cloudflare Access
   or Tailscale in front of it is recommended for hosted operations.
-
-### 12. Send a real test message
-
-Send a message from an allowed sender to the generated alias, for example:
-
-```text
-alerts-ab12cd@example.com
-```
-
-Verify:
-
-- the Telegram message appears
-- attachment links work
-- `/healthz` still returns `200`
 
 ## Configuration reference
 
@@ -480,13 +481,13 @@ Tag-based releases are optional.
 
 If you use the included GitHub Actions workflows:
 
-1. CI runs on both `dev` and `main`, and on pull requests targeting either branch
-2. The production VPS stays release-only; there is no built-in workflow that
-   deploys `dev` automatically to `oracle-shiny`
-3. Before tagging, bump `version` in `package.json` to the release version
-   through a normal PR; the release workflow refuses a tag that does not match
-   it
-4. Pushing a release tag like `v1.2.3` builds `:latest` plus `:v1.2.3`
+1. CI runs on pushes to `main` and on pull requests targeting `main`
+2. The production VPS stays release-only (tagged `v*` releases)
+3. Before tagging, bump `version` in `package.json` and add a matching
+   `CHANGELOG.md` section through a normal PR; the release workflow refuses a
+   tag that does not match them
+4. Pushing a release tag like `v1.2.3` builds `:latest` plus `:v1.2.3`, deploys
+   to prod, and automatically publishes the GitHub Release from `CHANGELOG.md`
 5. The release deploy job copies the tagged commit's `docker-compose.yml` and
    `.github/scripts/deploy-app.sh` to the VPS and runs the script there (see
    below)
@@ -758,9 +759,18 @@ flock -w 900 ~/.etg-deploy.lock env IMAGE_TAG=v1.2.3 \
 
 ## Other docs
 
-- [`devdocs/encryption-todo.md`](./devdocs/encryption-todo.md) tracks future encryption work
-- [`docs/examples/docker-compose.standalone.yml`](./docs/examples/docker-compose.standalone.yml) is a clean first-install compose example
-- [`docs/examples/Caddyfile`](./docs/examples/Caddyfile) is the matching Caddy example
+- [Published documentation site](https://vladkarok.github.io/email-to-telegram/)
+  (hosted policies, support, monitoring, and disaster recovery)
+- [`docs/operations/monitoring.md`](./docs/operations/monitoring.md) —
+  Prometheus, Grafana, and Loki stack
+- [`docs/operations/disaster-recovery.md`](./docs/operations/disaster-recovery.md)
+  — off-site backups and rebuild runbook
+- [`docs/examples/docker-compose.standalone.yml`](./docs/examples/docker-compose.standalone.yml)
+  — standalone first-install compose example
+- [`docs/examples/Caddyfile`](./docs/examples/Caddyfile) — matching Caddy
+  example
+- [`devdocs/encryption-todo.md`](./devdocs/encryption-todo.md) — future
+  encryption notes
 
 ## License
 

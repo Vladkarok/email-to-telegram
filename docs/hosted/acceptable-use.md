@@ -10,10 +10,10 @@ description: >-
 This is the acceptable-use policy for the hosted service. It is not legal
 advice.
 
-> **Status:** Hosted is in donation-only beta with no live billing. The abuse
-> policy below applies to the current beta hosted service. Abuse and privacy
-> contact: `vladyslavkarpenko3@gmail.com` (mark the subject line `ABUSE:`
-> for abuse reports to help triage).
+> **Status:** The hosted service is free and supported by donations, with no
+> automated billing. The abuse policy below applies to all hosted usage. Abuse
+> and privacy contact: `vladyslavkarpenko3@gmail.com` (mark the subject line
+> `ABUSE:` for abuse reports to help triage).
 
 ## Intended Use
 
@@ -60,7 +60,7 @@ practical control for the incident.
 
 The free hosted tier is for evaluation and small personal workflows. Free-tier
 accounts may be rate-limited, blocked, or disabled when traffic looks abusive,
-automated, or risky for shared-domain reputation.
+spammy, or risky for shared-domain reputation.
 
 ## Enforcement
 
