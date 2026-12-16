@@ -36,13 +36,18 @@ Check what rules are active:
 /allow list <alias>
 ```
 
-The bot tells you in a private message when an alias rejects mail. For a new
-alias that has not received mail yet, that is the bounce notice. Once an
-alias receives mail, a notice names the rejected sender's domain, at most once per alias
-and domain in 7 days and at most 3 times a day. Either notice offers a
-one-tap button that allows the domain when that domain authenticated the
-message. To stop notices about an alias that already receives mail, tap
-**Turn off these notices** or send `/settings notices off`.
+The bot tells you in a private message when an alias rejects mail (best-effort):
+
+- **New alias (bounce notice):** up to 3 notices over the alias's lifetime, at
+  most once every 24 hours, until it receives its first mail.
+- **Working alias (rejected-sender notice):** once an alias has received mail,
+  a notice names the rejected sender's domain, at most once per alias and domain
+  in 7 days and at most 3 times a day.
+
+Either notice offers a one-tap button that allows the domain when that domain
+authenticated the message. To stop rejected-sender notices across your account
+for working aliases, tap **Turn off these notices** or send
+`/settings notices off`.
 
 **Forwarding from Gmail.** Gmail's automatic forwarding keeps the original
 sender in the `From:` line, so a `gmail.com` rule does not cover forwarded
@@ -83,12 +88,16 @@ write from your own Gmail, allow that one address. To set up forwarding:
 
 **In a group chat:**
 
-- The bot must be a member of the group. Add it with
-  `@tgemails_Bot` if it is not already present.
-- If the bot is present but not responding to commands, it may be in
-  [privacy mode](https://core.telegram.org/bots/features#privacy-mode).
-  Either promote it to admin, or send `/start` directly in the group to
-  trigger the menu.
+- The bot must be a member of the group, and managing aliases in a group
+  requires you to be a group creator or admin. Add `@tgemails_Bot` if it is not
+  already present.
+- Run `/newemail` directly inside the group (or forum topic) to create an alias
+  for that chat. Sending `/start` in a group points you back to a DM with the
+  bot.
+- If Telegram's [bot privacy mode](https://core.telegram.org/bots/features#privacy-mode)
+  is active (the default), the bot cannot read plain messages in a group:
+  answer its prompts by **replying directly to the prompt message**, or promote
+  the bot to group admin.
 
 ---
 
@@ -102,43 +111,55 @@ on the hosted instance. Try a different name.
 to prevent impersonation. Pick a personal or project-specific name like
 `newsletters`, `shopping`, or `myproject-ci`.
 
-**Plan limit reached** — free accounts have a cap on the number of active
-aliases. Use `/plan` to see your limit and `/listemail` to see how many you
-have. Delete unused aliases with `/deleteemail <alias>` to free a slot, or
-ask support about higher limits (see [Still stuck?](#still-stuck)).
+**Plan limit reached** — free accounts have a cap on the number of aliases
+(paused aliases also count toward this limit). Use `/plan` to see your limit
+and `/listemail` to see how many you have. Delete unused aliases with
+`/deleteemail <alias>` to free a slot, or ask support about higher limits (see
+[Still stuck?](#still-stuck)).
 
 ---
 
 ## 4. Attachments are missing or files are not downloading
 
-**Message or file is too large.** Every plan has a maximum incoming email
-size shown in `/plan` (messages above that limit, including the 5 MiB default
-on the free tier, are rejected). On higher limits, Telegram itself caps
-bot-sent files at 50 MB; attachments that exceed Telegram's upload cap are
-still stored for your retention period and delivered via expiring download
-links.
+**Message is too large.** Every plan has a maximum incoming email size shown in
+`/plan` (on the free tier, whole emails over 5 MiB are rejected). Supported
+images up to 10 MiB are sent directly as Telegram photos; all other attachments
+are stored on the server and delivered as **one-time download links**.
 
-**Storage quota exhausted.** Once your storage quota is full, new incoming
-mail bounces back to its sender. Check with `/usage`. Stored mail and
-attachments expire automatically when their retention period ends (shown in
-`/plan`), and that frees space without any action from you. Deleting an
-alias stops new mail to it, but what it already stored still stays until
-retention ends. If you need more room, ask support about higher limits.
+**Link has expired or was already used.** Every attachment download link is
+single-use and expires after its TTL (or when your plan retention ends). In a
+group chat, the first person who downloads a file consumes that link for
+everyone else. Alias privacy-mode "View in browser" links (enabled per alias
+via `/settings <alias>`) are also single-use. Once a link expires or is used,
+it cannot be re-opened — ask the sender to resend if you still need the file.
 
-**Link has expired.** Attachment download links expire when the retention
-period shown in `/plan` ends, and privacy-mode "View in browser" links are
-single-use. Once a link has expired or been consumed, it cannot be re-opened;
-ask the sender to resend the message if you still need the file.
+**Storage or download quota exhausted.** Check with `/usage`. When storage
+quota is full, new incoming mail bounces back to its sender; when monthly
+download (egress) quota is full, attachment downloads and privacy views are
+blocked until the next calendar month. Stored mail and attachments expire
+automatically when their retention period ends (shown in `/plan`), freeing
+storage without any action from you. Deleting an alias stops new mail to it,
+but what it already stored stays until retention ends. If you need more room,
+ask support about higher limits.
 
 ---
 
 ## 5. Receiving unwanted mail / want to restrict senders
 
-**Add an allow rule** to restrict an alias to only the senders you trust:
+New aliases reject all mail by default, and each allow rule **expands** who can
+send to the alias. To stop unwanted mail from a previously allowed sender or
+domain, inspect your rules and remove the overly broad one:
 
 ```
-/allow add <alias> noreply@github.com
-/allow add <alias> stripe.com
+/allow list <alias>
+/allow remove <alias> example.com
+```
+
+If you only want mail from one specific sender at that domain, replace the
+domain rule with an exact address:
+
+```
+/allow add <alias> alerts@example.com
 ```
 
 Only matching senders can deliver. Other mail bounces back to its sender.
@@ -150,14 +171,17 @@ address:
 /pauseemail <alias>
 ```
 
-**Delete the alias** if you no longer want it at all. This is permanent:
+**Delete the alias** if you no longer want it at all. Disable any forwarding
+pointed at the address before deleting it:
 
 ```
 /deleteemail <alias>
 ```
 
-A deleted alias can be re-created later (if the name is available), but
-its mail history and settings are gone.
+Deleting an alias immediately stops new mail and removes its settings. Already
+stored raw files and attachments expire at the end of their retention window.
+After a 24-hour cooldown, the alias name becomes available for other users to
+register.
 
 ---
 

@@ -7,8 +7,9 @@ description: >-
 
 # Hosted Privacy And Data Requests
 
-This is the public-facing privacy language for the hosted service. It is not legal
-advice and is not a substitute for a reviewed privacy policy or DPA.
+What the hosted `email-to-telegram` service stores, where it runs, and how to
+export or erase your data. Written by the operator; not legal advice or a
+formal DPA.
 
 > **Status:** The hosted service is free and supported by donations, with no
 > automated billing or self-serve checkout (see
@@ -32,7 +33,8 @@ delivers accepted messages to Telegram.
 
 Depending on your settings and message content, the hosted service may process:
 
-- Telegram user IDs, chat IDs, and forum topic IDs needed for delivery
+- Telegram user IDs, usernames, language codes, chat IDs, chat titles, and
+  forum topic IDs needed for delivery
 - alias local parts, hosted recipient domains, and allow-rule settings
 - email metadata such as sender, recipient, subject, received time, message
   size, delivery status, and attachment metadata
@@ -49,12 +51,14 @@ Depending on your settings and message content, the hosted service may process:
 - for an alias that already receives mail and rejected a sender: a SHA-256
   hash of the rejected sender's domain, the alias and when the notice went
   out, kept 7 days to send at most one notice per alias and domain and at most
-  3 a day (the domain itself is not stored for this; the one-tap allow works
-  as for the bounce notice above)
+  3 a day; when that domain authenticated the message and a one-tap Allow
+  button is offered, the authenticated domain is also stored in the activation
+  record for up to 7 days until tapped or expired
 - whether you turned these notices off (`/settings notices on|off`)
-- manual payment references and operator billing notes when a higher limit or
-  custom plan is granted manually
-- operational logs, abuse blocks, rate-limit records, and usage counters
+- operator notes and optional review dates when higher limits are granted
+  manually
+- operational logs, abuse blocks, alias-creation rate-limit records, and usage
+  counters
 
 ## Retention
 
@@ -68,9 +72,17 @@ the bounce (plus one 15-minute cleanup run), whether or not the notice was
 delivered and whatever happened to the alias since. The same holds for the
 hashed sender domain of a notice about a rejected sender.
 
-Operational logs, billing records, abuse records, and backup copies may be kept
-longer when needed for security, accounting, fraud prevention, legal compliance,
-or service reliability.
+Operational logs, abuse records, and encrypted backups expire on separate
+schedules:
+
+- **Off-site database dumps (Cloudflare R2):** encrypted before upload; kept
+  for 7 daily, 4 weekly, and 6 monthly snapshots (so deleted account metadata
+  can remain inside encrypted historical dumps for up to ~6 months until those
+  snapshots roll off).
+- **Off-site VM copy (Backblaze B2):** encrypted before upload; keeps only the
+  latest weekly whole-VM snapshot (overwritten each week).
+- **Failed-deploy logs:** if a release deploy fails, the last 200 lines of
+  container logs are saved on the host under `deploy-logs/` for debugging.
 
 ## Telegram Delivery
 
@@ -124,15 +136,13 @@ The operator is resident in the EU (Italy) and acts as the data controller.
 The hosting infrastructure is located in Ukraine. The European Commission
 has not issued a formal adequacy decision for Ukraine under GDPR Article 45.
 
-By using the hosted bot and creating an alias, you direct the operator to
-process and store your account data and inbound email on the Ukrainian hosting
-infrastructure, relying on your consent under GDPR Article 49(1)(a) for the
-transfer needed to provide the service. `/start` displays a pointer to this
-policy; the bot does not show a separate opt-in checkbox before `/newemail`.
-Do not use the hosted instance if you do not want your mail transferred to
-Ukraine — self-hosting is MIT-licensed. You can withdraw consent and erase
-your account at any time (see **Erasure** below); the service will not be
-deliverable after withdrawal.
+Using the hosted bot requires transferring your account data and inbound email
+to that operator-controlled server in Ukraine so the bot can deliver your mail.
+`/start` points to this policy, and there is no separate opt-in checkbox before
+`/newemail`. Do not use the hosted instance if you do not want your mail
+transferred to Ukraine — the project is MIT-licensed and can be self-hosted on
+your own server. You can stop at any time and erase your account with
+`/delete_me` in a DM (see **Erasure** below).
 
 Cloudflare and Telegram transfers are governed by those vendors' published
 data protection terms (Cloudflare DPA and Telegram terms of service); the
@@ -142,9 +152,10 @@ operator does not control where Cloudflare or Telegram route or store data.
 
 The hosted backend writes structured application logs on the
 operator-controlled hardware in Ukraine. They contain identifiers and error
-context: Telegram user and chat IDs, IP addresses, alias names, delivery and
-error codes. They do not contain message content. The legal basis is the
-operator's legitimate interest in security and operations.
+context: Telegram user and chat IDs, client IP addresses from HTTP view and
+download requests, alias names, delivery and error codes. They do not contain
+message content. The legal basis is the operator's legitimate interest in
+security and operations.
 
 Logs are kept in two places, both on that hardware:
 
@@ -173,32 +184,34 @@ Logs are not shipped to any third-party log aggregation, error tracking, or
 analytics service. Internal log aggregation (Prometheus / Grafana / Loki)
 runs on the same operator-controlled infrastructure.
 
-## Billing
+## Donations And Higher Limits
 
 The hosted service has no automated billing or online checkout. Optional
-donations are handled externally (for example, via Buy Me a Coffee), and
-custom plans are granted manually by the operator with only a reference note
-and optional end date stored on your account.
+donations are handled externally (for example, via Buy Me a Coffee). When the
+operator grants higher limits manually, only a short reference note and
+optional review date are stored on your account.
 
 Do not send payment card details to hosted `email-to-telegram` support.
 
 ## Data Export
 
-Hosted account owners can self-serve a basic export of account metadata,
-aliases, allow rules, custom domains, per-row delivery metadata, delivery
-attempts, attachment manifest, usage counters, storage usage, manual billing
-events, bounce-notice state per alias (the one-tap token is redacted),
-when the no-mail-yet reminder was sent, whether notices about rejected
-senders are on (`user.rejectionNoticesEnabled`), and those notices of the
-last 7 days as alias and time (`senderRejectionNotices`, without the domain
-hash), by
-running `/export_me` in a DM with the bot. The bot replies
-with a JSON file built from your live data. There is a 60-second cooldown
-per user.
+Run `/export_me` in a DM with the bot to receive a JSON export built from your
+live data (60-second cooldown per user). The export includes:
+
+- account metadata, chats, aliases, allow rules, alias move history, and custom
+  domains
+- per-row delivery metadata, delivery attempts, and attachment manifests (when
+  local encryption is enabled on the host, `envelopeFrom`, `headerFrom`, and
+  `subject` are stored redacted as `null`)
+- usage counters, storage usage, and operator limit notes
+- bounce-notice state per alias (one-tap token redacted), 48-hour reminder
+  timestamp, rejected-sender notice toggle (`user.rejectionNoticesEnabled`),
+  and rejected-sender notice timestamps from the last 7 days (without domain
+  hashes)
 
 Raw email bodies and attachment bytes are intentionally excluded from the
-self-serve export — they would frequently exceed Telegram's 50 MiB bot upload
-limit. Email the operator if you need raw bytes.
+self-serve export — they can exceed Telegram's 50 MiB bot upload limit. Email
+the operator if you need raw bytes.
 
 Email fallback at `vladyslavkarpenko3@gmail.com` is used for cases the bot
 cannot handle directly: requests for raw email bodies or attachment files,
@@ -230,43 +243,20 @@ cannot handle directly: requests from a Telegram account you no longer
 control, partial-file-delete failures the bot surfaces, formal GDPR erasure
 requests, and any case where ownership requires manual verification.
 
-Some records may be retained when required for security, fraud prevention,
-accounting, dispute handling, legal compliance, or abuse investigation.
-Identifiers in application logs expire as described under **Logging**.
+Some records are not removed immediately by `/delete_me`:
+
+- alias-creation rate-limit counters (`hosted_onboarding_attempts`) currently
+  keep the Telegram user ID bucket key for abuse prevention;
+- identifiers in application logs expire on the schedules under **Logging**;
+- encrypted historical backups expire on the schedules under **Retention**;
+- records required for security, fraud prevention, legal compliance, or abuse
+  investigation may be retained as needed.
 
 Target handling time for the email fallback:
 
 - acknowledge the request within 7 calendar days
 - complete erasure within 30 calendar days unless retention is legally
   required
-
-## Operator Notes
-
-Bounce-notice state lives in the `alias_activation` table. A release older
-than the one that added it neither cleans nor exports that table, so after a
-rollback to such a release:
-
-- run once, right after the rollback deploy, so no sender domain or one-tap
-  token outlives its 7 days:
-
-  ```sql
-  UPDATE alias_activation SET token = NULL, domain = NULL;
-  ```
-
-  Counters, markers and timestamps stay for a later re-enable.
-
-- `/export_me` leaves the table out. Answer a data request in that window
-  with an operator query, token column omitted:
-
-  ```sql
-  SELECT alias_id, first_delivered_at, claims_used, last_claim_at,
-         first_notice_at, expires_at, domain, chat_id, routing_version,
-         sent_at, first_sent_at
-  FROM alias_activation
-  WHERE alias_id IN (SELECT id FROM email_addresses WHERE created_by = <user id>);
-  ```
-
-`/delete_me` keeps working in that window: the rows go with the aliases.
 
 ## Ownership Verification
 
@@ -276,7 +266,7 @@ requester controls the Telegram account associated with the hosted workspace.
 If ownership is unclear, export or deletion will not proceed until ownership is
 verified.
 
-## Security Contact
+## Privacy And Abuse Contact
 
 For privacy, data access, or erasure requests, contact
 `vladyslavkarpenko3@gmail.com`.
@@ -284,3 +274,6 @@ For privacy, data access, or erasure requests, contact
 For abuse, phishing, malware, or shared-domain reputation issues, contact
 `vladyslavkarpenko3@gmail.com` (same address; mark the subject line
 `ABUSE:` to help triage).
+
+For security vulnerabilities in the software, see the
+[Security Policy](https://github.com/Vladkarok/email-to-telegram/blob/main/SECURITY.md).

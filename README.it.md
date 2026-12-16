@@ -53,6 +53,7 @@ molto riservati.
 
 Chi può vedere la tua posta:
 
+- Cloudflare (instrada la posta in arrivo) e Telegram (conserva i messaggi consegnati)
 - l'operatore del server e chiunque abbia accesso ai suoi backup
 - chiunque abbia accesso alla chat Telegram di destinazione
 - chiunque abbia accesso al token del bot

@@ -122,15 +122,17 @@ layout: base
         <div>
           <dt>Other people can read your mail</dt>
           <dd>
-            The server operator and anyone with its backups, anyone in the destination Telegram
-            chat, and anyone who holds the bot token.
+            Cloudflare routes inbound mail, Telegram stores delivered messages, and the server
+            operator (and anyone with its backups, the destination chat, or the bot token) can
+            read it.
           </dd>
         </div>
         <div>
           <dt>Stored copies expire</dt>
           <dd>
-            Stored mail and attachments are removed when retention ends, after 7 days on the hosted
-            free tier. Telegram keeps the delivered messages.
+            Active copies of stored mail and attachments are removed when retention ends, after 7
+            days on the hosted free tier (encrypted backups expire on their own schedule). Telegram
+            keeps the delivered messages.
           </dd>
         </div>
         <div>

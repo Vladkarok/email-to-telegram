@@ -60,7 +60,7 @@ practical control for the incident.
 
 The free hosted tier is for evaluation and small personal workflows. Free-tier
 accounts may be rate-limited, blocked, or disabled when traffic looks abusive,
-automated, or risky for shared-domain reputation.
+spammy, or risky for shared-domain reputation.
 
 ## Enforcement
 
