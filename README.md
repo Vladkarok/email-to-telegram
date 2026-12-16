@@ -12,12 +12,17 @@ Read this in: [Українська](README.uk.md) · [中文](README.zh-CN.md) 
 ## Two ways to use it
 
 **Use the hosted bot.** Open [@tgemails_Bot](https://t.me/tgemails_Bot), send
-`/start`, then `/newemail`. The bot asks who will send to the address and adds
-allow rules from your answer. Until it has one, the address rejects all mail.
-You need no
-domain, no server and no Cloudflare account. There is a free tier; `/plan` in
-the bot shows its current limits. If your workflow needs more, message
-[@yolovlad](https://t.me/yolovlad). Before you rely on it, read the
+`/start` and tap **Create my first address**, or send `/newemail`. The bot asks
+who will send to the address and adds allow rules from your answer. Until it
+has one, the address rejects all mail. You need no domain, no server and no
+Cloudflare account. There is a free tier; `/plan` in the bot shows its current
+limits. If your workflow needs more, message [@yolovlad](https://t.me/yolovlad).
+
+The hosted bot's documentation is on the
+[project site](https://vladkarok.github.io/email-to-telegram/). If something
+does not work, start with the
+[support page](https://vladkarok.github.io/email-to-telegram/hosted/support/).
+Before you rely on the bot, read the
 [acceptable use](https://vladkarok.github.io/email-to-telegram/hosted/acceptable-use/)
 and [privacy](https://vladkarok.github.io/email-to-telegram/hosted/privacy-and-data-requests/)
 pages.
@@ -76,22 +81,29 @@ can be served from `https://mail.example.com`.
 
 ## Bot commands
 
-| Command                                  | Description                                         |
-| ---------------------------------------- | --------------------------------------------------- |
-| `/start`                                 | Open the management menu in DM                      |
-| `/newemail [name]`                       | Create an alias mapped to the current chat or topic |
-| `/listemail`                             | List aliases you can manage                         |
-| `/deleteemail <name>`                    | Delete an alias                                     |
-| `/pauseemail <name>`                     | Pause an alias                                      |
-| `/resumeemail <name>`                    | Resume an alias                                     |
-| `/settings <name>`                       | Change render mode, body dedup, and privacy mode    |
-| `/allow add <name> <email_or_domain>`    | Add an allow rule                                   |
-| `/allow remove <name> <email_or_domain>` | Remove an allow rule                                |
-| `/allow list <name>`                     | List allow rules                                    |
-| `/usage`                                 | This month's usage and limits (hosted)              |
-| `/plan`                                  | Current plan and limits (hosted)                    |
-| `/language`                              | Choose bot language                                 |
-| `/help`                                  | Show help                                           |
+| Command                                  | Description                                                        |
+| ---------------------------------------- | ------------------------------------------------------------------ |
+| `/start`                                 | Open the management menu in DM                                     |
+| `/newemail [name]`                       | Create an alias mapped to the current chat or topic                |
+| `/listemail`                             | List aliases you can manage                                        |
+| `/pauseemail <name>`                     | Pause an alias                                                     |
+| `/resumeemail <name>`                    | Resume a paused alias                                              |
+| `/deleteemail <name>`                    | Delete an alias                                                    |
+| `/settings <name>`                       | Change render mode, body dedup, and privacy mode                   |
+| `/settings notices on\|off`              | Turn notices about rejected senders on or off                      |
+| `/label <name> <text>`                   | Give an alias a short label (`--clear` removes it)                 |
+| `/allow add <name> <email_or_domain>`    | Add an allow rule                                                  |
+| `/allow remove <name> <email_or_domain>` | Remove an allow rule                                               |
+| `/allow list <name>`                     | List allow rules                                                   |
+| `/usage`                                 | This month's usage and limits (hosted)                             |
+| `/plan`                                  | Current plan and limits (hosted)                                   |
+| `/billing`                               | Billing status and plan details (hosted)                           |
+| `/donate`                                | Support the project (hosted)                                       |
+| `/privacy`                               | Show what the bot stores and your data rights                      |
+| `/export_me`                             | Download a JSON copy of your data (DM only)                        |
+| `/delete_me`                             | Delete your account and stored data (DM only; logs/backups expire) |
+| `/language`                              | Choose bot language                                                |
+| `/help`                                  | Show help                                                          |
 
 ## First deployment guide
 

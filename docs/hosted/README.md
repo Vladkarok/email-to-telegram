@@ -1,35 +1,56 @@
-# Hosted Policy Drafts
+---
+title: Hosted bot
+description: >-
+  The hosted email-to-telegram bot @tgemails_Bot: what it is, who runs it, its
+  policies, and how to reach the operator.
+permalink: /hosted/
+---
 
-These drafts are for the managed hosted service. They are product/operator
-drafts, not legal advice. Replace placeholders, review with the right legal/tax
-advice for your jurisdiction, and revisit them when paid billing is enabled.
+# Hosted bot
 
-> **Status:** The hosted instance currently runs in beta with no live billing.
-> All paid-plan mechanics (checkout, customer portal, webhooks, refund flows,
-> tax handling) are **to be implemented.** These drafts describe the planned
-> shape so contributors and prospective hosted users can review direction
-> early.
+[@tgemails_Bot](https://t.me/tgemails_Bot) is the hosted instance of
+`email-to-telegram`. You create addresses in the bot and mail sent to them
+arrives in Telegram. You need no domain, no server and no Cloudflare account.
 
-## Drafts
+One person runs it as a personal beta. These pages are written by the operator
+and are not legal advice.
 
-- [`pricing-and-terms.md`](./pricing-and-terms.md): planned pricing, plan
-  limits, cancellation, and refund direction
-- [`acceptable-use.md`](./acceptable-use.md): public acceptable-use and abuse
-  reporting language
-- [`privacy-and-data-requests.md`](./privacy-and-data-requests.md): hosted
-  privacy and data request language
-- [`support.md`](./support.md): common troubleshooting guide ("5 things that go
-  wrong")
+> **Status:** Hosted is in donation-only beta: one free tier for everyone, no
+> paid plans, no live billing, and no self-serve upgrade flow.
 
-## Required Public Contacts
+## Getting started
 
-Before live public signup, the following placeholders must be replaced
-everywhere:
+Open the bot, send `/start` and tap **Create my first address**, or send
+`/newemail`. The bot asks who will send to the address and adds allow rules
+from your answer. Until an address has a rule, it rejects all mail.
 
-- `<abuse@example.com>` for abuse reports and shared-domain reputation issues
-- `<support@example.com>` for general support
-- `<privacy@example.com>` for privacy, export, and erasure requests
+`/plan` shows the current limits of the free tier. `/help` lists common commands.
 
-These contact addresses are **to be configured** as part of the live hosted
-launch. The drafts are published in their pre-launch form to make the planned
-policy visible early.
+## Policies and support
+
+- [Support](./support.md): five things that commonly go wrong, and how to fix
+  them
+- [Privacy and data requests](./privacy-and-data-requests.md): what is stored,
+  where, for how long, and how to export or erase it
+- [Acceptable use](./acceptable-use.md): what the service is for, what is
+  prohibited, and how to report abuse
+- [Pricing and terms](./pricing-and-terms.md): the free tier, donations, and
+  case-by-case arrangements
+
+## Contacts
+
+- **Support and higher limits:** [@yolovlad](https://t.me/yolovlad) on
+  Telegram. Include your alias name and a short description of the issue.
+- **Privacy, data access and erasure:** `vladyslavkarpenko3@gmail.com`. Export
+  and deletion are self-serve in the bot with `/export_me` and `/delete_me`;
+  email covers what the bot cannot handle.
+- **Abuse reports:** `vladyslavkarpenko3@gmail.com`, with `ABUSE:` at the start
+  of the subject line.
+- **Bugs and ideas:**
+  [GitHub issues](https://github.com/Vladkarok/email-to-telegram/issues).
+
+## Running it yourself
+
+The hosted bot runs the same MIT-licensed code that is in the repository. The
+[first deployment guide](https://github.com/Vladkarok/email-to-telegram#first-deployment-guide)
+covers setting up your own instance.

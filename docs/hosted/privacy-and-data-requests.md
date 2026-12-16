@@ -1,10 +1,18 @@
-# Hosted Privacy And Data Requests Draft
+---
+title: Privacy and data requests
+description: >-
+  What the hosted email-to-telegram bot stores, where, for how long, who
+  receives it, and how to export or erase your data.
+---
 
-This is public-facing draft language for the hosted service. It is not legal
+# Hosted Privacy And Data Requests
+
+This is the public-facing privacy language for the hosted service. It is not legal
 advice and is not a substitute for a reviewed privacy policy or DPA.
 
-> **Status:** The hosted instance currently runs in beta with no live billing.
-> Managed billing is **to be implemented**; billing-related processing
+> **Status:** Hosted is in donation-only beta: no live billing, no paid plans,
+> and no self-serve checkout (see
+> [Pricing and terms](./pricing-and-terms.md)). The billing-related processing
 > described below is forward-looking.
 
 ## Who Runs This Service
@@ -54,8 +62,9 @@ Depending on your settings and message content, the hosted service may process:
 ## Retention
 
 Plan retention controls how long raw email and attachment data are kept for
-hosted delivery, retry, privacy-view, and download workflows. Current plan
-retention is documented in [`pricing-and-terms.md`](./pricing-and-terms.md).
+hosted delivery, retry, privacy-view, and download workflows. Your effective
+retention period is shown by `/plan` in the bot (currently 7 days on the free
+tier).
 
 The sender domain stored for a bounce notice is deleted at most 7 days after
 the bounce (plus one 15-minute cleanup run), whether or not the notice was
@@ -118,12 +127,15 @@ The operator is resident in the EU (Italy) and acts as the data controller.
 The hosting infrastructure is located in Ukraine. The European Commission
 has not issued a formal adequacy decision for Ukraine under GDPR Article 45.
 
-By creating an alias and accepting these terms, you provide explicit consent
-under GDPR Article 49(1)(a) to transfer your hosted account data and inbound
-email content to the Ukrainian hosting location for the purpose of providing
-the service. You can withdraw that consent at any time by requesting
-erasure (see **Erasure** below); the service will not be deliverable after
-withdrawal.
+By using the hosted bot and creating an alias, you direct the operator to
+process and store your account data and inbound email on the Ukrainian hosting
+infrastructure, relying on your consent under GDPR Article 49(1)(a) for the
+transfer needed to provide the service. `/start` displays a pointer to this
+policy; the bot does not show a separate opt-in checkbox before `/newemail`.
+Do not use the hosted instance if you do not want your mail transferred to
+Ukraine — self-hosting is MIT-licensed. You can withdraw consent and erase
+your account at any time (see **Erasure** below); the service will not be
+deliverable after withdrawal.
 
 Cloudflare and Telegram transfers are governed by those vendors' published
 data protection terms (Cloudflare DPA and Telegram terms of service); the

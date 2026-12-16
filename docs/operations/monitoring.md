@@ -1,4 +1,13 @@
+---
+title: Monitoring
+description: >-
+  The self-hosted Prometheus, Grafana and Loki stack for email-to-telegram:
+  architecture, deployment, dashboards, alerts and troubleshooting.
+---
+
 # Monitoring Stack
+
+<!-- Docker and Go templates below use double braces; keep Jekyll's Liquid away from them. {% raw %} -->
 
 ## Overview
 
@@ -657,3 +666,5 @@ ours) goes into `ETG_MONITOR_IGNORE_CONTAINERS`.
 ## Known tech debt
 
 - **Promtail is past Grafana's LTS window.** Grafana's recommended replacement is [Alloy](https://grafana.com/docs/alloy/latest/) with the `loki.source.docker` component. The 2.9.10 image still functions; migration to Alloy is tracked as a follow-up and will replace `monitoring/promtail/`, `monitoring/agent/promtail/` and both `promtail` compose services.
+
+<!-- {% endraw %} -->

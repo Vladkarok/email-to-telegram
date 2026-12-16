@@ -1,9 +1,16 @@
-# Hosted Acceptable Use Draft
+---
+title: Acceptable use
+description: >-
+  What the hosted email-to-telegram bot is for, what is prohibited, and how to
+  report abuse.
+---
 
-This is public-facing draft language for the hosted service. It is not legal
-advice. Replace placeholders and review before publication.
+# Hosted Acceptable Use
 
-> **Status:** Hosted operates in beta with no live billing yet. The abuse
+This is the acceptable-use policy for the hosted service. It is not legal
+advice.
+
+> **Status:** Hosted is in donation-only beta with no live billing. The abuse
 > policy below applies to the current beta hosted service. Abuse and privacy
 > contact: `vladyslavkarpenko3@gmail.com` (mark the subject line `ABUSE:`
 > for abuse reports to help triage).

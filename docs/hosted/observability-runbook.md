@@ -1,3 +1,8 @@
+---
+title: Observability runbook
+section: operations
+---
+
 # Hosted Observability Runbook
 
 ## Metrics

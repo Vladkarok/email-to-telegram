@@ -1,0 +1,36 @@
+<!doctype html>
+{%- if page.layout == "home" %}
+{%- assign page_title = site.title | append: " — " | append: page.title %}
+{%- elsif page.title %}
+{%- assign page_title = page.title | append: " · " | append: site.title %}
+{%- else %}
+{%- assign page_title = site.title %}
+{%- endif %}
+{%- assign page_description = page.description | default: site.description | strip_newlines | strip %}
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{{ page_title | escape }}</title>
+    <meta name="description" content="{{ page_description | escape }}" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#17212b" media="(prefers-color-scheme: dark)" />
+    <link rel="canonical" href="{{ page.url | absolute_url }}" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="{{ site.title | escape }}" />
+    <meta property="og:title" content="{{ page_title | escape }}" />
+    <meta property="og:description" content="{{ page_description | escape }}" />
+    <meta property="og:url" content="{{ page.url | absolute_url }}" />
+    <link rel="icon" type="image/svg+xml" href="{{ '/assets/favicon.svg' | relative_url }}" />
+    <link rel="stylesheet" href="{{ '/assets/css/style.css' | relative_url }}?v={{ site.time | date: '%Y%m%d%H%M%S' }}" />
+  </head>
+  <body>
+    <a class="skip-link" href="#content">Skip to content</a>
+    {% include header.html %}
+    <main id="content">
+      {{ content }}
+    </main>
+    {% include footer.html %}
+  </body>
+</html>

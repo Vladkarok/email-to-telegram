@@ -1,19 +1,37 @@
 title: email-to-telegram
-description: Self-hosted email alias forwarding for Telegram. Published documentation for the open-source project and the hosted instance.
+description: >-
+  Email aliases that deliver to Telegram. Documentation for the hosted bot
+  @tgemails_Bot and for self-hosting the open-source project.
 url: https://vladkarok.github.io
 baseurl: /email-to-telegram
-
-theme: jekyll-theme-cayman
 permalink: pretty
 
-# Cayman theme options
-show_downloads: false
+# The site ships its own layouts (_layouts/) and stylesheet (assets/css/).
+# GitHub Pages falls back to jekyll-theme-primer when no theme is set, and
+# that theme also writes assets/css/style.css. `theme: null` turns it off.
+theme: null
 
 # Markdown
 markdown: kramdown
 kramdown:
   input: GFM
   hard_wrap: false
+
+# Every page renders through _layouts/default.html unless it says otherwise.
+# `section` picks the breadcrumb and the side navigation.
+defaults:
+  - scope:
+      path: ""
+    values:
+      layout: default
+  - scope:
+      path: hosted
+    values:
+      section: hosted
+  - scope:
+      path: operations
+    values:
+      section: operations
 
 # Build hygiene
 exclude:

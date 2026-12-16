@@ -1,0 +1,15 @@
+{%- assign section = site.data.navigation.sections[page.section] -%}
+{%- if section %}
+<nav class="section-nav" aria-label="{{ section.title }}">
+  <p class="section-nav__title">{{ section.title }}</p>
+  <ul>
+    {%- for item in section.links %}
+    {%- if item.url %}
+    <li><a href="{{ item.url | relative_url }}"{% if page.url == item.url %} aria-current="page"{% endif %}>{{ item.title }}</a></li>
+    {%- else %}
+    <li><a class="is-external" href="{{ item.href }}">{{ item.title }}</a></li>
+    {%- endif %}
+    {%- endfor %}
+  </ul>
+</nav>
+{%- endif %}

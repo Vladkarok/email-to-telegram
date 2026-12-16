@@ -1,0 +1,177 @@
+---
+layout: base
+---
+{%- assign repo = "https://github.com/Vladkarok/email-to-telegram" -%}
+{%- assign bot = "https://t.me/tgemails_Bot" -%}
+<section class="hero">
+  <div class="shell hero__inner">
+    <div class="hero__copy">
+      <p class="kicker">Open source · MIT licensed</p>
+      <h1>Email aliases that deliver to Telegram</h1>
+      <p class="lead">
+        Create an address from a Telegram bot, choose who may send to it, and read what arrives in
+        a DM, a group, or a forum topic. Use the hosted bot, or run your own.
+      </p>
+      <div class="actions">
+        <a class="btn btn--primary" href="{{ bot }}">Open @tgemails_Bot</a>
+        <a class="btn btn--secondary" href="{{ repo }}">Self-host on GitHub</a>
+      </div>
+      <p class="hero__note">
+        The hosted bot has one free tier and is supported by donations. It needs no domain, no
+        server and no Cloudflare account.
+      </p>
+    </div>
+    <figure class="demo">
+      <div class="demo__frame">
+        <picture>
+          <source
+            srcset="{{ '/assets/demo-poster.webp' | relative_url }}"
+            media="(prefers-reduced-motion: reduce)"
+          />
+          <img
+            src="{{ '/assets/demo.webp' | relative_url }}"
+            width="360"
+            height="617"
+            alt="Screen recording of the bot in Telegram: an address is created, a sender is allowed, and an email about a release arrives in the chat."
+            loading="lazy"
+            decoding="async"
+          />
+        </picture>
+      </div>
+      <figcaption>Create an address, allow a sender, and the mail arrives in the chat.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="section" id="paths">
+  <div class="shell">
+    <header class="section__head">
+      <h2>Two ways to use it</h2>
+      <p>The same code runs both. Pick by how much you want to operate yourself.</p>
+    </header>
+    <div class="grid-2">
+      <article class="card" id="hosted">
+        <p class="kicker">Hosted bot</p>
+        <h3>Use @tgemails_Bot</h3>
+        <p>
+          Open the bot, send <code>/start</code> and tap <strong>Create my first address</strong>,
+          or send <code>/newemail</code>. The bot asks who will send to the address and adds allow
+          rules from your answer. Until it has a rule, the address rejects all mail.
+        </p>
+        <ul class="facts">
+          <li>No domain, no server and no Cloudflare account.</li>
+          <li>One free tier. <code>/plan</code> in the bot shows its current limits.</li>
+          <li>A personal beta run by one operator, with no paid plans and no checkout.</li>
+        </ul>
+        <p class="card__links">
+          <a href="{{ bot }}">Open @tgemails_Bot</a>
+          <a href="{{ '/hosted/' | relative_url }}">About the hosted bot</a>
+        </p>
+      </article>
+      <article class="card" id="self-hosting">
+        <p class="kicker">Self-hosted</p>
+        <h3>Run your own</h3>
+        <p>
+          Cloudflare Email Routing receives mail for your domain, a small Worker checks the alias,
+          and a Node app on your server delivers the message to Telegram. There is no SMTP server
+          to run.
+        </p>
+        <ul class="facts">
+          <li>A domain managed in Cloudflare.</li>
+          <li>A Telegram bot token from <code>@BotFather</code>.</li>
+          <li>A Linux server with Docker and the Compose plugin.</li>
+        </ul>
+        <p class="card__links">
+          <a href="{{ repo }}#first-deployment-guide">First deployment guide</a>
+          <a href="{{ repo }}/releases">Releases</a>
+        </p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="section section--subtle" id="fit">
+  <div class="shell grid-2 grid-2--wide-gap">
+    <div>
+      <header class="section__head">
+        <h2>What it is for</h2>
+        <p>Mail that a person should see soon, sent by something that can only send email.</p>
+      </header>
+      <ul class="plain-list">
+        <li>Alerts from apps, servers and uptime monitors</li>
+        <li>CI, deploy and GitHub notifications</li>
+        <li>SaaS notifications that get lost in a busy inbox</li>
+        <li>Automations that can send an email, such as a Power Automate flow</li>
+        <li>A team's alerts in one Telegram group or forum topic</li>
+      </ul>
+      <p class="aside">It is one-way on purpose. The bot never sends email.</p>
+    </div>
+    <div>
+      <header class="section__head">
+        <h2>What to know before you rely on it</h2>
+        <p>The trust model is short, and it applies to the hosted bot and to your own server.</p>
+      </header>
+      <dl class="terms">
+        <div>
+          <dt>It is not a vault</dt>
+          <dd>
+            Do not use it for secrets, recovery codes, credentials, or medical, legal and financial
+            records.
+          </dd>
+        </div>
+        <div>
+          <dt>Other people can read your mail</dt>
+          <dd>
+            The server operator and anyone with its backups, anyone in the destination Telegram
+            chat, and anyone who holds the bot token.
+          </dd>
+        </div>
+        <div>
+          <dt>Stored copies expire</dt>
+          <dd>
+            Stored mail and attachments are removed when retention ends, after 7 days on the hosted
+            free tier. Telegram keeps the delivered messages.
+          </dd>
+        </div>
+        <div>
+          <dt>It is not a pager</dt>
+          <dd>
+            Telegram delivery is a convenience channel, not a life-safety or sole paging system.
+          </dd>
+        </div>
+      </dl>
+      <p class="aside">
+        For the hosted bot, the
+        <a href="{{ '/hosted/privacy-and-data-requests/' | relative_url }}">privacy page</a> says
+        what is stored, where, and for how long.
+      </p>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="docs">
+  <div class="shell">
+    <header class="section__head">
+      <h2>Documentation</h2>
+      <p>Policies for the hosted bot, and runbooks for people who operate their own.</p>
+    </header>
+    <div class="grid-2">
+      {%- for entry in site.data.navigation.sections %}
+      {%- assign group = entry[1] %}
+      <div class="link-group">
+        <h3>{{ group.heading }}</h3>
+        <ul>
+          {%- for item in group.links %}
+          <li>
+            <a href="{% if item.url %}{{ item.url | relative_url }}{% else %}{{ item.href }}{% endif %}">
+              <span class="link-group__title">{{ item.title }}</span>
+              <span class="link-group__summary">{{ item.summary }}</span>
+            </a>
+          </li>
+          {%- endfor %}
+        </ul>
+      </div>
+      {%- endfor %}
+    </div>
+  </div>
+</section>

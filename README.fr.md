@@ -12,16 +12,21 @@ Français · [Italiano](README.it.md)
 ## Deux façons de l'utiliser
 
 **Le bot hébergé.** Ouvrez [@tgemails_Bot](https://t.me/tgemails_Bot),
-envoyez `/start`, puis `/newemail`. Le bot demande qui écrira à l'adresse et
-ajoute des règles d'autorisation d'après votre réponse. Sans règle, l'adresse
-rejette tout le courrier. Pas besoin de domaine, de serveur ni de compte
-Cloudflare. Il
+envoyez `/start` et appuyez sur **Créer ma première adresse**, ou envoyez
+directement `/newemail`. Le bot demande qui écrira à l'adresse et ajoute des
+règles d'autorisation d'après votre réponse. Sans règle, l'adresse rejette tout
+le courrier. Pas besoin de domaine, de serveur ni de compte Cloudflare. Il
 existe une offre gratuite ; `/plan` dans le bot en affiche les limites
 actuelles. Si vos besoins dépassent ces limites, écrivez à
-[@yolovlad](https://t.me/yolovlad). Avant d'en dépendre, lisez
-les [règles d'utilisation](https://vladkarok.github.io/email-to-telegram/hosted/acceptable-use/)
-et la [politique de confidentialité](https://vladkarok.github.io/email-to-telegram/hosted/privacy-and-data-requests/)
-(en anglais).
+[@yolovlad](https://t.me/yolovlad).
+
+La documentation du bot hébergé (en anglais) se trouve sur le
+[site du projet](https://vladkarok.github.io/email-to-telegram/). En cas de
+problème, commencez par la
+[page d'assistance](https://vladkarok.github.io/email-to-telegram/hosted/support/).
+Avant d'en dépendre, lisez les
+[règles d'utilisation](https://vladkarok.github.io/email-to-telegram/hosted/acceptable-use/)
+et la [politique de confidentialité](https://vladkarok.github.io/email-to-telegram/hosted/privacy-and-data-requests/).
 
 **Votre propre serveur.** Le code est sous licence MIT. Cloudflare Email
 Routing reçoit le courrier de votre domaine, un petit Worker vérifie l'alias,
@@ -57,20 +62,29 @@ Telegram est ici un canal pratique, pas un système d'alerte d'urgence.
 
 ## Commandes du bot
 
-| Commande                                   | Rôle                                                    |
-| ------------------------------------------ | ------------------------------------------------------- |
-| `/start`                                   | Ouvrir le menu de gestion en conversation privée        |
-| `/newemail [nom]`                          | Créer un alias pour la conversation ou le sujet actuel  |
-| `/listemail`                               | Lister vos alias                                        |
-| `/pauseemail <nom>` / `/resumeemail <nom>` | Mettre en pause ou réactiver un alias                   |
-| `/deleteemail <nom>`                       | Supprimer un alias                                      |
-| `/settings <nom>`                          | Format d'affichage, dédoublonnage, mode confidentialité |
-| `/allow add <nom> <e-mail_ou_domaine>`     | Autoriser un expéditeur                                 |
-| `/allow list <nom>`                        | Voir les expéditeurs autorisés                          |
-| `/usage`                                   | Usage de ce mois-ci et limites                          |
-| `/plan`                                    | Offre actuelle et ses limites                           |
-| `/language`                                | Changer la langue du bot                                |
-| `/help`                                    | Aide                                                    |
+| Commande                                  | Rôle                                                                                         |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `/start`                                  | Ouvrir le menu de gestion en conversation privée                                             |
+| `/newemail [nom]`                         | Créer un alias pour la conversation ou le sujet actuel                                       |
+| `/listemail`                              | Lister vos alias                                                                             |
+| `/pauseemail <nom>`                       | Mettre un alias en pause                                                                     |
+| `/resumeemail <nom>`                      | Réactiver un alias en pause                                                                  |
+| `/deleteemail <nom>`                      | Supprimer un alias                                                                           |
+| `/settings <nom>`                         | Format d'affichage, dédoublonnage, mode confidentialité                                      |
+| `/settings notices on\|off`               | Activer ou désactiver les avis sur les expéditeurs rejetés                                   |
+| `/label <nom> <texte>`                    | Donner une courte étiquette à un alias (`--clear` la retire)                                 |
+| `/allow add <nom> <e-mail_ou_domaine>`    | Autoriser un expéditeur                                                                      |
+| `/allow remove <nom> <e-mail_ou_domaine>` | Retirer une autorisation                                                                     |
+| `/allow list <nom>`                       | Voir les expéditeurs autorisés                                                               |
+| `/usage`                                  | Usage de ce mois-ci et limites (bot hébergé)                                                 |
+| `/plan`                                   | Offre actuelle et ses limites (bot hébergé)                                                  |
+| `/billing`                                | Statut de facturation et détails de l'offre (bot hébergé)                                    |
+| `/donate`                                 | Soutenir le projet (bot hébergé)                                                             |
+| `/privacy`                                | Voir ce que le bot conserve et vos droits sur ces données                                    |
+| `/export_me`                              | Télécharger une copie JSON de vos données (en message privé uniquement)                      |
+| `/delete_me`                              | Supprimer votre compte et les données stockées (en privé ; journaux et sauvegardes expirent) |
+| `/language`                               | Changer la langue du bot                                                                     |
+| `/help`                                   | Aide                                                                                         |
 
 ## Licence
 

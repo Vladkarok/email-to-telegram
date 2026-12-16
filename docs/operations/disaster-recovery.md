@@ -1,3 +1,10 @@
+---
+title: Disaster recovery
+description: >-
+  Rebuilding an email-to-telegram deployment from off-site backups after its
+  host is gone, and how to rehearse it.
+---
+
 # Disaster recovery
 
 How to rebuild a deployment from off-site material after its host is gone,

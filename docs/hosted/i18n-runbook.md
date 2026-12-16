@@ -1,3 +1,8 @@
+---
+title: i18n runbook
+section: operations
+---
+
 # Hosted i18n Runbook
 
 ## Scope

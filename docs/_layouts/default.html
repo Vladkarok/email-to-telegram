@@ -1,0 +1,30 @@
+---
+layout: base
+---
+{%- assign section = site.data.navigation.sections[page.section] -%}
+<div class="shell doc-layout">
+  {% include section-nav.html %}
+  <article class="doc">
+    <nav class="breadcrumb" aria-label="Breadcrumb">
+      <a href="{{ '/' | relative_url }}">Home</a>
+      {%- if section and page.url != section.url %}
+      <span aria-hidden="true">/</span>
+      <a href="{{ section.url | relative_url }}">{{ section.title }}</a>
+      {%- endif %}
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">{{ page.title }}</span>
+    </nav>
+    <div class="prose">
+      {{ content }}
+    </div>
+    <footer class="doc-footer">
+      <a href="{{ '/' | relative_url }}">&larr; Back to home</a>
+      {%- if page.path contains ".md" and page.url != "/404.html" %}
+      <span class="doc-footer__meta">
+        <a href="https://github.com/Vladkarok/email-to-telegram/blob/main/docs/{{ page.path }}">Page source</a>
+        <a href="https://github.com/Vladkarok/email-to-telegram/commits/main/docs/{{ page.path }}">Change history</a>
+      </span>
+      {%- endif %}
+    </footer>
+  </article>
+</div>
