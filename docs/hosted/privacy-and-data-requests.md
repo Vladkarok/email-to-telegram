@@ -10,17 +10,16 @@ description: >-
 This is the public-facing privacy language for the hosted service. It is not legal
 advice and is not a substitute for a reviewed privacy policy or DPA.
 
-> **Status:** Hosted is in donation-only beta: no live billing, no paid plans,
-> and no self-serve checkout (see
-> [Pricing and terms](./pricing-and-terms.md)). The billing-related processing
-> described below is forward-looking.
+> **Status:** The hosted service is free and supported by donations, with no
+> automated billing or self-serve checkout (see
+> [Pricing and terms](./pricing-and-terms.md)).
 
 ## Who Runs This Service
 
-Hosted `email-to-telegram` is operated as a personal beta project by an
+Hosted `email-to-telegram` is operated as an independent personal service by an
 individual operator (not a company). The operator is a Ukrainian citizen
-currently resident in Italy. The service is offered on a best-effort basis
-and is not a commercial product at this stage.
+currently resident in Italy. The service is offered on a best-effort basis and
+is not a commercial product.
 
 Because the operator is resident in the EU, EU data protection law (GDPR)
 applies. See **International Data Transfers** below for how the EU→Ukraine
@@ -53,10 +52,8 @@ Depending on your settings and message content, the hosted service may process:
   3 a day (the domain itself is not stored for this; the one-tap allow works
   as for the bounce notice above)
 - whether you turned these notices off (`/settings notices on|off`)
-- billing identifiers from the chosen payment provider, once managed billing
-  is implemented (to be implemented)
-- manual payment references and operator billing notes when a hosted plan is
-  granted outside automated billing
+- manual payment references and operator billing notes when a higher limit or
+  custom plan is granted manually
 - operational logs, abuse blocks, rate-limit records, and usage counters
 
 ## Retention
@@ -178,13 +175,12 @@ runs on the same operator-controlled infrastructure.
 
 ## Billing
 
-Managed self-serve billing is **to be implemented**. When implemented, the
-chosen payment provider will receive the payment and billing data needed to
-process checkout, subscriptions, invoices, and the customer portal.
+The hosted service has no automated billing or online checkout. Optional
+donations are handled externally (for example, via Buy Me a Coffee), and
+custom plans are granted manually by the operator with only a reference note
+and optional end date stored on your account.
 
-Do not send payment card details directly to hosted `email-to-telegram`
-support. When live billing exists, use the provider-hosted checkout and portal
-pages.
+Do not send payment card details to hosted `email-to-telegram` support.
 
 ## Data Export
 

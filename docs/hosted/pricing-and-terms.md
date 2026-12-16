@@ -1,8 +1,8 @@
 ---
 title: Pricing and terms
 description: >-
-  The hosted email-to-telegram bot is in donation-only beta: one free tier,
-  donations, and case-by-case arrangements. No paid plans.
+  The hosted email-to-telegram bot is free and supported by donations: one free
+  tier, optional donations, and case-by-case arrangements. No paid plans.
 ---
 
 # Hosted Pricing And Terms
@@ -10,11 +10,10 @@ description: >-
 This is the public-facing page for hosted `email-to-telegram` pricing and
 commercial terms. It is written by the operator and is not legal advice.
 
-> **Status:** Hosted is in donation-only beta. There is no live billing, no
-> paid plans, and no self-serve upgrade flow. Any structured paid plan
-> ("Personal" / "Pro" / "Team" / "Business") referenced in older drafts is
-> **not in effect.** The only ways to support hosted today are donations and
-> personal arrangements (see below).
+> **Status:** The hosted service is free for everyone and supported by
+> donations. There are no paid plans, no automated billing, and no self-serve
+> checkout. You can support the service with donations or reach out personally
+> for custom arrangements (see below).
 
 ## Self-Hosting
 
@@ -58,16 +57,15 @@ is realistic:
 - Telegram: [@yolovlad](https://t.me/yolovlad)
 - Email: `vladyslavkarpenko3@gmail.com`
 
-These are handled case-by-case during beta. There is no online checkout,
-no self-serve plan upgrade, and no published price list.
+These are handled case-by-case. There is no online checkout, no self-serve
+plan upgrade, and no published price list.
 
-## Future Paid Plans
+## Paid Plans
 
-Structured paid plans with self-serve checkout, customer portal, automated
-billing, tax handling, and refund flows are a future direction — not a
-present offering. They will be announced when the operator entity, payment
-provider, and tax setup are in place. Until then, all paid-style
-arrangements happen through the Custom Arrangements path above.
+There are no self-serve paid plans, subscriptions, or automated billing. If
+that ever changes, terms and pricing will be published in advance; until then,
+higher limits or custom setups happen through the Custom Arrangements path
+above.
 
 ## Data And Abuse
 

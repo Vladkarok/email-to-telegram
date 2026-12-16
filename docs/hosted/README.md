@@ -12,11 +12,11 @@ permalink: /hosted/
 `email-to-telegram`. You create addresses in the bot and mail sent to them
 arrives in Telegram. You need no domain, no server and no Cloudflare account.
 
-One person runs it as a personal beta. These pages are written by the operator
-and are not legal advice.
+One independent operator runs it as a donation-supported service. These pages
+are written by the operator and are not legal advice.
 
-> **Status:** Hosted is in donation-only beta: one free tier for everyone, no
-> paid plans, no live billing, and no self-serve upgrade flow.
+> **Status:** Hosted is free and supported by donations: one free tier for
+> everyone, no paid plans, no automated billing, and no self-serve checkout.
 
 ## Getting started
 
