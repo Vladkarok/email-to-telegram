@@ -1,0 +1,20 @@
+<header class="site-header">
+  <div class="shell site-header__inner">
+    <a class="brand" href="{{ '/' | relative_url }}">
+      <svg class="brand__mark" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+        <rect class="brand__tile" width="24" height="24" rx="6" />
+        <g class="brand__glyph">
+          <rect x="5.5" y="7.5" width="13" height="9" rx="1.5" />
+          <path d="m6.2 8.6 5.8 4.4 5.8-4.4" />
+        </g>
+      </svg>
+      <span>email-to-telegram</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      {%- for item in site.data.navigation.main %}
+      <a href="{{ item.url | relative_url }}"{% if page.url == item.url %} aria-current="page"{% endif %}>{{ item.title }}</a>
+      {%- endfor %}
+    </nav>
+    <a class="site-header__repo" href="https://github.com/Vladkarok/email-to-telegram">GitHub</a>
+  </div>
+</header>

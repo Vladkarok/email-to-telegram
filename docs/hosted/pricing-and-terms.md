@@ -1,7 +1,14 @@
+---
+title: Pricing and terms
+description: >-
+  The hosted email-to-telegram bot is in donation-only beta: one free tier,
+  donations, and case-by-case arrangements. No paid plans.
+---
+
 # Hosted Pricing And Terms
 
 This is the public-facing page for hosted `email-to-telegram` pricing and
-commercial terms. It is an operator/product draft, not legal advice.
+commercial terms. It is written by the operator and is not legal advice.
 
 > **Status:** Hosted is in donation-only beta. There is no live billing, no
 > paid plans, and no self-serve upgrade flow. Any structured paid plan
@@ -12,8 +19,9 @@ commercial terms. It is an operator/product draft, not legal advice.
 ## Self-Hosting
 
 The project is MIT-licensed. Self-hosting is free, well-documented, and the
-recommended path for serious or high-volume use. See the repository README
-for setup.
+recommended path for serious or high-volume use. See the
+[first deployment guide](https://github.com/Vladkarok/email-to-telegram#first-deployment-guide)
+in the repository README for setup.
 
 ## Hosted Today
 
@@ -25,9 +33,9 @@ Hosted is a single free tier for everyone, supported by donations.
 - No automated billing. The free tier has limits on aliases, monthly
   emails and storage; `/plan` in the bot shows the current ones. Reasonable
   use is welcome; bulk, marketing, or shared-domain-reputation-risky use is
-  not — see [`acceptable-use.md`](./acceptable-use.md).
+  not — see [Acceptable use](./acceptable-use.md).
 - Self-serve account wipe (`/delete_me`) and data export (`/export_me`) are
-  live — see [`privacy-and-data-requests.md`](./privacy-and-data-requests.md).
+  live — see [Privacy and data requests](./privacy-and-data-requests.md).
 
 ## Donations
 
@@ -66,6 +74,6 @@ arrangements happen through the Custom Arrangements path above.
 Hosted data export, erasure, abuse handling, and shared-domain reputation
 controls are described in:
 
-- [`README.md`](./README.md)
-- [`acceptable-use.md`](./acceptable-use.md)
-- [`privacy-and-data-requests.md`](./privacy-and-data-requests.md)
+- [Hosted bot overview](./README.md)
+- [Acceptable use](./acceptable-use.md)
+- [Privacy and data requests](./privacy-and-data-requests.md)

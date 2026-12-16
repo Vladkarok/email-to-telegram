@@ -1,3 +1,10 @@
+---
+title: Support
+description: >-
+  Common problems with the hosted email-to-telegram bot and how to fix them:
+  missing mail, allow rules, alias creation, attachments, unwanted senders.
+---
+
 # Support — Common Issues
 
 Five things that commonly go wrong, and how to fix them.
@@ -57,6 +64,8 @@ write from your own Gmail, allow that one address. To set up forwarding:
   `/listemail`.
 - Monthly quota is exhausted. Check with `/usage` — once the limit
   resets at the start of the next calendar month, delivery resumes.
+- Storage quota is full. New mail bounces back to its sender until space
+  frees up; see [section 4](#4-attachments-are-missing-or-files-are-not-downloading).
 - The message failed sender authentication (DKIM/DMARC). Allow rules only
   match mail that the sender's domain authenticates. Rare, but possible with
   some automated senders.
@@ -102,21 +111,24 @@ ask support about higher limits (see [Still stuck?](#still-stuck)).
 
 ## 4. Attachments are missing or files are not downloading
 
-**File is too large for Telegram.** Telegram limits bot-sent files to
-50 MB. Attachments over that size are delivered as a browser-view link
-instead (accessible via the "View in browser" button on the Telegram
-message). The original file is stored and accessible for the retention
-period shown in `/plan`.
+**Message or file is too large.** Every plan has a maximum incoming email
+size shown in `/plan` (messages above that limit, including the 5 MiB default
+on the free tier, are rejected). On higher limits, Telegram itself caps
+bot-sent files at 50 MB; attachments that exceed Telegram's upload cap are
+still stored for your retention period and delivered via expiring download
+links.
 
-**Storage quota exhausted.** Once your storage quota is full, new
-attachments cannot be stored and are skipped. Check with `/usage`. Delete
-old aliases you no longer need (this also frees their stored attachments),
-or ask support about higher limits.
+**Storage quota exhausted.** Once your storage quota is full, new incoming
+mail bounces back to its sender. Check with `/usage`. Stored mail and
+attachments expire automatically when their retention period ends (shown in
+`/plan`), and that frees space without any action from you. Deleting an
+alias stops new mail to it, but what it already stored still stays until
+retention ends. If you need more room, ask support about higher limits.
 
-**Link has expired.** Attachment download links are time-limited. If a
-link has expired, the original stored attachment is still accessible
-through the browser-view interface as long as it is within your retention
-window.
+**Link has expired.** Attachment download links expire when the retention
+period shown in `/plan` ends, and privacy-mode "View in browser" links are
+single-use. Once a link has expired or been consumed, it cannot be re-opened;
+ask the sender to resend the message if you still need the file.
 
 ---
 
@@ -151,8 +163,8 @@ its mail history and settings are gone.
 
 ## Still stuck?
 
-Contact support: @yolovlad (Telegram) — include your alias name and a
-brief description of the issue.
+Contact support: [@yolovlad](https://t.me/yolovlad) on Telegram — include
+your alias name and a brief description of the issue.
 
 For data requests (export or deletion), use `/export_me` or `/delete_me`
 directly in the bot. No need to contact support for these.

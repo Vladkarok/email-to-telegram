@@ -1,0 +1,56 @@
+# Site navigation. `url` is a path on this site, `href` an external link.
+# `main` feeds the top bar. `sections` feeds the side navigation on
+# documentation pages and the link cards on the landing page.
+
+main:
+  - title: Support
+    url: /hosted/support/
+  - title: Privacy
+    url: /hosted/privacy-and-data-requests/
+  - title: Acceptable Use
+    url: /hosted/acceptable-use/
+  - title: Pricing
+    url: /hosted/pricing-and-terms/
+
+sections:
+  hosted:
+    title: Hosted bot
+    heading: "Hosted bot: policies and support"
+    url: /hosted/
+    links:
+      - title: Overview
+        url: /hosted/
+        summary: What the hosted bot is, who runs it, and how to reach the operator.
+      - title: Support
+        url: /hosted/support/
+        summary: Five things that commonly go wrong, and how to fix them.
+      - title: Privacy and data requests
+        url: /hosted/privacy-and-data-requests/
+        summary: What is stored, where, for how long, and how to export or erase it.
+      - title: Acceptable use
+        url: /hosted/acceptable-use/
+        summary: What the service is for, what is prohibited, and how to report abuse.
+      - title: Pricing and terms
+        url: /hosted/pricing-and-terms/
+        summary: One free tier, donations, and case-by-case arrangements.
+
+  operations:
+    title: Self-hosting
+    heading: "Self-hosting: operations"
+    url: /#self-hosting
+    links:
+      - title: First deployment guide
+        href: https://github.com/Vladkarok/email-to-telegram#first-deployment-guide
+        summary: "From an empty server to a working bot: DNS, Cloudflare, Docker."
+      - title: Monitoring
+        url: /operations/monitoring/
+        summary: The Prometheus, Grafana and Loki stack, its dashboards and alerts.
+      - title: Disaster recovery
+        url: /operations/disaster-recovery/
+        summary: Rebuilding a deployment from off-site backups, and rehearsing it.
+      - title: Observability runbook
+        url: /hosted/observability-runbook/
+        summary: Enabling metrics, useful log events, and what to alert on.
+      - title: Example deployment files
+        href: https://github.com/Vladkarok/email-to-telegram/tree/main/docs/examples
+        summary: A standalone Docker Compose file and a Caddyfile to start from.

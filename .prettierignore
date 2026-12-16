@@ -4,3 +4,6 @@ coverage/
 drizzle/
 docs/agent/
 tests/fixtures/golden/
+# Jekyll templates: Prettier has no Liquid parser and rewrites the tags
+docs/_layouts/
+docs/_includes/
