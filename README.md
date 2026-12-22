@@ -212,14 +212,18 @@ database by mistake), then build with the standalone example:
 
 ```bash
 docker volume create email-to-telegram-pgdata18
-docker compose -f docs/examples/docker-compose.standalone.yml up -d --build
+docker compose --env-file .env -f docs/examples/docker-compose.standalone.yml up -d --build
 ```
 
 Check the containers:
 
 ```bash
-docker compose -f docs/examples/docker-compose.standalone.yml ps
+docker compose --env-file .env -f docs/examples/docker-compose.standalone.yml ps
 ```
+
+Pass `--env-file .env` in every command with this compose file. Compose looks
+for `.env` next to the compose file, not in the repository root, and refuses to
+run without `POSTGRES_PASSWORD`.
 
 To update later, follow the steps at the top of the standalone compose file:
 build, run the migrations while the old app keeps serving, then `up -d`.
