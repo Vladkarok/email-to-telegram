@@ -23,8 +23,9 @@ export function preflightRoute(app: FastifyInstance): void {
 
       if (!sig || !ts) {
         logWorkerForwardFailed("missing_signature");
+        // Not noted as an auth failure: the Worker always signs, so this is a
+        // stray request, not a WORKER_SECRET mismatch.
         recordInboundPreflight("rejected", "missing_signature");
-        notePreflightAuth(false);
         await reply.status(401).send({ error: "missing signature" });
         return;
       }

@@ -284,7 +284,7 @@ describe("POST /inbound/preflight", () => {
     expect(res.statusCode).toBe(401);
   });
 
-  it("marks preflight auth failing on 401 and clears it on a valid signature for an unknown alias", async () => {
+  it("marks preflight auth failing on an invalid signature only, and clears it on a valid one for an unknown alias", async () => {
     const stalled = (): boolean => evaluateInboundStall(60 * 60 * 1000).stalled;
     const body = Buffer.from(JSON.stringify({ localPart: "unknown" }));
     const { signature, timestamp } = signWorkerRequest(body);
@@ -302,13 +302,19 @@ describe("POST /inbound/preflight", () => {
     mockFindAlias.mockResolvedValue(null);
     resetInboundHealthForTests();
 
-    for (const badSignature of [undefined, "0".repeat(64)]) {
-      expect((await post(badSignature)).statusCode).toBe(401);
-      expect(stalled()).toBe(true);
+    // An unsigned request (a scanner) neither trips the signal...
+    expect((await post()).statusCode).toBe(401);
+    expect(stalled()).toBe(false);
 
-      expect((await post(signature)).json()).toEqual({ accept: false });
-      expect(stalled()).toBe(false);
-    }
+    expect((await post("0".repeat(64))).statusCode).toBe(401);
+    expect(stalled()).toBe(true);
+
+    // ...nor clears it.
+    expect((await post()).statusCode).toBe(401);
+    expect(stalled()).toBe(true);
+
+    expect((await post(signature)).json()).toEqual({ accept: false });
+    expect(stalled()).toBe(false);
   });
 
   it("returns accept:false when the alias has no allow rules", async () => {

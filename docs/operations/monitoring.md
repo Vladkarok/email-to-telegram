@@ -597,19 +597,17 @@ The message lists the failing dimensions; the app log has the details:
 - **`inbound`** means the app is up but no mail can get in. Either the
   Cloudflare Worker → `/inbound/raw` contract is failing (signature
   version/secret/replay rejections) with **zero accepted inbound** in the last
-  hour, or the latest request to `/inbound/preflight` in the last hour had a
-  missing or invalid signature. A valid preflight signature clears the second
-  case even when the alias is then rejected, because it proves `WORKER_SECRET`
-  matches. A correctly deployed Worker never trips this; on a quiet instance a
-  stray unsigned POST to `/inbound/preflight` can, until the next mail or for
-  an hour. Both signals lapse after an hour without a new failure, so on a quiet
-  instance `recovered (inbound)` proves nothing until a mail arrives. When it
-  fires, check that the prod Worker
-  is deployed and on the v2 signature scheme — it is deployed separately from
-  the VPS app via `wrangler deploy --env production` (see
-  `cloudflare-worker/`). This alert exists because a v1.2.0 app change went
-  v2-only while the prod Worker was still on v1, and inbound was silently down
-  for ~9 days.
+  hour, or the latest signed request to `/inbound/preflight` in the last hour had
+  an invalid signature. A valid preflight signature clears the second case even
+  when the alias is then rejected, because it proves `WORKER_SECRET` matches. A
+  correctly deployed Worker never trips this, and requests without a signature
+  (internet scanners) are ignored. Both signals lapse after an hour without a
+  new failure, so on a quiet instance `recovered (inbound)` proves nothing until
+  a mail arrives. When it fires, check that the prod Worker is deployed and on
+  the v2 signature scheme — it is deployed separately from the VPS app via
+  `wrangler deploy --env production` (see `cloudflare-worker/`). This alert
+  exists because a v1.2.0 app change went v2-only while the prod Worker was
+  still on v1, and inbound was silently down for ~9 days.
 - **`lost_mail`** counts delivery logs closed as `permanently_failed` that
   arrived or had their last send attempt in the past hour. Mail refused at the
   door (unknown alias, sender not allowed, quota, duplicate, hourly cap) has no

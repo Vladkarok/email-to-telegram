@@ -37,7 +37,8 @@ let lastContractFailureAtMs: number | null = null;
 let preflightAuthFailedAtMs: number | null = null;
 
 /**
- * Feed every `/inbound/preflight` signature check in. A valid signature clears
+ * Feed every `/inbound/preflight` signature check in; a request without a
+ * signature is not one (internet scanners send those). A valid signature clears
  * the failure whatever happens to the mail afterwards: it proves the Worker
  * and the app share `WORKER_SECRET`, even if the alias is then rejected.
  */
