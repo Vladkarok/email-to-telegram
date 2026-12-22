@@ -18,6 +18,33 @@ that has been running in production.
 
 ## [Unreleased]
 
+## [1.18.1] — 2026-12-22
+
+Security hardening of inbound mail handling. Self-hosters should upgrade.
+
+### Upgrade notes
+
+- **No database migrations are required.**
+- If you run Caddy in front of the app, copy the updated log redaction filters
+  from `Caddyfile` (or `docs/examples/Caddyfile`) so `/dl/` and `/view/` tokens
+  and inbound routing headers are scrubbed from proxy logs.
+
+### Security & Fixed
+
+- Harden sender address and domain comparison across mail parsing,
+  authentication, and allow-rule evaluation, and add an overall deadline and
+  signature cap on sender checks (#235).
+- Bound inbound mail parsing and HTML/table rendering work while preserving
+  link targets and full body content in plain-text delivery (#235).
+- Limit global HTTP request body size (`64 KiB`), apply request and header
+  timeouts, enforce a byte-based upload budget with idle-connection cutoffs on
+  `/inbound/raw`, and validate inbound headers after rate limiting (#235).
+- Expand the reserved alias list (`administrator`, `mailerdaemon`, `sysadmin`,
+  `ssladmin`) (#235).
+- Redact `/dl/` and `/view/` link tokens and inbound routing headers from Caddy
+  proxy logs (#235).
+- Update `semver` from `7.7.4` to `7.8.6` (#232).
+
 ## [1.18.0] — 2026-12-13
 
 Stripe self-serve billing is removed in favor of operator-managed and donation
@@ -1003,7 +1030,8 @@ Planned scope for the first public-tagged release:
 - Hosted-service draft policies (acceptable use, pricing direction,
   privacy and data requests) under `docs/hosted/`.
 
-[Unreleased]: https://github.com/Vladkarok/email-to-telegram/compare/v1.18.0...HEAD
+[Unreleased]: https://github.com/Vladkarok/email-to-telegram/compare/v1.18.1...HEAD
+[1.18.1]: https://github.com/Vladkarok/email-to-telegram/compare/v1.18.0...v1.18.1
 [1.18.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.17.0...v1.18.0
 [1.17.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.16.0...v1.17.0
 [1.16.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.15.0...v1.16.0
