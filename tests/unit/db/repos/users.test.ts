@@ -1,10 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  findOrCreateUserById,
-  LocaleColumnUnavailableError,
-  updateUserLocale,
-  upsertUser,
-} from "../../../../src/db/repos/users.js";
+import { findOrCreateUserById, upsertUser } from "../../../../src/db/repos/users.js";
 
 describe("findOrCreateUserById", () => {
   it("re-reads after insert race when on-conflict returns no row", async () => {
@@ -47,54 +42,18 @@ describe("findOrCreateUserById", () => {
 });
 
 describe("upsertUser", () => {
-  it("falls back when users.locale has not been migrated yet", async () => {
-    const legacyReturned = {
-      id: 123n,
-      username: "alice",
-      isAllowed: false,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    };
-    const missingLocale = Object.assign(new Error('column "locale" does not exist'), {
-      code: "42703",
+  it("propagates a query error without a second insert", async () => {
+    const failure = new Error("Failed query", {
+      cause: Object.assign(new Error('column "locale" does not exist'), { code: "42703" }),
     });
-    const firstReturning = vi.fn().mockRejectedValue(missingLocale);
-    const secondReturning = vi.fn().mockResolvedValue([legacyReturned]);
-    const firstOnConflict = vi.fn(() => ({ returning: firstReturning }));
-    const secondOnConflict = vi.fn(() => ({ returning: secondReturning }));
-    const firstValues = vi.fn(() => ({ onConflictDoUpdate: firstOnConflict }));
-    const secondValues = vi.fn(() => ({ onConflictDoUpdate: secondOnConflict }));
-    const insert = vi
-      .fn()
-      .mockReturnValueOnce({ values: firstValues })
-      .mockReturnValueOnce({ values: secondValues });
+    const returning = vi.fn().mockRejectedValue(failure);
+    const onConflictDoUpdate = vi.fn(() => ({ returning }));
+    const insert = vi.fn(() => ({ values: vi.fn(() => ({ onConflictDoUpdate })) }));
     const db = { insert } as unknown as Parameters<typeof upsertUser>[0];
 
-    const result = await upsertUser(db, { id: 123n, username: "alice", locale: "uk" });
-
-    expect(result).toEqual(legacyReturned);
-    expect(firstValues).toHaveBeenCalledWith({
-      id: 123n,
-      username: "alice",
-      locale: "uk",
-      isAllowed: false,
-    });
-    expect(secondValues).toHaveBeenCalledWith({ id: 123n, username: "alice", isAllowed: false });
-  });
-});
-
-describe("updateUserLocale", () => {
-  it("surfaces a typed unavailable error when the locale column is missing", async () => {
-    const missingLocale = Object.assign(new Error('column "locale" does not exist'), {
-      code: "42703",
-    });
-    const where = vi.fn().mockRejectedValue(missingLocale);
-    const set = vi.fn(() => ({ where }));
-    const update = vi.fn(() => ({ set }));
-    const db = { update } as unknown as Parameters<typeof updateUserLocale>[0];
-
-    await expect(updateUserLocale(db, 123n, "uk")).rejects.toBeInstanceOf(
-      LocaleColumnUnavailableError,
+    await expect(upsertUser(db, { id: 123n, username: "alice", locale: "uk" })).rejects.toBe(
+      failure,
     );
+    expect(insert).toHaveBeenCalledOnce();
   });
 });

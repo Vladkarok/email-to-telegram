@@ -15,6 +15,10 @@ import { signWorkerRequest, verifyWorkerRequest } from "../../../src/utils/worke
 import { markBotHealthy, markBotUnhealthy } from "../../../src/telegram/health.js";
 import { metricsRegistry, resetMetricsForTests } from "../../../src/observability/metrics.js";
 import { getLogger } from "../../../src/utils/logger.js";
+import {
+  evaluateInboundStall,
+  resetInboundHealthForTests,
+} from "../../../src/observability/inboundHealth.js";
 import { applyPlanLimitOverrides, getPlanDefinition } from "../../../src/billing/plans.js";
 import { REJECTION_POLICY, rejectionPolicy } from "../../../src/email/inboundAdmission/policy.js";
 import { pipelineTracker } from "../../../src/utils/inFlight.js";
@@ -278,6 +282,33 @@ describe("POST /inbound/preflight", () => {
       payload: JSON.stringify({ localPart: "alerts" }),
     });
     expect(res.statusCode).toBe(401);
+  });
+
+  it("marks preflight auth failing on 401 and clears it on a valid signature for an unknown alias", async () => {
+    const stalled = (): boolean => evaluateInboundStall(60 * 60 * 1000).stalled;
+    const body = Buffer.from(JSON.stringify({ localPart: "unknown" }));
+    const { signature, timestamp } = signWorkerRequest(body);
+    const app = await buildApp();
+    const post = (sig?: string): ReturnType<typeof app.inject> =>
+      app.inject({
+        method: "POST",
+        url: "/inbound/preflight",
+        headers: {
+          "content-type": "application/json",
+          ...(sig ? { "x-worker-sig": sig, "x-worker-ts": timestamp } : {}),
+        },
+        payload: body,
+      });
+    mockFindAlias.mockResolvedValue(null);
+    resetInboundHealthForTests();
+
+    for (const badSignature of [undefined, "0".repeat(64)]) {
+      expect((await post(badSignature)).statusCode).toBe(401);
+      expect(stalled()).toBe(true);
+
+      expect((await post(signature)).json()).toEqual({ accept: false });
+      expect(stalled()).toBe(false);
+    }
   });
 
   it("returns accept:false when the alias has no allow rules", async () => {

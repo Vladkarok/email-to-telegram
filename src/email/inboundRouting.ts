@@ -12,18 +12,25 @@ export interface InboundAliasLookup {
   recipientDomain?: string | null;
 }
 
+/**
+ * The alias an inbound address routes to, matched case-insensitively: alias
+ * names and domains are stored lowercase, while the Worker passes on the
+ * local part as the sender typed it.
+ */
 export async function findAliasForInbound(
   db: Db,
   input: InboundAliasLookup,
 ): Promise<EmailAddress | null> {
+  const localPart = input.localPart.trim().toLowerCase();
   if (!isHostedMode()) {
-    return findAliasByLocalPart(db, input.localPart);
+    return findAliasByLocalPart(db, localPart);
   }
 
-  if (!input.recipientDomain) return null;
+  const recipientDomain = input.recipientDomain?.trim().toLowerCase();
+  if (!recipientDomain) return null;
 
-  const domain = await findInboundDomainByDomain(db, input.recipientDomain);
+  const domain = await findInboundDomainByDomain(db, recipientDomain);
   if (!domain || domain.status !== "active") return null;
 
-  return findAliasByLocalPartAndDomainId(db, input.localPart, domain.id);
+  return findAliasByLocalPartAndDomainId(db, localPart, domain.id);
 }

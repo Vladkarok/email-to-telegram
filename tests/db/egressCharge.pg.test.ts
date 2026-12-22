@@ -16,13 +16,19 @@ import {
 import { seedDeliveryLog, seedOwnerAndAlias } from "../helpers/deliveryFixtures.js";
 import { applyPlanLimitOverrides } from "../../src/billing/plans.js";
 import { chargeEgress } from "../../src/billing/egressCharge.js";
-import { createAttachmentLink, markLinkDownloaded } from "../../src/db/repos/attachmentLinks.js";
+import {
+  createAttachmentLink,
+  LINK_REPEAT_WINDOW_MS,
+  markLinkDownloaded,
+} from "../../src/db/repos/attachmentLinks.js";
 import { incrementUserUsageMonth, usageMonthForDate } from "../../src/db/repos/usage.js";
 
 const OWNER = 7401n;
 const EGRESS_LIMIT = 1_000;
 const AT = new Date("2026-01-31T23:59:59.000Z");
 const MONTH = "2026-01";
+/** A first use whose repeat window has ended by `AT`. */
+const WINDOW_OVER = new Date(AT.getTime() - LINK_REPEAT_WINDOW_MS);
 
 let pgdb: PgTestDatabase;
 const savedAppMode = process.env["APP_MODE"];
@@ -152,13 +158,24 @@ describe.skipIf(!hasTestDatabase)("egress charge on Postgres", () => {
 
     it("a lost claim charges nothing and rolls back the prepared writes", async () => {
       const linkId = await newLink();
-      await markLinkDownloaded(pgdb.db, linkId, AT);
+      await markLinkDownloaded(pgdb.db, linkId, WINDOW_OVER);
 
       const result = await chargeWithPreparedWrite(linkId, 400n);
 
       expect(result).toEqual({ status: "claim_lost", month: MONTH });
       expect(await linkCount()).toBe(1);
       expect(await egressUsed()).toBeNull();
+    });
+
+    it("charges a repeat inside the window again, up to the limit", async () => {
+      const linkId = await newLink();
+
+      expect((await chargeWithPreparedWrite(linkId, 400n)).status).toBe("charged");
+      expect((await chargeWithPreparedWrite(linkId, 400n)).status).toBe("charged");
+      expect(await egressUsed()).toBe(800n);
+
+      expect((await chargeWithPreparedWrite(linkId, 400n)).status).toBe("over_limit");
+      expect(await egressUsed()).toBe(800n);
     });
 
     it("with onRefusal commit, an over-limit refusal keeps the prepared writes", async () => {
@@ -175,7 +192,7 @@ describe.skipIf(!hasTestDatabase)("egress charge on Postgres", () => {
 
     it("with onRefusal commit, a lost claim keeps the prepared writes", async () => {
       const linkId = await newLink();
-      await markLinkDownloaded(pgdb.db, linkId, AT);
+      await markLinkDownloaded(pgdb.db, linkId, WINDOW_OVER);
 
       const result = await chargeWithPreparedWrite(linkId, 400n, OWNER, "commit");
 
@@ -189,7 +206,7 @@ describe.skipIf(!hasTestDatabase)("egress charge on Postgres", () => {
       // full account gets 403 even for a link that is already used.
       await presetEgress(900n);
       const linkId = await newLink();
-      await markLinkDownloaded(pgdb.db, linkId, AT);
+      await markLinkDownloaded(pgdb.db, linkId, WINDOW_OVER);
 
       const result = await chargeWithPreparedWrite(linkId, 200n);
 
@@ -308,7 +325,7 @@ describe.skipIf(!hasTestDatabase)("egress charge on Postgres", () => {
 
     it("runs without a transaction, so a lost claim keeps the prepared writes", async () => {
       const linkId = await newLink();
-      await markLinkDownloaded(pgdb.db, linkId, AT);
+      await markLinkDownloaded(pgdb.db, linkId, WINDOW_OVER);
 
       const result = await chargeWithPreparedWrite(linkId, 500n);
 

@@ -5,6 +5,7 @@ import { listPendingRawEmails, readAttachmentBytes, readRawEmail } from "../stor
 import type { AppConfig } from "../config.js";
 import { readDeliveryLogMetadata } from "../security/deliveryLogMetadata.js";
 import { parseStorageEncryptionMode } from "../security/encryption.js";
+import { getLogger } from "../utils/logger.js";
 
 type Db = NodePgDatabase<typeof schema>;
 
@@ -124,9 +125,17 @@ export async function assertStorageEncryptionReadiness(
         kekKeyId: sampleAttachment.kek_key_id,
       });
     } catch (err: unknown) {
-      throw new Error("Failed to decrypt a stored attachment with the configured key", {
-        cause: err,
-      });
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw new Error("Failed to decrypt a stored attachment with the configured key", {
+          cause: err,
+        });
+      }
+      // A database-only restore: the dump has the row, the file was not backed
+      // up. The key is still checked above by id and below on the metadata.
+      getLogger().warn(
+        { attachmentId: sampleAttachment.id },
+        "startup: the newest stored attachment has no file on disk (expected after a database-only restore); downloads of missing attachments will fail",
+      );
     }
   }
 

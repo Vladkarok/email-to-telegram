@@ -145,57 +145,30 @@ export async function listRecentSignups(db: Db, limit = 10): Promise<RecentSignu
     .limit(limit);
 }
 
-export class LocaleColumnUnavailableError extends Error {
-  constructor() {
-    super("users.locale column is unavailable; run migration 0019_users_locale");
-  }
-}
-
-export function isLocaleColumnUnavailableError(err: unknown): boolean {
-  return (
-    err instanceof LocaleColumnUnavailableError ||
-    (typeof err === "object" &&
-      err !== null &&
-      "code" in err &&
-      (err as { code?: unknown }).code === "42703" &&
-      String("message" in err ? (err as { message?: unknown }).message : "").includes("locale"))
-  );
-}
-
 export async function upsertUser(
   db: Db,
   data: Pick<NewUser, "id" | "username"> & { locale?: string | null },
 ): Promise<User> {
   const locale = normalizeSupportedLocale(data.locale);
-  try {
-    const [user] = await db
-      .insert(users)
-      .values({ id: data.id, username: data.username, locale, isAllowed: false })
-      .onConflictDoUpdate({
-        target: users.id,
-        set: {
-          username: data.username,
-          locale: sql`coalesce(${users.locale}, ${locale})`,
-          updatedAt: new Date(),
-        },
-      })
-      .returning();
-    if (!user) throw new Error(`upsertUser: no row returned for id=${data.id}`);
-    return user;
-  } catch (err: unknown) {
-    if (!isLocaleColumnUnavailableError(err)) throw err;
-    return upsertUserWithoutLocaleColumn(db, data);
-  }
+  const [user] = await db
+    .insert(users)
+    .values({ id: data.id, username: data.username, locale, isAllowed: false })
+    .onConflictDoUpdate({
+      target: users.id,
+      set: {
+        username: data.username,
+        locale: sql`coalesce(${users.locale}, ${locale})`,
+        updatedAt: new Date(),
+      },
+    })
+    .returning();
+  if (!user) throw new Error(`upsertUser: no row returned for id=${data.id}`);
+  return user;
 }
 
 export async function findUserById(db: Db, id: bigint): Promise<User | null> {
-  try {
-    const [user] = await db.select().from(users).where(eq(users.id, id));
-    return user ?? null;
-  } catch (err: unknown) {
-    if (!isLocaleColumnUnavailableError(err)) throw err;
-    return findUserByIdWithoutLocaleColumn(db, id);
-  }
+  const [user] = await db.select().from(users).where(eq(users.id, id));
+  return user ?? null;
 }
 
 export async function findUserByIdForUpdate(db: Db, id: bigint): Promise<User | null> {
@@ -243,12 +216,7 @@ export async function updateUserLocale(
   id: bigint,
   locale: "en" | "uk" | "fr" | "it",
 ): Promise<void> {
-  try {
-    await db.update(users).set({ locale, updatedAt: new Date() }).where(eq(users.id, id));
-  } catch (err: unknown) {
-    if (isLocaleColumnUnavailableError(err)) throw new LocaleColumnUnavailableError();
-    throw err;
-  }
+  await db.update(users).set({ locale, updatedAt: new Date() }).where(eq(users.id, id));
 }
 
 /**
@@ -292,43 +260,16 @@ export async function findOrCreateUserById(db: Db, id: bigint): Promise<User> {
   const existing = await findUserById(db, id);
   if (existing) return existing;
 
-  let created: User | undefined;
-  try {
-    [created] = await db
-      .insert(users)
-      .values({ id, username: null, isAllowed: false })
-      .onConflictDoNothing({ target: users.id })
-      .returning();
-  } catch (err: unknown) {
-    if (!isLocaleColumnUnavailableError(err)) throw err;
-    created = undefined;
-  }
+  const [created] = await db
+    .insert(users)
+    .values({ id, username: null, isAllowed: false })
+    .onConflictDoNothing({ target: users.id })
+    .returning();
   if (created) return created;
 
   const raced = await findUserById(db, id);
   if (!raced) throw new Error(`findOrCreateUserById: no row returned for id=${id}`);
   return raced;
-}
-
-async function upsertUserWithoutLocaleColumn(
-  db: Db,
-  data: Pick<NewUser, "id" | "username">,
-): Promise<User> {
-  const [user] = await db
-    .insert(users)
-    .values({ id: data.id, username: data.username, isAllowed: false })
-    .onConflictDoUpdate({
-      target: users.id,
-      set: { username: data.username, updatedAt: new Date() },
-    })
-    .returning();
-  if (!user) throw new Error(`upsertUser: no row returned for id=${data.id}`);
-  return user;
-}
-
-async function findUserByIdWithoutLocaleColumn(db: Db, id: bigint): Promise<User | null> {
-  const [user] = await db.select().from(users).where(eq(users.id, id));
-  return user ?? null;
 }
 
 // Shared with the i18n layer so a Telegram language_code for ANY supported

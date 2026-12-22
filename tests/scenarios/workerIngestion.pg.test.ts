@@ -169,6 +169,28 @@ describe.skipIf(!hasTestDatabase)(
       expect(BigInt(storage.raw_email_bytes)).toBeGreaterThan(0n);
     });
 
+    it("delivers mail addressed in another case, signed over the address as typed", async () => {
+      await h.seedAlias();
+      const { env, paths } = wireWorkerFetch();
+      const to = ALIAS_ADDRESS.toUpperCase();
+      const rawMail = await buildMail({
+        from: ALLOWED_SENDER,
+        to,
+        subject: "Mixed case",
+        text: "Hello in capitals",
+        signAs: ALLOWED_DOMAIN,
+      });
+      const message = { ...createWorkerMessage(rawMail), to };
+
+      await emailWorker.email(message, env, createWorkerContext());
+      await h.waitForSettledDeliveries();
+
+      expect(paths).toEqual(["/inbound/preflight", "/inbound/raw"]);
+      expect(message.setReject).not.toHaveBeenCalled();
+      expect(h.telegram.callsTo("sendMessage", ALIAS_CHAT)).toHaveLength(1);
+      expect((await h.deliveryLogs())[0].final_status).toBe("delivered");
+    });
+
     it("permanently rejects and cleans up disk files when queue-time storage quota denies the raw upload", async () => {
       await h.seedAlias();
       const { env, paths } = wireWorkerFetch();

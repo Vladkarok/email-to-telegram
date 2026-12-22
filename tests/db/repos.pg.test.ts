@@ -139,9 +139,18 @@ describe.skipIf(!hasTestDatabase)("db repos (postgres)", () => {
       await createDeliveryViewLink(testDb.db, log.id, "hash-1", firstExpiry);
       const first = await findDeliveryViewLinkByTokenHash(testDb.db, "hash-1");
       expect(first).not.toBeNull();
-      expect(
-        await markDeliveryViewLinkViewed(testDb.db, first!.id, new Date("2026-01-01T00:00:00Z")),
-      ).toBe(true);
+
+      // The first view stamps the link; repeats work for 10 minutes from it
+      // and never move the stamp.
+      const viewedAt = new Date("2026-01-01T00:00:00Z");
+      const viewAfter = (ms: number): Promise<boolean> =>
+        markDeliveryViewLinkViewed(testDb.db, first!.id, new Date(viewedAt.getTime() + ms));
+      expect(await viewAfter(0)).toBe(true);
+      expect(await viewAfter(6 * 60_000)).toBe(true);
+      expect(await viewAfter(10 * 60_000 - 1)).toBe(true);
+      expect(await viewAfter(10 * 60_000)).toBe(false);
+      const viewed = await findDeliveryViewLinkByTokenHash(testDb.db, "hash-1");
+      expect(viewed!.viewedAt).toEqual(viewedAt);
 
       const secondExpiry = new Date("2027-02-01T00:00:00.000Z");
       await createDeliveryViewLink(testDb.db, log.id, "hash-2", secondExpiry);

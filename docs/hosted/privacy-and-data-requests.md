@@ -41,7 +41,8 @@ Depending on your settings and message content, the hosted service may process:
 - raw email files while retention settings require them
 - attachments and attachment download links while retention settings require
   them
-- privacy-view links and one-time view/download state
+- privacy-view links, and when a view or download link was first used (it stops
+  working 10 minutes later)
 - for a new alias whose mail bounced because no allow rule matched: the
   sender domain of the bounced message, kept up to 7 days to offer the
   one-tap allow in the bounce notice, plus when notices were sent and when the

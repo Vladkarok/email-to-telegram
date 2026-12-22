@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { Api } from "grammy";
 
@@ -5,9 +8,22 @@ vi.mock("../../../src/utils/logger.js", () => ({
   getLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
-const { runUptimeCheck, resetUptimeAlertStateForTests, healthchecksFailUrl } =
+// The query itself is covered on Postgres in tests/db/deliveryLogLifecycle.pg.test.ts.
+const mockCountLost = vi.hoisted(() => vi.fn());
+vi.mock("../../../src/db/repos/deliveryLogs.js", () => ({
+  countRecentlyLostDeliveries: (...args: unknown[]): unknown => mockCountLost(...args),
+}));
+
+const mockWriteFile = vi.hoisted(() => vi.fn());
+vi.mock("fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("fs/promises")>();
+  mockWriteFile.mockImplementation(actual.writeFile);
+  return { ...actual, writeFile: (...args: unknown[]): unknown => mockWriteFile(...args) };
+});
+
+const { runUptimeCheck, noteBackupResult, resetUptimeAlertStateForTests, healthchecksFailUrl } =
   await import("../../../src/utils/uptime.js");
-const { noteRawInboundOutcome, resetInboundHealthForTests } =
+const { notePreflightAuth, noteRawInboundOutcome, resetInboundHealthForTests } =
   await import("../../../src/observability/inboundHealth.js");
 
 function makeDb(healthy: boolean) {
@@ -38,12 +54,29 @@ async function runTwice(...args: Parameters<typeof runUptimeCheck>) {
   await runUptimeCheck(...args);
 }
 
+function alertTexts(sendMessage: ReturnType<typeof vi.fn>): string[] {
+  return sendMessage.mock.calls.map((call) => (call as [number, string])[1]);
+}
+
 describe("runUptimeCheck", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.unstubAllGlobals();
     resetInboundHealthForTests();
     resetUptimeAlertStateForTests();
+    mockCountLost.mockReset();
+    mockCountLost.mockResolvedValue(0);
+  });
+
+  it("alerts on inbound while the preflight signature fails, and recovers on a valid one", async () => {
+    const { api, sendMessage } = makeApi();
+    notePreflightAuth(false);
+    await runTwice(makeDb(true), api, ALERTING);
+    expect(alertTexts(sendMessage)).toEqual([expect.stringContaining("failed (inbound)")]);
+
+    notePreflightAuth(true);
+    await runUptimeCheck(makeDb(true), api, ALERTING);
+    expect(alertTexts(sendMessage)[1]).toContain("recovered (inbound)");
   });
 
   it("alerts on inbound stall when the worker contract is failing with no accepts", async () => {
@@ -154,6 +187,168 @@ describe("runUptimeCheck", () => {
     sendMessage.mockRejectedValue(new Error("telegram down"));
 
     await expect(runTwice(db, api, ALERTING)).resolves.not.toThrow();
+  });
+
+  describe("silent failures", () => {
+    const HOUR_MS = 60 * 60 * 1000;
+    let dir: string;
+
+    beforeEach(async () => {
+      dir = await mkdtemp(join(tmpdir(), "etg-uptime-"));
+    });
+
+    afterEach(async () => {
+      await rm(dir, { recursive: true, force: true });
+    });
+
+    /** Alert texts after two runs, the alert threshold. */
+    async function alertsFor(config: Partial<Parameters<typeof runUptimeCheck>[2]>) {
+      const { api, sendMessage } = makeApi();
+      await runTwice(makeDb(true), api, { ...ALERTING, ...config });
+      return alertTexts(sendMessage);
+    }
+
+    it("probes the disk with a whole block and removes the file", async () => {
+      mockWriteFile.mockClear();
+
+      expect(await alertsFor({ probeDirs: [dir] })).toEqual([]);
+
+      const [, data] = mockWriteFile.mock.calls[0] as [string, Buffer];
+      expect(data).toHaveLength(4096);
+      expect(await readdir(dir)).toEqual([]);
+    });
+
+    it("reports a full disk", async () => {
+      const full = Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+      mockWriteFile.mockRejectedValueOnce(full).mockRejectedValueOnce(full);
+
+      expect(await alertsFor({ probeDirs: [dir] })).toEqual([
+        expect.stringContaining("failed (disk)"),
+      ]);
+    });
+
+    it("alerts on three lost deliveries in the last hour, not on two", async () => {
+      mockCountLost.mockResolvedValue(2);
+      expect(await alertsFor({})).toEqual([]);
+
+      mockCountLost.mockResolvedValue(3);
+      expect(await alertsFor({})).toEqual([expect.stringContaining("failed (lost_mail)")]);
+
+      const [, since, ignored] = mockCountLost.mock.calls[0] as [unknown, Date, unknown];
+      expect(Math.abs(Date.now() - HOUR_MS - since.getTime())).toBeLessThan(5_000);
+      expect(ignored).toBeNull();
+    });
+
+    it("leaves out recipient-side losses when asked to", async () => {
+      await alertsFor({ ignoreRecipientSideLosses: true });
+      expect(mockCountLost.mock.calls[0][2]).toMatchObject({
+        errorClasses: ["forbidden", "chat_not_found"],
+      });
+    });
+
+    it("reports a failing loss query while the database answers", async () => {
+      mockCountLost.mockRejectedValue(new Error("statement timeout"));
+      expect(await alertsFor({})).toEqual([expect.stringContaining("failed (lost_mail)")]);
+    });
+
+    it("neither fails nor recovers lost mail while the database is down", async () => {
+      const { api, sendMessage } = makeApi();
+      mockCountLost.mockResolvedValue(5);
+      await runTwice(makeDb(true), api, ALERTING);
+      sendMessage.mockClear();
+      mockCountLost.mockClear();
+
+      await runTwice(makeDb(false), api, ALERTING);
+
+      expect(mockCountLost).not.toHaveBeenCalled();
+      expect(alertTexts(sendMessage)).toEqual([expect.stringContaining("failed (db)")]);
+    });
+
+    async function writePending(name: string, createdAt: string): Promise<void> {
+      await mkdir(join(dir, "2026-12-01"), { recursive: true });
+      await writeFile(
+        join(dir, "2026-12-01", `${name}.eml.pending.json`),
+        JSON.stringify({ rawEmailPath: `${name}.eml`, createdAt }),
+      );
+    }
+
+    it("accepts a recent pending raw email and an empty or missing directory", async () => {
+      expect(await alertsFor({ rawEmailDir: join(dir, "missing") })).toEqual([]);
+      await writePending("recent", new Date(Date.now() - 50 * 60 * 1000).toISOString());
+      expect(await alertsFor({ rawEmailDir: dir })).toEqual([]);
+    });
+
+    it.each([
+      ["older than an hour", () => new Date(Date.now() - 61 * 60 * 1000).toISOString()],
+      ["with an unreadable timestamp", () => "not a date"],
+    ])("alerts on a pending raw email %s", async (_name, createdAt) => {
+      await writePending("recent", new Date().toISOString());
+      await writePending("old", createdAt());
+      expect(await alertsFor({ rawEmailDir: dir })).toEqual([
+        expect.stringContaining("failed (pending_mail)"),
+      ]);
+    });
+
+    async function writeDump(name: string, ageMs: number): Promise<void> {
+      const path = join(dir, name);
+      await writeFile(path, "dump");
+      const at = new Date(Date.now() - ageMs);
+      await utimes(path, at, at);
+    }
+
+    it("accepts a fresh dump, encrypted or not", async () => {
+      await writeDump("backup-2026-12-01.sql.gz", 100 * HOUR_MS);
+      await writeDump("backup-2026-12-05.sql.gz.etg", 25 * HOUR_MS);
+      expect(await alertsFor({ backupDir: dir })).toEqual([]);
+    });
+
+    it("alerts on a stale newest dump and does not count temp or metadata files", async () => {
+      await writeDump("backup-2026-12-01.sql.gz", 27 * HOUR_MS);
+      await writeDump("backup-2026-12-02.sql.gz.123-abc.tmp", 0);
+      await writeDump("backup-2026-12-02.meta", 0);
+      expect(await alertsFor({ backupDir: dir })).toEqual([
+        expect.stringContaining("failed (backup)"),
+      ]);
+    });
+
+    it("gives a new install without any dump time for its first night", async () => {
+      expect(await alertsFor({ backupDir: dir })).toEqual([]);
+
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 27 * HOUR_MS });
+      try {
+        expect(await alertsFor({ backupDir: dir })).toEqual([
+          expect.stringContaining("failed (backup)"),
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("alerts on a failed run until a newer dump exists", async () => {
+      await writeDump("backup-2026-12-01.sql.gz", 24 * HOUR_MS);
+      noteBackupResult(false, Date.now() - HOUR_MS);
+      expect(await alertsFor({ backupDir: dir })).toEqual([
+        expect.stringContaining("failed (backup)"),
+      ]);
+
+      await writeDump("backup-2026-12-02.sql.gz", 0);
+      const { api, sendMessage } = makeApi();
+      await runUptimeCheck(makeDb(true), api, { ...ALERTING, backupDir: dir });
+      expect(alertTexts(sendMessage)).toEqual([expect.stringContaining("recovered (backup)")]);
+    });
+
+    it("clears a failed run on the next success", async () => {
+      await writeDump("backup-2026-12-01.sql.gz", 2 * HOUR_MS);
+      noteBackupResult(false, Date.now() - HOUR_MS);
+      noteBackupResult(true);
+      expect(await alertsFor({ backupDir: dir })).toEqual([]);
+    });
+
+    it("alerts when the backup directory cannot be read", async () => {
+      expect(await alertsFor({ backupDir: join(dir, "missing") })).toEqual([
+        expect.stringContaining("failed (backup)"),
+      ]);
+    });
   });
 
   describe("alert debounce", () => {

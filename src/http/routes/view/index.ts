@@ -12,7 +12,7 @@ import {
   markDeliveryViewLinkViewed,
 } from "../../../db/repos/deliveryViewLinks.js";
 import { listAttachmentsByDeliveryLogId } from "../../../db/repos/attachments.js";
-import { createAttachmentLink } from "../../../db/repos/attachmentLinks.js";
+import { createAttachmentLink, isLinkUsedUp } from "../../../db/repos/attachmentLinks.js";
 import { decrementUserUsageMonth } from "../../../db/repos/usage.js";
 import { parseEmail } from "../../../email/parser.js";
 import { readRawEmail } from "../../../storage/disk.js";
@@ -36,6 +36,8 @@ export function deliveryViewRoute(
   app: FastifyInstance,
   config: { publicBaseUrl: string; attachmentTtlHours: number; rawEmailTtlHours: number },
 ): void {
+  // Only the confirmation page: GET (and the HEAD Fastify adds for it) never
+  // claims the link, the POST below does.
   app.get(
     "/view/:token",
     { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } },
@@ -262,7 +264,7 @@ export function deliveryViewRoute(
     if (!link) return { status: "not_found" };
 
     const now = new Date();
-    if (link.expiresAt <= now || link.viewedAt) return { status: "expired" };
+    if (link.expiresAt <= now || isLinkUsedUp(link.viewedAt, now)) return { status: "expired" };
     if (!verifyDeliveryViewToken(token, link.deliveryLogId, link.expiresAt)) {
       return { status: "invalid" };
     }
@@ -299,7 +301,7 @@ function trackReservedEgressUsage(
   reply.raw.once("finish", () => {
     completed = true;
   });
-  reply.raw.once("close", () => {
+  const releaseUnserved = (): void => {
     if (completed) return;
     const rollbackBytes = egressBytes > observedBytes ? egressBytes - observedBytes : 0n;
     if (rollbackBytes <= 0n) return;
@@ -320,7 +322,11 @@ function trackReservedEgressUsage(
         "failed to release reserved egress usage",
       );
     });
-  });
+  };
+  // The client may have left before this point; "close" has then already fired
+  // and would never reach a listener added now.
+  if (reply.raw.destroyed) releaseUnserved();
+  else reply.raw.once("close", releaseUnserved);
   return source.pipe(meter);
 }
 

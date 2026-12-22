@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import {
+  notePreflightAuth,
   noteRawInboundOutcome,
   evaluateInboundStall,
   resetInboundHealthForTests,
@@ -68,5 +69,33 @@ describe("inboundHealth", () => {
     // ... an hour passes with no accepts, worker still failing
     noteRawInboundOutcome("rejected", "unsupported_signature_version", T0 + WINDOW_MS + 60_000);
     expect(evaluateInboundStall(WINDOW_MS, T0 + WINDOW_MS + 61_000).stalled).toBe(true);
+  });
+
+  describe("preflight authentication", () => {
+    it("flags a stall when a preflight signature fails, even right after accepted mail", () => {
+      noteRawInboundOutcome("accepted", "accepted", T0);
+      notePreflightAuth(false, T0 + 1000);
+      const status = evaluateInboundStall(WINDOW_MS, T0 + 2000);
+      expect(status.stalled).toBe(true);
+      expect(status.preflightAuthFailedAtMs).toBe(T0 + 1000);
+    });
+
+    it("clears on the next valid signature", () => {
+      notePreflightAuth(false, T0);
+      notePreflightAuth(true, T0 + 1000);
+      expect(evaluateInboundStall(WINDOW_MS, T0 + 2000).stalled).toBe(false);
+    });
+
+    it("ages out of the window without further failures", () => {
+      notePreflightAuth(false, T0);
+      expect(evaluateInboundStall(WINDOW_MS, T0 + WINDOW_MS).stalled).toBe(true);
+      expect(evaluateInboundStall(WINDOW_MS, T0 + WINDOW_MS + 1).stalled).toBe(false);
+    });
+
+    it("does not hide a failing raw contract behind a valid preflight", () => {
+      noteRawInboundOutcome("rejected", "unsupported_signature_version", T0);
+      notePreflightAuth(true, T0 + 1000);
+      expect(evaluateInboundStall(WINDOW_MS, T0 + 2000).stalled).toBe(true);
+    });
   });
 });

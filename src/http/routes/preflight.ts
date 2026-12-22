@@ -6,6 +6,7 @@ import { admitPreflight, settlePlanLimitRejection } from "../../email/inboundAdm
 import { normalizeEnvelopeSender } from "../../email/envelopeSender.js";
 import { getLogger } from "../../utils/logger.js";
 import { admitPreflightNoRules } from "../../activation/notice.js";
+import { notePreflightAuth } from "../../observability/inboundHealth.js";
 import { recordInboundPreflight } from "../../observability/metrics.js";
 
 function logWorkerForwardFailed(reason: string): void {
@@ -23,6 +24,7 @@ export function preflightRoute(app: FastifyInstance): void {
       if (!sig || !ts) {
         logWorkerForwardFailed("missing_signature");
         recordInboundPreflight("rejected", "missing_signature");
+        notePreflightAuth(false);
         await reply.status(401).send({ error: "missing signature" });
         return;
       }
@@ -32,9 +34,12 @@ export function preflightRoute(app: FastifyInstance): void {
       if (!verifyWorkerRequest(body, sig, ts)) {
         logWorkerForwardFailed("invalid_signature");
         recordInboundPreflight("rejected", "invalid_signature");
+        notePreflightAuth(false);
         await reply.status(401).send({ error: "invalid signature" });
         return;
       }
+      // Before any alias decision: a rejected alias still proves the secret.
+      notePreflightAuth(true);
 
       const {
         localPart,

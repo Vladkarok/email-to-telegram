@@ -97,8 +97,8 @@ export function renderPrivacyGatePage(token: string): string {
   <body style="font:16px/1.5 Georgia,serif;background:#f7f4ee;color:#1d1917;padding:32px;">
     <main style="max-width:680px;margin:0 auto;background:#fffdf9;border:1px solid #ddd2c3;border-radius:16px;padding:24px;">
       <h1 style="margin-top:0;">Open Private Email</h1>
-      <p>This privacy link opens the email body once in the browser instead of storing it in Telegram.</p>
-      <p>The email will only be marked as viewed after you confirm below.</p>
+      <p>This privacy link opens the email body in the browser instead of storing it in Telegram.</p>
+      <p>It stops working 10 minutes after the email is first opened. The email will only be marked as viewed after you confirm below.</p>
       <form method="post" action="/view/${encodeURIComponent(token)}">
         <button type="submit" style="background:#8b5e34;color:#fff;border:0;border-radius:999px;padding:12px 18px;font:inherit;cursor:pointer;">Open email</button>
       </form>
@@ -204,7 +204,7 @@ export function renderPrivacyPage(input: PrivacyPageInput): string {
     <main>
       <div class="panel">
         <h1>Email View</h1>
-        <p class="muted">Opened from a one-time privacy-mode link. This page is not stored in Telegram history.</p>
+        <p class="muted">Opened from a privacy-mode link that stops working 10 minutes after the first open. This page is not stored in Telegram history.</p>
         <dl>
           <div class="meta-row">
             <dt>From</dt>

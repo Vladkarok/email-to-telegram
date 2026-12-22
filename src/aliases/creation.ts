@@ -15,6 +15,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type * as schema from "../db/schema.js";
 import type { EmailAddress } from "../db/schema.js";
 import type { AppConfig } from "../config.js";
+import { isPgErrorCode, PG_UNIQUE_VIOLATION } from "../db/pgError.js";
 import { createAlias, findRecentAliasTombstone, listAliasesByChat } from "../db/repos/aliases.js";
 import { findChatById } from "../db/repos/chats.js";
 import {
@@ -48,12 +49,6 @@ const MAX_NAME_ATTEMPTS = 5;
  * user (anti name-squatting). The deleting user may reuse it immediately.
  */
 const NAME_REUSE_COOLDOWN_HOURS = 24;
-
-/** Postgres error code for unique-constraint violations. */
-const PG_UNIQUE_VIOLATION = "23505";
-
-/** Cap cause-chain traversal in case of cyclic `cause` references. */
-const MAX_CAUSE_DEPTH = 5;
 
 /** The config fields that decide an alias's domain. */
 export type AliasDomainConfig = Pick<AppConfig, "appMode" | "mailDomain" | "hostedMailDomain">;
@@ -119,29 +114,6 @@ async function nextInboxName(db: Db, chatId: bigint): Promise<string> {
   }
   if (!plainInboxTaken && maxN === 0) return "inbox";
   return `inbox-${Math.max(maxN, 1) + 1}`;
-}
-
-/**
- * Walks the error `cause` chain: drizzle-orm >= 0.44 wraps driver errors in
- * DrizzleQueryError, whose own message no longer carries the pg constraint
- * text — the original pg error (code 23505) lives on `cause`.
- */
-function isLocalPartConflict(err: unknown): boolean {
-  let current: unknown = err;
-  for (let depth = 0; current instanceof Error && depth < MAX_CAUSE_DEPTH; depth++) {
-    if ((current as Error & { code?: unknown }).code === PG_UNIQUE_VIOLATION) return true;
-    const msg = current.message;
-    if (
-      msg.includes("idx_alias_local_part") ||
-      msg.includes("idx_alias_domain_local_part") ||
-      msg.includes("duplicate key value") ||
-      msg.includes("unique constraint")
-    ) {
-      return true;
-    }
-    current = current.cause;
-  }
-  return false;
 }
 
 /**
@@ -221,7 +193,7 @@ export async function createAliasForChat(
       if (err instanceof AliasCreationAborted) return err.result;
       if (err instanceof HostedAliasCreateRateLimitError) return { kind: "rate_limited" };
       if (err instanceof SharedInboundDomainUnavailableError) return { kind: "domain_unavailable" };
-      if (isLocalPartConflict(err)) {
+      if (isPgErrorCode(err, PG_UNIQUE_VIOLATION)) {
         // A user-chosen name is sacred: don't silently hand back a suffixed
         // variant — tell them it's taken. Auto-names retry with a suffix.
         if (requestedName !== null) return { kind: "name_taken" };

@@ -1,7 +1,28 @@
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { eq, and, or, isNull, isNotNull, inArray, lt, count, gte, min } from "drizzle-orm";
-import { deliveryLogs, type DeliveryLog, type NewDeliveryLog } from "../schema.js";
+import {
+  eq,
+  and,
+  or,
+  isNull,
+  isNotNull,
+  inArray,
+  lt,
+  count,
+  exists,
+  gte,
+  min,
+  not,
+  sql,
+  type SQL,
+} from "drizzle-orm";
+import {
+  deliveryAttempts,
+  deliveryLogs,
+  type DeliveryLog,
+  type NewDeliveryLog,
+} from "../schema.js";
 import type * as schema from "../schema.js";
+import { isPgErrorCode, PG_UNIQUE_VIOLATION } from "../pgError.js";
 
 type Db = NodePgDatabase<typeof schema>;
 
@@ -69,7 +90,9 @@ export function nextMonthStart(month: string): Date {
 
 /**
  * Returns null when the INSERT violates the dedup unique indexes
- * (PG error 23505), so the pipeline can treat the race as a duplicate.
+ * (PG error 23505), so the pipeline can treat the race as a duplicate. Inside
+ * a transaction the violation has aborted it: the caller must return without
+ * another query, and nothing it wrote before is kept.
  */
 export async function createDeliveryLog(
   db: Db,
@@ -82,11 +105,9 @@ export async function createDeliveryLog(
     if (!log) throw new Error("createDeliveryLog: no row returned");
     return log;
   } catch (err: unknown) {
-    // 23505 = unique_violation — another pipeline inserted the same email
-    // concurrently; treat this as a duplicate, not an error.
-    if (err != null && typeof err === "object" && "code" in err && err.code === "23505") {
-      return null;
-    }
+    // Another pipeline inserted the same email concurrently; treat this as a
+    // duplicate, not an error.
+    if (isPgErrorCode(err, PG_UNIQUE_VIOLATION)) return null;
     throw err;
   }
 }
@@ -373,6 +394,49 @@ export async function summarizeDeliveryBacklog(db: Db): Promise<DeliveryBacklogS
     }
   }
   return { counts, oldestReceivedAt };
+}
+
+/**
+ * Mail lost since `since`: logs closed as `permanently_failed` that arrived or
+ * had their last send attempt after it (the table has no closing time, so a
+ * log closed later than that, with no attempt near the close, is not seen).
+ * Mail refused before it was queued has no log and is never counted. Logs with
+ * an attempt that failed in an ignored way are left out: its error class is
+ * listed, or its error text matches the case-insensitive POSIX pattern.
+ */
+export async function countRecentlyLostDeliveries(
+  db: Db,
+  since: Date,
+  ignored: { errorClasses: readonly string[]; errorTextPattern: string } | null = null,
+): Promise<number> {
+  const attemptOfLog = eq(deliveryAttempts.deliveryLogId, deliveryLogs.id);
+  const attemptsWhere = (condition: SQL): ReturnType<typeof exists> =>
+    exists(
+      db
+        .select({ id: deliveryAttempts.id })
+        .from(deliveryAttempts)
+        .where(and(attemptOfLog, condition)),
+    );
+  const [row] = await db
+    .select({ n: count() })
+    .from(deliveryLogs)
+    .where(
+      and(
+        eq(deliveryLogs.finalStatus, "permanently_failed" satisfies FinalDeliveryStatus),
+        or(
+          gte(deliveryLogs.receivedAt, since),
+          attemptsWhere(gte(deliveryAttempts.createdAt, since)),
+        ),
+        ignored === null
+          ? undefined
+          : not(
+              attemptsWhere(
+                sql`(${inArray(deliveryAttempts.errorClass, [...ignored.errorClasses])} or ${deliveryAttempts.errorText} ~* ${ignored.errorTextPattern})`,
+              ),
+            ),
+      ),
+    );
+  return Number(row?.n ?? 0);
 }
 
 export async function countRecentDeliveriesByAlias(

@@ -1,10 +1,6 @@
 import { InlineKeyboard, type CallbackQueryContext, type Context } from "grammy";
 import { getDb } from "../../db/client.js";
-import {
-  LocaleColumnUnavailableError,
-  isLocaleColumnUnavailableError,
-  updateUserLocale,
-} from "../../db/repos/users.js";
+import { updateUserLocale } from "../../db/repos/users.js";
 import {
   DEFAULT_LOCALE,
   getMessages,
@@ -37,15 +33,7 @@ export async function languageCallbackHandler(ctx: CallbackQueryContext<Context>
 
   const db = getDb();
   const messages = getMessages(locale);
-  try {
-    await updateUserLocale(db, BigInt(ctx.from.id), locale);
-  } catch (err: unknown) {
-    if (err instanceof LocaleColumnUnavailableError || isLocaleColumnUnavailableError(err)) {
-      await ctx.answerCallbackQuery(messages.language.unavailable);
-      return;
-    }
-    throw err;
-  }
+  await updateUserLocale(db, BigInt(ctx.from.id), locale);
 
   await ctx.answerCallbackQuery(messages.language.saved(messages.localeName));
   await ctx.editMessageText(buildLanguageText(locale), {

@@ -5,12 +5,8 @@ vi.mock("../../../../src/db/client.js", () => ({ getDb: vi.fn(() => ({})) }));
 
 const mockFindUserById = vi.fn();
 const mockUpdateUserLocale = vi.fn();
-class MockLocaleColumnUnavailableError extends Error {}
 vi.mock("../../../../src/db/repos/users.js", () => ({
-  LocaleColumnUnavailableError: MockLocaleColumnUnavailableError,
   findUserById: (...args: unknown[]): unknown => mockFindUserById(...args),
-  isLocaleColumnUnavailableError: (err: unknown): boolean =>
-    err instanceof MockLocaleColumnUnavailableError,
   updateUserLocale: (...args: unknown[]): unknown => mockUpdateUserLocale(...args),
 }));
 
@@ -67,14 +63,15 @@ describe("/language command", () => {
     );
   });
 
-  it("reports temporary unavailability when the locale column is missing", async () => {
-    mockUpdateUserLocale.mockRejectedValue(new MockLocaleColumnUnavailableError());
+  it("does not confirm a language that was not stored", async () => {
+    const failure = new Error("db down");
+    mockUpdateUserLocale.mockRejectedValue(failure);
     const ctx = createMockCtx({ chatType: "private" });
     ctx.match = ["lang:uk", "uk"] as unknown as typeof ctx.match;
 
-    await languageCallbackHandler(ctx);
+    await expect(languageCallbackHandler(ctx)).rejects.toBe(failure);
 
-    expect(ctx.answerCallbackQuery).toHaveBeenCalledWith(expect.stringContaining("міграція"));
+    expect(ctx.answerCallbackQuery).not.toHaveBeenCalled();
     expect(ctx.editMessageText).not.toHaveBeenCalled();
   });
 });

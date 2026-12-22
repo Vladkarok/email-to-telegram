@@ -1,10 +1,13 @@
 import { randomUUID } from "crypto";
-import { writeFile, unlink } from "fs/promises";
+import { readdir, stat, writeFile, unlink } from "fs/promises";
 import { join } from "path";
 import type { Api } from "grammy";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
 import type * as schema from "../db/schema.js";
+import { countRecentlyLostDeliveries } from "../db/repos/deliveryLogs.js";
+import { listPendingRawEmails } from "../storage/disk.js";
+import type { TelegramErrorClass } from "../telegram/errorClassifier.js";
 import { getLogger } from "./logger.js";
 import { retryAsync } from "./retryAsync.js";
 import { evaluateInboundStall } from "../observability/inboundHealth.js";
@@ -37,18 +40,63 @@ const TELEGRAM_PROBE_RETRY_DELAY_MS = 2000;
 /** Upper bound on each healthchecks.io request so a hung endpoint cannot pile up requests. */
 const HEALTHCHECKS_TIMEOUT_MS = 10_000;
 
+/** Written by the disk probe; an empty file needs no data block and succeeds on a full disk. */
+const DISK_PROBE_BYTES = Buffer.alloc(4096, 0x61);
+
+/** Lost mail within the window that counts as an incident; one or two do not page. */
+const LOST_DELIVERIES_THRESHOLD = 3;
+const LOST_DELIVERIES_WINDOW_MS = 60 * 60 * 1000;
+
+/**
+ * Losses only the recipient can fix: they blocked the bot, removed it from the
+ * chat, took away its right to post or closed the topic. On a hosted service
+ * every such chat would keep the check failing. The last two arrive as a plain
+ * 400, which can also mean a message we built wrong, so they are told apart by
+ * Telegram's text and not by the `bad_request` class.
+ */
+const RECIPIENT_SIDE_LOSSES: {
+  errorClasses: readonly TelegramErrorClass[];
+  errorTextPattern: string;
+} = {
+  errorClasses: ["forbidden", "chat_not_found"],
+  errorTextPattern: "not enough rights|topic_closed|chat_write_forbidden",
+};
+
+/**
+ * Oldest pending raw email the check accepts. The retry worker picks these up
+ * within minutes; the hour leaves room for mail kept until an alias's sliding
+ * hourly cap frees a slot.
+ */
+const PENDING_RAW_MAX_AGE_MS = 60 * 60 * 1000;
+
+/** A nightly backup is stale after a day plus two hours for the run itself. */
+const BACKUP_MAX_AGE_MS = 26 * 60 * 60 * 1000;
+
+/** The dumps scripts/backup.sh leaves in BACKUP_DIR, not its temp files. */
+const BACKUP_FILE_RE = /^backup-\d{4}-\d{2}-\d{2}\.sql\.gz(\.etg)?$/;
+
 export interface UptimeConfig {
   healthchecksUrl: string | undefined;
   alertChatId: bigint | undefined;
   /** Directories that must be writable for the service to function. */
   probeDirs?: string[];
+  /** Where pending raw emails wait for recovery; unset skips the check. */
+  rawEmailDir?: string;
+  /** Where nightly backups are written; unset (backups off) skips the check. */
+  backupDir?: string;
+  /** Leave out mail lost because the recipient does not let the bot post. */
+  ignoreRecipientSideLosses?: boolean;
 }
 
+/** Keyed by the name shown to the operator. Null: not checked in this run. */
 interface ProbeResult {
   db: boolean;
   disk: boolean;
   telegram: boolean;
   inbound: boolean;
+  lost_mail: boolean | null;
+  pending_mail: boolean;
+  backup: boolean;
 }
 
 type Dimension = keyof ProbeResult;
@@ -72,7 +120,15 @@ function freshState(): Record<Dimension, DimensionState> {
     alertedAt: null,
     pendingRecoveryNotice: false,
   });
-  return { db: initial(), disk: initial(), telegram: initial(), inbound: initial() };
+  return {
+    db: initial(),
+    disk: initial(),
+    telegram: initial(),
+    inbound: initial(),
+    lost_mail: initial(),
+    pending_mail: initial(),
+    backup: initial(),
+  };
 }
 
 /**
@@ -84,8 +140,17 @@ function freshState(): Record<Dimension, DimensionState> {
  */
 let alertState = freshState();
 
+const startedAtMs = Date.now();
+let backupFailedAtMs: number | null = null;
+
+/** Records how a nightly backup run ended; the next uptime check reads it. */
+export function noteBackupResult(ok: boolean, nowMs: number = Date.now()): void {
+  backupFailedAtMs = ok ? null : nowMs;
+}
+
 export function resetUptimeAlertStateForTests(): void {
   alertState = freshState();
+  backupFailedAtMs = null;
 }
 
 async function probeDb(db: Db): Promise<boolean> {
@@ -108,7 +173,7 @@ async function probeDisk(dirs: string[]): Promise<boolean> {
       // the same path and produce false ENOENT errors.
       const probeFile = join(dir, `.uptime-probe-${process.pid}-${randomUUID()}`);
       try {
-        await writeFile(probeFile, "");
+        await writeFile(probeFile, DISK_PROBE_BYTES);
         await unlink(probeFile);
         return true;
       } catch (err: unknown) {
@@ -120,6 +185,69 @@ async function probeDisk(dirs: string[]): Promise<boolean> {
     }),
   );
   return results.every(Boolean);
+}
+
+async function probeLostMail(db: Db, ignoreRecipientSide: boolean): Promise<boolean> {
+  try {
+    const lost = await countRecentlyLostDeliveries(
+      db,
+      new Date(Date.now() - LOST_DELIVERIES_WINDOW_MS),
+      ignoreRecipientSide ? RECIPIENT_SIDE_LOSSES : null,
+    );
+    if (lost < LOST_DELIVERIES_THRESHOLD) return true;
+    getLogger().error({ lost }, "uptime check: deliveries permanently failed in the last hour");
+    return false;
+  } catch (err: unknown) {
+    getLogger().error({ err }, "uptime check: lost deliveries query failed");
+    return false;
+  }
+}
+
+async function probePendingMail(rawEmailDir: string): Promise<boolean> {
+  try {
+    const cutoffMs = Date.now() - PENDING_RAW_MAX_AGE_MS;
+    // An unreadable timestamp counts as old, as in the retry worker.
+    const overdue = (await listPendingRawEmails(rawEmailDir)).filter(
+      (pending) => !(Date.parse(pending.createdAt) >= cutoffMs),
+    );
+    if (overdue.length === 0) return true;
+    getLogger().error(
+      { overdue: overdue.length },
+      "uptime check: pending raw emails are not being recovered",
+    );
+    return false;
+  } catch (err: unknown) {
+    getLogger().error({ err }, "uptime check: pending raw email scan failed");
+    return false;
+  }
+}
+
+/**
+ * Fails when the last run failed or the newest dump is stale. The dump's age
+ * also covers what no exit code reports: a run that hangs, or a process that
+ * was down at 02:00. A dump newer than the failed run (made by hand) clears
+ * the failure. Without any dump the age counts from process start, so a new
+ * install is not reported before its first night.
+ */
+async function probeBackup(backupDir: string): Promise<boolean> {
+  try {
+    const dumps = (await readdir(backupDir)).filter((name) => BACKUP_FILE_RE.test(name));
+    const mtimes = await Promise.all(
+      dumps.map(async (name) => (await stat(join(backupDir, name))).mtimeMs),
+    );
+    const newestMs = mtimes.length > 0 ? Math.max(...mtimes) : null;
+    const failed = backupFailedAtMs !== null && (newestMs === null || newestMs <= backupFailedAtMs);
+    const stale = Date.now() - (newestMs ?? startedAtMs) > BACKUP_MAX_AGE_MS;
+    if (!failed && !stale) return true;
+    getLogger().error(
+      { failed, stale, newestBackupAt: newestMs === null ? null : new Date(newestMs) },
+      "uptime check: nightly backup failed or is stale",
+    );
+    return false;
+  } catch (err: unknown) {
+    getLogger().error({ err }, "uptime check: backup check failed");
+    return false;
+  }
 }
 
 async function probeTelegram(api: Api): Promise<boolean> {
@@ -154,7 +282,9 @@ function decideNotifications(
   // an undelivered Telegram alert cannot suppress the external fail signal.
   const outage: Dimension[] = [];
 
-  for (const [dimension, ok] of Object.entries(result) as [Dimension, boolean][]) {
+  for (const [dimension, ok] of Object.entries(result) as [Dimension, boolean | null][]) {
+    // Unknown is neither a failure nor a recovery: the state waits.
+    if (ok === null) continue;
     const state = alertState[dimension];
 
     if (ok) {
@@ -192,31 +322,48 @@ export function healthchecksFailUrl(pingUrl: string): string {
  * 1. Checks DB connectivity.
  * 2. Checks that configured directories are writable.
  * 3. Checks Telegram API reachability.
- * 4. On all-healthy — pings healthchecks.io URL if configured. On any
+ * 4. Checks for silent failures: inbound that cannot get in, mail lost in the
+ *    last hour, pending raw emails nobody recovers, a failed or stale backup.
+ * 5. On all-healthy — pings healthchecks.io URL if configured. On any
  *    dimension failing ALERT_THRESHOLD consecutive checks — POSTs its `/fail`
  *    endpoint instead, naming the failing dimensions. Neither depends on
  *    Telegram, so the operator hears about a Telegram outage too.
- * 5. On a dimension failing ALERT_THRESHOLD consecutive checks — sends a
+ * 6. On a dimension failing ALERT_THRESHOLD consecutive checks — sends a
  *    Telegram alert to ALERT_CHAT_ID if configured, then stays quiet about
  *    that dimension until it recovers or REALERT_INTERVAL_MS elapses.
- * 6. On an alerted dimension recovering — sends a recovery notice.
+ * 7. On an alerted dimension recovering — sends a recovery notice.
  */
 export async function runUptimeCheck(db: Db, api: Api | null, config: UptimeConfig): Promise<void> {
   const log = getLogger();
 
-  const [dbOk, diskOk, telegramOk] = await Promise.all([
+  const [dbOk, diskOk, telegramOk, pendingMailOk, backupOk] = await Promise.all([
     probeDb(db),
     config.probeDirs && config.probeDirs.length > 0 ? probeDisk(config.probeDirs) : true,
     api ? probeTelegram(api) : true,
+    config.rawEmailDir ? probePendingMail(config.rawEmailDir) : true,
+    config.backupDir ? probeBackup(config.backupDir) : true,
   ]);
+  // With the database down the count is unknown, and `db` already says why.
+  const lostMailOk = dbOk
+    ? await probeLostMail(db, config.ignoreRecipientSideLosses ?? false)
+    : null;
 
-  // Synchronous: reads in-memory inbound counters fed by recordRawInbound.
+  // Synchronous: reads in-memory inbound counters fed by recordRawInbound and
+  // the preflight route.
   // Catches "app healthy but no mail can get in" (e.g. a worker↔app signature
   // contract mismatch), which the db/disk/telegram probes cannot see.
   const inboundOk = !evaluateInboundStall(INBOUND_STALL_WINDOW_MS).stalled;
 
-  const result: ProbeResult = { db: dbOk, disk: diskOk, telegram: telegramOk, inbound: inboundOk };
-  const allOk = dbOk && diskOk && telegramOk && inboundOk;
+  const result: ProbeResult = {
+    db: dbOk,
+    disk: diskOk,
+    telegram: telegramOk,
+    inbound: inboundOk,
+    lost_mail: lostMailOk,
+    pending_mail: pendingMailOk,
+    backup: backupOk,
+  };
+  const allOk = Object.values(result).every((ok) => ok === true);
   const now = Date.now();
   const { toAlert, recovered, outage } = decideNotifications(result, now);
 

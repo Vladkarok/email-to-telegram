@@ -29,6 +29,22 @@ const WORKER_CONTRACT_FAILURE_REASONS = new Set<string>([
 let lastAcceptedAtMs: number | null = null;
 let lastContractFailureAtMs: number | null = null;
 
+/**
+ * Preflight authentication, tracked apart from the raw path: every mail starts
+ * with a preflight, so when its signature fails nothing reaches `/inbound/raw`
+ * and the counters above stay silent. The latest outcome decides.
+ */
+let preflightAuthFailedAtMs: number | null = null;
+
+/**
+ * Feed every `/inbound/preflight` signature check in. A valid signature clears
+ * the failure whatever happens to the mail afterwards: it proves the Worker
+ * and the app share `WORKER_SECRET`, even if the alias is then rejected.
+ */
+export function notePreflightAuth(valid: boolean, nowMs: number = Date.now()): void {
+  preflightAuthFailedAtMs = valid ? null : nowMs;
+}
+
 /** Feed every raw-inbound decision in so stall detection can reason over it. */
 export function noteRawInboundOutcome(
   result: "accepted" | "rejected",
@@ -46,11 +62,14 @@ export interface InboundStallStatus {
   stalled: boolean;
   lastAcceptedAtMs: number | null;
   lastContractFailureAtMs: number | null;
+  /** The latest preflight signature check, if it failed; null after a valid one. */
+  preflightAuthFailedAtMs: number | null;
 }
 
 /**
  * Inbound is "stalled" when the worker contract has failed within `windowMs`
- * and no inbound email has been accepted within the same window.
+ * and no inbound email has been accepted within the same window, or when the
+ * latest preflight signature check failed within `windowMs`.
  *
  * Because contract failures are zero in normal operation, this stays quiet on
  * genuinely idle or low-volume mailboxes (no failures → no stall) and does not
@@ -63,14 +82,18 @@ export function evaluateInboundStall(
   const failureRecent =
     lastContractFailureAtMs !== null && nowMs - lastContractFailureAtMs <= windowMs;
   const acceptRecent = lastAcceptedAtMs !== null && nowMs - lastAcceptedAtMs <= windowMs;
+  const preflightAuthFailing =
+    preflightAuthFailedAtMs !== null && nowMs - preflightAuthFailedAtMs <= windowMs;
   return {
-    stalled: failureRecent && !acceptRecent,
+    stalled: (failureRecent && !acceptRecent) || preflightAuthFailing,
     lastAcceptedAtMs,
     lastContractFailureAtMs,
+    preflightAuthFailedAtMs,
   };
 }
 
 export function resetInboundHealthForTests(): void {
   lastAcceptedAtMs = null;
   lastContractFailureAtMs = null;
+  preflightAuthFailedAtMs = null;
 }

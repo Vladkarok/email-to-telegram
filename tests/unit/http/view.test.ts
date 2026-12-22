@@ -57,7 +57,8 @@ vi.mock("../../../src/db/repos/deliveryViewLinks.js", () => ({
 vi.mock("../../../src/db/repos/attachments.js", () => ({
   listAttachmentsByDeliveryLogId: (...args: unknown[]): unknown => mockListAttachments(...args),
 }));
-vi.mock("../../../src/db/repos/attachmentLinks.js", () => ({
+vi.mock("../../../src/db/repos/attachmentLinks.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../src/db/repos/attachmentLinks.js")>()),
   createAttachmentLink: (...args: unknown[]): unknown => mockCreateAttachmentLink(...args),
 }));
 
@@ -270,6 +271,39 @@ describe("/view/:token", () => {
     }
   });
 
+  it("refunds the whole page when the client left before the charge returned", async () => {
+    const { token, expiresAt } = generateDeliveryViewToken("log-uuid-1", 24);
+    mockFindDeliveryViewLinkByTokenHash.mockResolvedValue(viewLinkRow(expiresAt));
+    let req: http.ClientRequest | undefined;
+    const app = await buildApp();
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    const { port } = app.server.address() as AddressInfo;
+    try {
+      const socketClosed = new Promise<void>((resolve) => {
+        app.server.on("connection", (socket) => socket.on("close", () => resolve()));
+      });
+      mockChargeEgress.mockImplementation(async (db, input) => {
+        const result = await runCharge(db, input);
+        req?.destroy();
+        await socketClosed;
+        return result;
+      });
+      req = http.request({ host: "127.0.0.1", port, path: `/view/${token}`, method: "POST" });
+      req.on("error", () => undefined);
+      req.end();
+
+      await vi.waitFor(() => expect(mockDecrementUserUsageMonth).toHaveBeenCalledOnce());
+      const charge = (await mockChargeEgress.mock.results[0].value) as { egressBytes: bigint };
+      expect(mockDecrementUserUsageMonth).toHaveBeenCalledWith(expect.anything(), {
+        userId: 1n,
+        month: CHARGE_MONTH,
+        egressBytes: charge.egressBytes,
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
   it("returns 403 when the egress charge is over the limit", async () => {
     const { token, expiresAt } = generateDeliveryViewToken("log-uuid-1", 24);
     mockFindDeliveryViewLinkByTokenHash.mockResolvedValue(viewLinkRow(expiresAt));
@@ -286,17 +320,48 @@ describe("/view/:token", () => {
     expect(res.body).toContain("monthly email view quota");
   });
 
-  it("returns 410 when the view link is already used", async () => {
+  it("keeps working within 10 minutes of the first view, charging each one", async () => {
     const { token, expiresAt } = generateDeliveryViewToken("log-uuid-1", 24);
     mockFindDeliveryViewLinkByTokenHash.mockResolvedValue(
-      viewLinkRow(expiresAt, { viewedAt: new Date() }),
+      viewLinkRow(expiresAt, { viewedAt: new Date(Date.now() - 10 * 60 * 1000 + 5_000) }),
     );
 
     const app = await buildApp();
-    const res = await app.inject({ method: "GET", url: `/view/${token}` });
+    const gate = await app.inject({ method: "GET", url: `/view/${token}` });
+    const page = await app.inject({ method: "POST", url: `/view/${token}` });
 
-    expect(res.statusCode).toBe(410);
-    expect(res.body).toContain("expired or was already used");
+    expect(gate.statusCode).toBe(200);
+    expect(page.statusCode).toBe(200);
+    expect(page.body).toContain("Hello secure world");
+    expect(mockChargeEgress).toHaveBeenCalledOnce();
+  });
+
+  it.each(["GET", "POST"] as const)(
+    "returns 410 on %s once 10 minutes have passed since the first view",
+    async (method) => {
+      const { token, expiresAt } = generateDeliveryViewToken("log-uuid-1", 24);
+      mockFindDeliveryViewLinkByTokenHash.mockResolvedValue(
+        viewLinkRow(expiresAt, { viewedAt: new Date(Date.now() - 10 * 60 * 1000) }),
+      );
+
+      const app = await buildApp();
+      const res = await app.inject({ method, url: `/view/${token}` });
+
+      expect(res.statusCode).toBe(410);
+      expect(res.body).toContain("expired or was already used");
+      expect(mockChargeEgress).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not claim the link on HEAD", async () => {
+    const { token, expiresAt } = generateDeliveryViewToken("log-uuid-1", 24);
+    mockFindDeliveryViewLinkByTokenHash.mockResolvedValue(viewLinkRow(expiresAt));
+
+    const app = await buildApp();
+    await app.inject({ method: "HEAD", url: `/view/${token}` });
+
+    expect(mockMarkDeliveryViewLinkViewed).not.toHaveBeenCalled();
+    expect(mockChargeEgress).not.toHaveBeenCalled();
   });
 
   it("returns 404 when the view link does not exist", async () => {
@@ -323,7 +388,7 @@ describe("/view/:token", () => {
     expect(res.body).toContain("Invalid link");
   });
 
-  it("returns 410 when another request claims the link first", async () => {
+  it("returns 410 when the claim is refused", async () => {
     const { token, expiresAt } = generateDeliveryViewToken("log-uuid-1", 24);
     mockFindDeliveryViewLinkByTokenHash.mockResolvedValue(viewLinkRow(expiresAt));
     mockMarkDeliveryViewLinkViewed.mockResolvedValue(false);
