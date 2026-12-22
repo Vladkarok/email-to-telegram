@@ -1,8 +1,24 @@
 import { promises as dns } from "node:dns";
-import { simpleParser } from "mailparser";
 import { authenticate, type AuthenticateResult, type DNSResolver } from "mailauth";
+import {
+  comparableDomain,
+  fromMailboxes,
+  isSameMailbox,
+  mailboxDomain,
+  parseMail,
+} from "./mailParsing.js";
 
 const AUTH_DNS_TIMEOUT_MS = 5_000;
+/**
+ * For all lookups of one mail together; mailauth makes them one after another.
+ * The Worker is waiting for an answer meanwhile, and a mail that ran out of
+ * time is retried.
+ */
+export const SENDER_AUTH_TIMEOUT_MS = 10_000;
+/** Checked from the top of the message, where the last sending server signs. */
+const MAX_DKIM_SIGNATURES = 5;
+
+const TIMEOUT_REASON = "sender_auth_timeout";
 
 export interface SenderAuthResult {
   headerFromEmail: string | null;
@@ -10,6 +26,8 @@ export interface SenderAuthResult {
   dkimPassDomains: string[];
   dmarcPass: boolean;
   authenticatedDomains: string[];
+  /** The From header names several addresses of its one domain, so none counts as the author. */
+  ambiguousAddress?: boolean;
   status: "pass" | "fail" | "temperror" | "permerror";
   reason: string;
 }
@@ -18,9 +36,9 @@ export async function authenticateSender(
   rawEmail: Buffer,
   envelopeFrom: string | null,
 ): Promise<SenderAuthResult> {
-  const parsed = await simpleParser(rawEmail);
-  const fromValues = parsed.from?.value ?? [];
-  if (fromValues.length !== 1) {
+  const parsed = await parseMail(rawEmail);
+  const fromValues = fromMailboxes(parsed);
+  if (fromValues?.length !== 1) {
     return {
       headerFromEmail: null,
       headerFromDomain: null,
@@ -28,12 +46,12 @@ export async function authenticateSender(
       dmarcPass: false,
       authenticatedDomains: [],
       status: "permerror",
-      reason: fromValues.length === 0 ? "header_from_missing" : "header_from_multiple",
+      reason: fromValues?.length === 0 ? "header_from_missing" : "header_from_multiple",
     };
   }
 
   const headerFromEmail = normalizeEmail(fromValues[0]?.address);
-  const headerFromDomain = domainFromEmail(headerFromEmail);
+  const headerFromDomain = mailboxDomain(headerFromEmail);
   if (!headerFromEmail || !headerFromDomain) {
     return {
       headerFromEmail,
@@ -47,15 +65,21 @@ export async function authenticateSender(
   }
 
   let result: AuthenticateResult;
+  let timedOut = false;
   try {
-    result = await authenticate(rawEmail, {
+    const authentication = authenticate(rawEmail, {
       sender: envelopeFrom ?? undefined,
-      resolver: resolveAuthDns,
+      // Past the deadline the rest of the lookups fail at once.
+      resolver: (domain, rrtype) =>
+        timedOut ? Promise.reject(new Error(TIMEOUT_REASON)) : resolveAuthDns(domain, rrtype),
+      maxSignatures: MAX_DKIM_SIGNATURES,
       disableArc: true,
       disableBimi: true,
       mta: "email-to-telegram",
     });
+    result = await withTimeout(authentication, SENDER_AUTH_TIMEOUT_MS, TIMEOUT_REASON);
   } catch (err: unknown) {
+    timedOut = true;
     return {
       headerFromEmail,
       headerFromDomain,
@@ -71,6 +95,33 @@ export async function authenticateSender(
     .filter((row) => row.status.result === "pass")
     .map((row) => row.signingDomain?.toLowerCase())
     .filter((domain): domain is string => Boolean(domain));
+  // Every verdict below is about the domain mailauth read from the From header.
+  // It only counts for this mail when that is the domain the allow rules are
+  // matched against. mailauth reports `dmarc` as false when it finds no single
+  // valid author domain; a domain that merely publishes no DMARC record still
+  // gives an object, with result "none".
+  const authors = result.dkim.headerFrom || [];
+  const comparableFromDomain = comparableDomain(headerFromDomain);
+  const isSameDomain =
+    result.dmarc !== false &&
+    comparableFromDomain !== null &&
+    authors.length > 0 &&
+    authors.every((author) => comparableDomain(mailboxDomain(author)) === comparableFromDomain);
+  if (!isSameDomain) {
+    return {
+      headerFromEmail,
+      headerFromDomain,
+      dkimPassDomains,
+      dmarcPass: false,
+      authenticatedDomains: [],
+      status: "fail",
+      reason: "sender_auth_permerror",
+    };
+  }
+  // `support@example.com <noreply@example.com>` has one domain but no single address.
+  const hasOneAddress =
+    authors.length === 1 && authors.every((author) => isSameMailbox(author, headerFromEmail));
+
   // mailauth reports `aligned` as the aligned signing domain (string) or
   // false. Once DMARC found a record it mirrors the DMARC verdict; without a
   // record it is a relaxed-alignment guess from the Public Suffix List.
@@ -94,6 +145,7 @@ export async function authenticateSender(
       dkimPassDomains,
       dmarcPass,
       authenticatedDomains,
+      ...(hasOneAddress ? {} : { ambiguousAddress: true }),
       status: "pass",
       reason: "authenticated",
     };
@@ -151,8 +203,4 @@ function isTempAuthResult(value: string): boolean {
 function normalizeEmail(value: string | null | undefined): string | null {
   const normalized = value?.trim().toLowerCase();
   return normalized && normalized.includes("@") ? normalized : null;
-}
-
-function domainFromEmail(email: string | null): string | null {
-  return email?.split("@")[1] ?? null;
 }

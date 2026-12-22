@@ -1,3 +1,19 @@
+{
+    # The default logger also writes failed proxy requests (502), with the
+    # request URI and headers, so it needs the same filter as the site log.
+    log default {
+        output stdout
+        format filter {
+            wrap json
+            fields {
+                request>uri regexp "/(dl|view)/[^/?]+" "/$1/[redacted]"
+                request>headers>X-Envelope-From delete
+                request>headers>X-Local-Part delete
+            }
+        }
+    }
+}
+
 # Replace mail.example.com with your actual domain
 mail.example.com {
     # Proxy to the app container
@@ -23,6 +39,15 @@ mail.example.com {
 
     log {
         output stdout
-        format json
+        # Download and view links work for anyone who has them: keep their
+        # tokens, and mail addresses, out of the log.
+        format filter {
+            wrap json
+            fields {
+                request>uri regexp "/(dl|view)/[^/?]+" "/$1/[redacted]"
+                request>headers>X-Envelope-From delete
+                request>headers>X-Local-Part delete
+            }
+        }
     }
 }

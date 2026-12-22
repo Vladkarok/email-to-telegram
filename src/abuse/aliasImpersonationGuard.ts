@@ -21,14 +21,18 @@ const EXACT_BLOCKLIST: ReadonlySet<string> = new Set([
   "support",
   "root",
   "hostmaster",
+  "administrator",
+  "mailerdaemon", // "mailer-daemon" once separators are stripped
+  "sysadmin",
+  "ssladmin",
 ]);
 
 /**
  * Prefix tokens. A name matches if these letters appear as a prefix of
  * the input (allowing separators between letters) AND the following
  * character is a separator, digit, or end-of-string. Continuous English
- * letters after the prefix (administrator, accountant, billings,
- * verified) are NOT blocked.
+ * letters after the prefix (administration, accountant, billings,
+ * verified) are NOT blocked by this list.
  *
  * Some entries are also in EXACT_BLOCKLIST (admin, support, noreply,
  * security). That is intentional and harmless: EXACT short-circuits
@@ -165,7 +169,7 @@ function stripSeparators(s: string): string {
  * matched prefix is a separator, digit, or end-of-string.
  *
  * Catches: admin, admin-x, admin.x, admin1, no-reply-foo, n-o-r-e-p-l-y.
- * Does NOT catch: administrator, accountant, billings, verified
+ * Does NOT catch: administration, accountant, billings, verified
  * (continuous English letters after the prefix).
  */
 function matchesPrefixAtBoundary(candidate: string, prefix: string): boolean {

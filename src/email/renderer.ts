@@ -1,12 +1,14 @@
 import type { ParsedEmail } from "./types.js";
 import {
+  markedLinksToHtml,
   renderStructuredEmailHtml,
   sanitizeTelegramHtml,
-  stripHtml,
+  withoutLinkMarks,
   type StructuredHtmlResult,
 } from "../utils/telegramHtml.js";
-import { escapeHtml, escapeHtmlAttribute } from "../utils/html.js";
+import { escapeHtml, escapeHtmlAttribute, sliceWholeCharacters } from "../utils/html.js";
 import { mailboxDomainForDisplay } from "./addressDisplay.js";
+import { cleanEmailBody } from "./cleaner.js";
 import type { RichIneligibleReason } from "../observability/metrics.js";
 
 const MAX_LEN = 4096;
@@ -14,6 +16,12 @@ const TRUNCATION_NOTICE = "\n[... truncated]";
 const SEPARATOR = "\n\n";
 const MAX_RICH_TEXT_CHARACTERS = 32_768;
 const MAX_RICH_BLOCKS = 500;
+/**
+ * How much of a text body is rendered at all, far more than either transport
+ * can carry. HTML bodies have the same cap inside renderStructuredEmailHtml,
+ * which also says in its output that content was omitted.
+ */
+const MAX_TEXT_INPUT_CHARACTERS = 1_000_000;
 /** Blocks the rich header costs against MAX_RICH_BLOCKS: blockquote + hr. */
 const RICH_HEADER_BLOCKS = 2;
 /** The privacy alert's Sender line when the From has no valid domain. */
@@ -194,7 +202,8 @@ function clampToMaxLen(parts: string[], mode: RenderMode): string {
 
   // Drop trailing attachment entries one by one until the message fits.
   // parts = [header, body, attachmentsSection?]
-  if (parts.length < 3) return finalizeTruncatedRichText(joined.slice(0, MAX_LEN), mode);
+  if (parts.length < 3)
+    return finalizeTruncatedRichText(sliceWholeCharacters(joined, MAX_LEN), mode);
 
   const attLines = parts[2].split("\n"); // "Attachments:\nline1\nline2..."
   while (attLines.length > 1 && parts.join(SEPARATOR).length > MAX_LEN) {
@@ -205,7 +214,7 @@ function clampToMaxLen(parts: string[], mode: RenderMode): string {
   const result = parts.join(SEPARATOR);
   // Last resort: if even the label line alone overflows, hard-slice.
   if (result.length <= MAX_LEN) return result;
-  return finalizeTruncatedRichText(result.slice(0, MAX_LEN), mode);
+  return finalizeTruncatedRichText(sliceWholeCharacters(result, MAX_LEN), mode);
 }
 
 /**
@@ -263,21 +272,36 @@ function renderSelectedBody(
     // Classic stays literal text (no parse_mode). The rich transport still
     // gets the shared frame (header, divider) with the same text as
     // paragraphs, so every alias looks alike.
-    const text =
-      selectedBody.kind === "html" ? stripHtml(selectedBody.content) : selectedBody.content;
-    return { classic: text, structured: structuredFromText(text) };
+    if (selectedBody.kind === "html") {
+      const text = plainTextFromHtml(selectedBody.content);
+      return { classic: withoutLinkMarks(text), structured: structuredFromMarkedText(text) };
+    }
+    return {
+      classic: sliceWholeCharacters(selectedBody.content, MAX_TEXT_INPUT_CHARACTERS),
+      structured: structuredFromText(selectedBody.content),
+    };
   }
 
   if (selectedBody.kind === "text") {
     // Raw text must be escaped before Telegram parses it as HTML.
     return {
-      classic: escapeHtml(selectedBody.content),
+      classic: escapeHtml(sliceWholeCharacters(selectedBody.content, MAX_TEXT_INPUT_CHARACTERS)),
       structured: structuredFromText(selectedBody.content),
     };
   }
 
   const structured = selectedBody.structured ?? renderStructuredEmailHtml(selectedBody.content);
   return { classic: structured.classicHtml, structured };
+}
+
+/**
+ * HTML-only mail as text with marked link destinations, without the signature
+ * and the quoted reply, which the delivery steps remove from a text part. Mail
+ * that is nothing but a quote stays whole.
+ */
+function plainTextFromHtml(html: string): string {
+  const { markedPlainText } = renderStructuredEmailHtml(html, { forPlainText: true });
+  return cleanEmailBody(markedPlainText) || markedPlainText;
 }
 
 /**
@@ -289,14 +313,30 @@ function renderSelectedBody(
  * with its `richIneligibleReason` and no `richHtml`; only an empty one is null.
  */
 function structuredFromText(text: string): StructuredHtmlResult | null {
+  const trimmed = text.trim();
+  const input = sliceWholeCharacters(trimmed, MAX_TEXT_INPUT_CHARACTERS);
+  const html = paragraphsToHtml(input, escapeHtml);
+  if (!html) return null;
+  const structured = renderStructuredEmailHtml(html);
+  if (input.length === trimmed.length) return structured;
+  // A cut body may collapse to something that would fit; it is still incomplete.
+  return { ...structured, richHtml: null, richIneligibleReason: "input_limit" };
+}
+
+/** The same for text made from HTML, where the links are already known. */
+function structuredFromMarkedText(marked: string): StructuredHtmlResult | null {
+  const html = paragraphsToHtml(marked, markedLinksToHtml);
+  return html ? renderStructuredEmailHtml(html, { linkBareUrls: false }) : null;
+}
+
+function paragraphsToHtml(text: string, toHtml: (paragraph: string) => string): string {
   const normalized = text.replace(/\r\n?/g, "\n").trim();
-  if (!normalized) return null;
+  if (!normalized) return "";
   // A blank line may carry spaces, tabs or NBSP and still separates paragraphs.
-  const html = normalized
+  return normalized
     .split(/\n[ \t\u00a0]*\n(?:[ \t\u00a0]*\n)*/)
-    .map((paragraph) => `<p>${escapeHtml(paragraph).replace(/\n/g, "<br>")}</p>`)
+    .map((paragraph) => `<p>${toHtml(paragraph).replace(/\n/g, "<br>")}</p>`)
     .join("");
-  return renderStructuredEmailHtml(html);
 }
 
 function buildRichDeliveryHtml(input: {
@@ -390,9 +430,23 @@ function truncateToBudget(text: string, budget: number, mode: RenderMode): strin
   if (text.length <= budget) return text;
   const cutLen = budget - TRUNCATION_NOTICE.length;
   if (cutLen <= 0) return TRUNCATION_NOTICE;
-  const truncated = text.slice(0, cutLen) + TRUNCATION_NOTICE;
-  if (mode === "plaintext") return truncated;
-  return sanitizeTelegramHtml(truncated);
+  if (mode === "plaintext") return sliceWholeCharacters(text, cutLen) + TRUNCATION_NOTICE;
+  return cutTelegramHtml(text, cutLen) + TRUNCATION_NOTICE;
+}
+
+/** Closing what was cut open takes room as well, so the cut may have to move up. */
+function cutTelegramHtml(html: string, maxLength: number): string {
+  let cutLength = maxLength;
+  while (cutLength > 0) {
+    const cut = sliceWholeCharacters(html, cutLength)
+      // A tag or an entity that is not complete.
+      .replace(/<[^<>]*$/, "")
+      .replace(/&[^&;\s]*$/, "");
+    const closed = sanitizeTelegramHtml(cut);
+    if (closed.length <= maxLength) return closed;
+    cutLength = Math.min(cut.length, cutLength) - (closed.length - maxLength);
+  }
+  return "";
 }
 
 function finalizeTruncatedRichText(text: string, mode: RenderMode): string {

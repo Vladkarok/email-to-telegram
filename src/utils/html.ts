@@ -15,3 +15,10 @@ export function escapeHtml(text: string): string {
 export function escapeHtmlAttribute(text: string): string {
   return escapeHtml(text).replace(/"/g, "&quot;");
 }
+
+/** The first `max` UTF-16 units, one fewer when the cut would split a surrogate pair. */
+export function sliceWholeCharacters(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const last = text.charCodeAt(max - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
+}

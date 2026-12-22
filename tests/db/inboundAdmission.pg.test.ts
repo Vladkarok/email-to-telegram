@@ -39,6 +39,9 @@ const {
   settlePlanLimitRejection,
 } = await import("../../src/email/inboundAdmission/index.js");
 
+const { MailParseTimeoutError, UnparseableEmailError } =
+  await import("../../src/email/mailParsing.js");
+
 setLogger(createLogger("silent"));
 
 const OWNER = 7301n;
@@ -103,6 +106,8 @@ describe("rejection policy", () => {
     monthly_email_limit: [403, "delete", "delete", true],
     storage_limit: [403, "delete", "delete", true],
     message_size_limit: [413, "delete", "delete", false],
+    message_unparseable: [413, "delete", "delete", false],
+    message_parse_timeout: [503, "delete", "keep", false],
     sender_not_allowed: [403, "delete", "delete", false],
     sender_auth_failed: [403, "delete", "delete", false],
     sender_auth_temperror: [503, "delete", "keep", false],
@@ -549,6 +554,57 @@ describe.skipIf(!hasTestDatabase)("inbound admission on Postgres", () => {
       const result = await queueInboundEmail(pgdb.db, queueInput(mail()));
       expect(result).toEqual({ queued: false, result: { ok: false, reason } });
       await expectNothingWritten();
+    });
+
+    it("refuses a mail with too many lines as unparseable, writing nothing", async () => {
+      const result = await queueInboundEmail(
+        pgdb.db,
+        queueInput(mail({ body: "\n".repeat(500_001) })),
+      );
+      expect(result).toEqual({
+        queued: false,
+        result: { ok: false, reason: "message_unparseable" },
+      });
+      expect(mockAuthenticateSender).not.toHaveBeenCalled();
+      await expectNothingWritten();
+    });
+
+    it("refuses a mail the sender check cannot parse, and lets other errors through", async () => {
+      mockAuthenticateSender.mockRejectedValueOnce(new UnparseableEmailError("bad mime"));
+      expect(await queueInboundEmail(pgdb.db, queueInput(mail()))).toEqual({
+        queued: false,
+        result: { ok: false, reason: "message_unparseable" },
+      });
+      mockAuthenticateSender.mockRejectedValueOnce(new MailParseTimeoutError());
+      expect(await queueInboundEmail(pgdb.db, queueInput(mail()))).toEqual({
+        queued: false,
+        result: { ok: false, reason: "message_parse_timeout" },
+      });
+      mockAuthenticateSender.mockRejectedValueOnce(new Error("boom"));
+      await expect(queueInboundEmail(pgdb.db, queueInput(mail()))).rejects.toThrow("boom");
+      await expectNothingWritten();
+    });
+
+    it("stores oversized headers cut to their columns and still finds the duplicate", async () => {
+      applyPlanLimitOverrides({
+        free: { ...LIMITS, maxMessageBytes: 20_000, storageBytes: 90_000 },
+      });
+      const raw = mail({
+        from: `"${"N\u00e4me ".repeat(100)}" <alerts@${ALLOWED_DOMAIN}>`,
+        // Random, so the index entry cannot be compressed into its size limit.
+        messageId: `${Array.from({ length: 100 }, () => randomName()).join("")}@${ALLOWED_DOMAIN}`,
+      });
+      const input = { ...queueInput(raw), envelopeFrom: `${"b".repeat(400)}@sender.example.net` };
+
+      expect((await queueInboundEmail(pgdb.db, input)).queued).toBe(true);
+      const [log] = await logs();
+      expect(log?.messageIdHeader).toMatch(/^<sha256:[0-9a-f]{64}>$/);
+      expect(log?.headerFrom).toHaveLength(320);
+      expect(log?.envelopeFrom).toBe("b".repeat(320));
+      expect(await queueInboundEmail(pgdb.db, input)).toEqual({
+        queued: false,
+        result: { ok: false, reason: "duplicate" },
+      });
     });
 
     it("counts a quota rejection inside its transaction and reports owner and month", async () => {

@@ -19,6 +19,8 @@ export type QueueRejectionReason =
   | "alias_not_found"
   | InboundLimitCode
   | AllowEvaluationReason
+  | "message_unparseable"
+  | "message_parse_timeout"
   | "duplicate"
   | "rate_limited";
 
@@ -53,6 +55,18 @@ export const REJECTION_POLICY: RejectionPolicyTable = {
   monthly_email_limit: { rawStatus: 403, deleteLive: true, deleteInRecovery: true, quota: true },
   storage_limit: { rawStatus: 403, deleteLive: true, deleteInRecovery: true, quota: true },
   message_size_limit: { rawStatus: 413, deleteLive: true, deleteInRecovery: true, quota: false },
+  // The MIME cannot be parsed within bounds, so no retry can deliver it: the
+  // Worker bounces on 413, and recovery must not try the same bytes again.
+  message_unparseable: { rawStatus: 413, deleteLive: true, deleteInRecovery: true, quota: false },
+  // Says nothing about the mail itself, so it can be tried again. As for a
+  // temporary sender check failure below: by the sending server after a live
+  // 503, by recovery with its own copy.
+  message_parse_timeout: {
+    rawStatus: 503,
+    deleteLive: true,
+    deleteInRecovery: false,
+    quota: false,
+  },
   // Both sender rejections answer alike: a 202 here silently dropped the
   // mail, and a 202/403 split told a prober which From domains are allowed.
   sender_not_allowed: { rawStatus: 403, deleteLive: true, deleteInRecovery: true, quota: false },

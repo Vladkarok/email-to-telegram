@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { renderStructuredEmailHtml } from "../../../src/utils/structuredEmailHtml.js";
+import {
+  markedLinksToHtml,
+  renderStructuredEmailHtml,
+  withoutLinkMarks,
+} from "../../../src/utils/structuredEmailHtml.js";
 
 describe("renderStructuredEmailHtml", () => {
   it("flattens layout tables but preserves nested semantic tables", () => {
@@ -501,11 +505,22 @@ describe("renderStructuredEmailHtml", () => {
     expect(result.classicHtml).toContain("V20");
   });
 
+  it.each([
+    ["divs", "<div>".repeat(60), "</div>".repeat(60)],
+    ["tables", "<table><tr><td>".repeat(20), "</td></tr></table>".repeat(20)],
+  ])("keeps the content of deeply nested %s", (_, open, close) => {
+    const result = renderStructuredEmailHtml(`${open}<p>deep</p>${close}<p>after</p>`);
+
+    expect(result.plainText).toBe("deep\n\nafter");
+    expect(result.richHtml).toBe("<p>deep</p><p>after</p>");
+  });
+
   it("bounds excessive depth and malformed input without throwing", () => {
-    const deep = `${"<div>".repeat(40)}deep${"</div>".repeat(40)}<table><tr><td>broken`;
+    const deep = `<p>before</p>${"<div>".repeat(600)}deep${"</div>".repeat(600)}<table><tr><td>broken`;
     const result = renderStructuredEmailHtml(deep);
 
     expect(result.richHtml).toBeNull();
+    expect(result.plainText).toContain("before");
     expect(result.richIneligibleReason).toBe("input_limit");
     expect(result.classicHtml).toContain("content omitted");
   });
@@ -537,5 +552,348 @@ describe("renderStructuredEmailHtml", () => {
 
     expect(result.classicHtml).toContain("before <code>x</code>");
     expect(result.classicHtml).not.toMatch(/<b>[^]*<code>|<code>[^]*<b>/);
+  });
+
+  const RUN = 100_000;
+  it.each([
+    ["spaces", `a${" ".repeat(RUN)}b`, "a b"],
+    ["tabs and NBSP", `a${"\t\u00a0".repeat(RUN / 2)}b`, "a b"],
+    ["line feeds", `a${"\n".repeat(RUN)}b`, "a b"],
+    ["alternating spaces and line feeds", `a${" \n".repeat(RUN / 2)}b`, "a b"],
+    ["spaces between breaks", `a<br>${" ".repeat(RUN)}<br>b`, "a\n\nb"],
+    ["spaces around three breaks", `a${`<br>${" ".repeat(RUN / 4)}`.repeat(3)}b`, "a\n\nb"],
+    ["line feeds between breaks", `a${`<br>${"\n".repeat(RUN / 4)}`.repeat(2)}b`, "a\n\nb"],
+  ])("handles long whitespace runs: %s", (_, body, plainText) => {
+    const start = performance.now();
+    const result = renderStructuredEmailHtml(`<p>${body}</p>`);
+    expect(performance.now() - start).toBeLessThan(500);
+    expect(result.plainText).toBe(plainText);
+  });
+
+  it("reduces three or more rich breaks to two and leaves shorter runs alone", () => {
+    const rich = (body: string) => renderStructuredEmailHtml(`<p>${body}</p>`).richHtml;
+    expect(rich("a<br>b<br> <br>c")).toBe("<p>a<br>b<br> <br>c</p>");
+    expect(rich("a <br> <br>\u2003<br> b")).toBe("<p>a<br><br>b</p>");
+    expect(rich("a<br><br><br><br>b <br> c<br><br><br>d")).toBe(
+      "<p>a<br><br>b <br> c<br><br>d</p>",
+    );
+  });
+
+  it("never cuts an oversized source inside a surrogate pair", () => {
+    const { plainText } = renderStructuredEmailHtml(`${"x".repeat(999_999)}\u{1F600}tail`);
+    expect(plainText).not.toMatch(/\p{Cs}/u);
+    expect(plainText).toContain("content omitted");
+  });
+
+  describe("bounded table work", () => {
+    function render(source: string) {
+      const start = performance.now();
+      const result = renderStructuredEmailHtml(source);
+      expect(performance.now() - start).toBeLessThan(500);
+      return result;
+    }
+    const table = (...rows: string[][]) =>
+      `<table>${rows.map((cells) => `<tr>${cells.join("")}</tr>`).join("")}</table>`;
+    const repeat = <T>(count: number, value: T): T[] => Array.from({ length: count }, () => value);
+
+    it.each([
+      ["spaces", `${" ".repeat(4_000)}x!`],
+      ["words", `${"a ".repeat(2_000)}!`],
+    ])("reads a long font-weight value: %s", (_, value) => {
+      const source = `<td style="font-weight:${value}">a</td>`;
+      expect(render(table([source, "<td>b</td>"])).classicHtml).toBe("<b>a:</b> b");
+    });
+
+    it.each([
+      ["font-weight:bold", true],
+      ["color:red; FONT-WEIGHT : 700 !important ;", true],
+      ["font-weight:bold;font-weight:normal", false],
+      ["font-weight:!important", false],
+      ["xfont-weight:bold", false],
+    ])("takes %j as a header style: %j", (style, isHeader) => {
+      const head = `<td style="${style}">H</td>`;
+      const { classicHtml } = render(table([head, head], ["<td>1</td>", "<td>2</td>"]));
+      expect(classicHtml).toBe(isHeader ? "H: <b>1</b>\nH: 2" : "H · H\n1 · 2");
+    });
+
+    it("shows long column headers in full once and shortens them where they repeat", () => {
+      const header = "h".repeat(1_000);
+      const source = table(repeat(60, `<th>${header}</th>`), ...repeat(80, repeat(60, "<td>1")));
+      const { classicHtml, plainText } = render(source);
+      for (const output of [classicHtml, plainText]) {
+        expect(output.startsWith(`${header} · ${header}`)).toBe(true);
+        expect(output.split(header)).toHaveLength(61);
+        expect(output).toContain(`${"h".repeat(127)}…: 1`);
+        expect(output.length).toBeLessThan(1_000_000);
+      }
+    });
+
+    it("keeps the first rows of a very large table and says that the rest is missing", () => {
+      const row = (index: number) => repeat(8, `<td>r${index}</td>\n`);
+      const rows = Array.from({ length: 1_300 }, (_, index) => row(index));
+      const { classicHtml, plainText } = render(table(repeat(8, "<th>Head</th>"), ...rows));
+      for (const output of [classicHtml, plainText]) {
+        expect(output).toContain("Head: r0");
+        expect(output).toContain("Head: r700");
+        expect(output.endsWith("[... content omitted]")).toBe(true);
+      }
+    });
+
+    it("reads a table of 1150 rows and 8 columns whole", () => {
+      const rows = Array.from({ length: 1_150 }, (_, index) => repeat(8, `<td>r${index}`));
+      const { plainText } = render(table(...rows));
+      expect(plainText).toContain("r1149");
+      expect(plainText).not.toContain("content omitted");
+    });
+
+    it("keeps the text of a table that is too wide for its column structure", () => {
+      const wide = '<td colspan="500" rowspan="500">a</td>';
+      const { classicHtml, richHtml, richIneligibleReason } = render(
+        table(...repeat(400, [wide, '<td colspan="499">b</td>'])),
+      );
+      expect(classicHtml.split("\n")).toEqual(repeat(400, "a · b"));
+      expect(richHtml).toBeNull();
+      expect(richIneligibleReason).toBe("column_limit");
+    });
+
+    it.each([700, 1_200])("renders rows of very different length: %i", (size) => {
+      const { classicHtml } = render(table(repeat(size, "<td>a"), ...repeat(size, ["<td>b"])));
+      expect(classicHtml.startsWith("a · a · a")).toBe(true);
+      expect(classicHtml).toContain("\nb\nb\n");
+    });
+
+    it("numbers the items of a long list", () => {
+      const { plainText } = render(`<blockquote><ol>${"<li>x".repeat(9_000)}</ol></blockquote>`);
+      expect(plainText).toContain("9000. x");
+    });
+  });
+
+  describe("bounded markup work", () => {
+    const text = "word and ".repeat(100_000);
+    it.each([
+      [
+        "a long style on a cell with many children",
+        `<table><tr><td style="${"a:b;".repeat(200_000)}">${"<i>x</i>".repeat(9_000)}</td><td>b</td></tr></table>`,
+      ],
+      [
+        "unclosed elements before stray closing tags",
+        "<div>".repeat(19_000) + "</a>".repeat(150_000),
+      ],
+      ["many stray closing tags", "<div>".repeat(500) + "</a>".repeat(240_000)],
+      ["long text in nested formatting", "<b>".repeat(500) + text],
+      ["long text in nested code", "<code>a".repeat(500) + text],
+      ["long text in nested links", '<a href="https://example.com/"><div>'.repeat(250) + text],
+      ["long text in nested lists", "<ul><li>".repeat(250) + text],
+      ["many lines in nested quotes", "<blockquote>".repeat(500) + "a<br>".repeat(15_000)],
+      ["many lines in nested tables", "<table><tr><td>".repeat(160) + "a<br>".repeat(15_000)],
+    ])("handles %s", (_, source) => {
+      const start = performance.now();
+      renderStructuredEmailHtml(source);
+      expect(performance.now() - start).toBeLessThan(1_000);
+    });
+  });
+
+  describe("plain text", () => {
+    const plain = (source: string) =>
+      renderStructuredEmailHtml(source, { forPlainText: true }).plainText;
+    const url = "https://example.com/reset?token=1";
+
+    it.each([
+      ["a table", `<table><tr><td><b>Reset</b></td></tr></table>`, `Reset [${url}]`],
+      ["a paragraph", `<p>Reset</p>`, `Reset [${url}]`],
+      ["several blocks", `<h2>Title</h2><p>Text</p>`, `Title\n\nText [${url}]`],
+      ["a described image", `<img src="x" alt="Reset&#10;now">`, `Reset now [${url}]`],
+      ["an image in a block", `<div><img src="x"></div>`, url],
+      ["an image without a description", `<img src="x">`, url],
+      ["a button", `<button>Reset <b>now</b></button>`, `Reset now [${url}]`],
+      ["the address itself", url, url],
+    ])("names the destination of a link around %s", (_, content, expected) => {
+      const link = `<a href="${url}">${content}</a>`;
+      expect(plain(link)).toBe(expected);
+      expect(plain(`<table><tr><td>${link}</td></tr></table>`)).toBe(expected);
+    });
+
+    it("adds the destination after content that cannot carry a link", () => {
+      expect(plain(`<a href="${url}"><ul><li>One</li></ul></a>`)).toBe(`• One\n\n${url}`);
+    });
+
+    it.each(["<ul><li>https://other.example</li></ul>", "<pre>https://other.example</pre>"])(
+      "adds the destination after content that shows another address",
+      (content) => {
+        const source = `<a href="${url}">${content}</a>`;
+        const { classicHtml, richHtml } = renderStructuredEmailHtml(source);
+        expect(plain(source)).toMatch(/https:\/\/other\.example\n\nhttps:\/\/example\.com/);
+        expect(classicHtml).toContain(`<a href="${url}">example.com</a>`);
+        expect(richHtml).toContain(`<a href="${url}">example.com</a>`);
+      },
+    );
+
+    it("reads text in a named anchor like any other text", () => {
+      for (const content of [`see ${url}`, `<p>Hi</p><p>see ${url}</p>`]) {
+        const { richHtml } = renderStructuredEmailHtml(`<a name="top">${content}</a>`);
+        expect(richHtml).toContain(`see <a href="${url}">${url}</a>`);
+      }
+      const { richHtml } = renderStructuredEmailHtml(`<p><a name="top">${url}</a>2</p>`);
+      expect(richHtml).toBe(`<p><a href="${url}2">${url}2</a></p>`);
+      expect(plain('<a name="top"><p>Hi <img alt="Chart"></p></a>')).toBe("Hi Chart");
+    });
+
+    it("keeps text around a divider or an empty block apart", () => {
+      expect(plain("<table><tr><td>one<hr>two</td><td>a<p></p>b</td></tr></table>")).toBe(
+        "one\ntwo · a b",
+      );
+      const quote = renderStructuredEmailHtml(`<blockquote>${url}<hr>Next</blockquote>`);
+      expect(quote.richHtml).toContain(`<a href="${url}">${url}</a>`);
+      expect(plain("<ul><li>a<div></div><div>b</div></li></ul>")).toBe("• a\nb");
+      expect(plain("<ul><li>a<pre></pre>b</li></ul>")).toBe("• a b");
+      expect(plain("<blockquote>a<br><div><div></div></div>b</blockquote>")).toBe("> a\n> b");
+      expect(plain("<blockquote>x<ul><li>a</li><li><p></p></li><li>b</li></ul></blockquote>")).toBe(
+        "> x\n> • a\n> • b",
+      );
+    });
+
+    it("keeps links that hold only images apart", () => {
+      const image = (host: string) => `<a href="https://${host}/x"><img src="i"></a>`;
+      expect(plain(`<p>See${image("a.example")}${image("b.example")}now</p>`)).toBe(
+        "See https://a.example/x https://b.example/x now",
+      );
+    });
+
+    it("keeps cells with blocks in them on the line of their row", () => {
+      const row = (a: string, b: string) => `<tr><td><p>${a}</p></td><td>${b}<hr></td></tr>`;
+      const table = `<table>${row("a", "b")}${row("c", "d")}</table>`;
+      expect(plain(`<blockquote>${table}</blockquote>`)).toBe("> a · b\n> c · d");
+    });
+
+    it("keeps links in the labels of formatted tables", () => {
+      const link = (name: string) => `<a href="https://example.com/${name}">${name}</a>`;
+      const row = (tag: string, ...cells: string[]) =>
+        `<tr>${cells.map((cell) => `<${tag}>${cell}</${tag}>`).join("")}</tr>`;
+      const classic = (rows: string) =>
+        renderStructuredEmailHtml(`<table>${rows}</table>`).classicHtml;
+      expect(classic(row("td", link("Shop"), link("Contact")))).toBe(
+        `<b>${link("Shop")}</b>: ${link("Contact")}`,
+      );
+      const records = classic(row("th", link("Name"), "Price") + row("td", "Hat", "$5"));
+      expect(records).toContain(link("Name"));
+    });
+
+    it("links every text block inside a link in formatted messages", () => {
+      const source = `<a href="${url}"><table><tr><td>Title</td></tr><tr><td>Text</td></tr></table></a>`;
+      const { classicHtml, richHtml } = renderStructuredEmailHtml(source);
+      expect(classicHtml).toBe(`<a href="${url}">Title</a>\n\n<a href="${url}">Text</a>`);
+      expect(richHtml).toBe(`<p><a href="${url}">Title</a></p><p><a href="${url}">Text</a></p>`);
+    });
+
+    it("shows the host of an image link without a description in formatted messages", () => {
+      const { classicHtml } = renderStructuredEmailHtml(`<a href="${url}"><img src="x"></a>`);
+      expect(classicHtml).toBe(`<a href="${url}">example.com</a>`);
+    });
+
+    it("never links an address used as the label of a link around a block", () => {
+      const source = `<a href="${url}"><p>https://other.example/</p></a>`;
+      const { richHtml, plainText } = renderStructuredEmailHtml(source);
+      expect(richHtml).toBe(`<p><a href="${url}">https://other.example/</a></p>`);
+      expect(plainText).toBe(`https://other.example/ [${url}]`);
+    });
+
+    it.each([
+      ["a table in a list", (link: string) => `<ul><li><table><tr><td>${link}</table></ul>`, "• "],
+      ["a table in a quote", (link: string) => `<blockquote><table><tr><td>${link}</table>`, "> "],
+      ["preformatted text", (link: string) => `<pre>${link}</pre>`, ""],
+    ])("keeps link destinations in %s", (_, wrap, prefix) => {
+      expect(plain(wrap(`<a href="${url}">log</a>`))).toBe(`${prefix}log [${url}]`);
+    });
+
+    it("keeps rows and cells of a table inside a list item apart", () => {
+      const inner = "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>";
+      expect(plain(`<ul><li>Data ${inner}</li><li>end</li></ul>`)).toBe(
+        "• Data\na · b\nc · d\n• end",
+      );
+    });
+
+    it("keeps lists that sit directly in another list", () => {
+      expect(plain("<ul><li>a</li><ul><li>b</li><li>c</li></ul><li>d</li></ul>")).toBe(
+        "• a\n• b\n• c\n• d",
+      );
+      expect(plain("<ul><ul><li>a</li><li>b</li></ul></ul>")).toBe("• a\n• b");
+      expect(plain("<ul>text<li>a</li></ul>")).toBe("• text\n• a");
+    });
+
+    it("reads line breaks in the source as spaces", () => {
+      expect(plain("<p>one\ntwo\r\n  three<br>\nfour</p>\n<p>five\n<b>six</b></p>")).toBe(
+        "one two three\nfour\n\nfive six",
+      );
+      expect(plain("<div>one <i>two</i>\n<b>three</b><p>x</p></div>")).toBe("one two three\n\nx");
+    });
+
+    it("keeps line breaks in preformatted text", () => {
+      expect(plain("<pre>a\n\tb</pre>")).toBe("a\n\tb");
+      expect(plain("<ul><li><pre>a\nb</pre></li></ul>")).toBe("• a\nb");
+    });
+
+    it("names the first column of a record", () => {
+      const source =
+        "<table><tr><th>Name:</th><th>Status</th></tr><tr><td>KM-1C</td><td>Warning</td></tr></table>";
+      expect(plain(source)).toBe("Name: KM-1C\nStatus: Warning");
+      expect(plain(source.replace("Name:", ""))).toBe("KM-1C\nStatus: Warning");
+    });
+
+    it("marks quoted lines once, at any depth", () => {
+      expect(
+        plain("<p>a</p><blockquote>b<br>c<blockquote>d</blockquote></blockquote><p>e</p>"),
+      ).toBe("a\n\n> b\n> c\n> d\n\ne");
+      expect(plain("<table><tr><td>a<blockquote>b<br>c</blockquote></td><td>d</td></tr>")).toBe(
+        "a\n> b\n> c · d",
+      );
+    });
+
+    it("keeps the text of forms and image descriptions only for plain text", () => {
+      const source =
+        '<form><p>Survey</p><input value="x"><button>Send</button></form><img src="x" alt="Chart">';
+      expect(plain(source)).toBe("Survey\n\nSend\n\nChart");
+      expect(renderStructuredEmailHtml(source).plainText).toBe("");
+    });
+
+    it("reads text outside the cells of a malformed layout table", () => {
+      expect(plain("<table><tr>a<td><table><tr><td>b</td></tr></table></td></tr></table>")).toBe(
+        "a\n\nb",
+      );
+    });
+
+    it("ignores element names that are properties of every object", () => {
+      expect(plain("<p><constructor>a</constructor></p>")).toBe("a");
+    });
+  });
+
+  describe("marked link destinations", () => {
+    it("turns known destinations into links and nothing else", () => {
+      const { markedPlainText } = renderStructuredEmailHtml(
+        '<p><a href="https://example.com/?t=1">https://example.com/?t=1</a>(valid) ' +
+          '<a href="https://real.example/">https://decoy.example</a> ' +
+          '<a href="mailto:ops@example.com">write</a> &lt;b&gt; <code>https://example.com/c</code></p>',
+      );
+
+      expect(markedLinksToHtml(markedPlainText)).toBe(
+        '<a href="https://example.com/?t=1">https://example.com/?t=1</a>(valid) ' +
+          'https://decoy.example [<a href="https://real.example/">https://real.example/</a>] ' +
+          'write [<a href="mailto:ops@example.com">ops@example.com</a>] &lt;b&gt; ' +
+          '<a href="https://example.com/c">https://example.com/c</a>',
+      );
+      expect(withoutLinkMarks(markedPlainText)).not.toMatch(/[\ufdd0\ufdd1]/);
+    });
+
+    it("takes no marks from the source", () => {
+      const { markedPlainText } = renderStructuredEmailHtml(
+        "<p>&#xFDD0;https&#58;//example.com/a b&#xFDD1;</p>",
+      );
+      expect(markedLinksToHtml(markedPlainText)).toBe(
+        '<a href="https://example.com/a">https://example.com/a</a> b',
+      );
+    });
+
+    it("leaves a cut mark out of the text", () => {
+      expect(markedLinksToHtml("a \ufdd0https://exam")).toBe("a https://exam");
+    });
   });
 });

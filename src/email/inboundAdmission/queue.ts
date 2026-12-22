@@ -8,7 +8,8 @@
  */
 import { randomUUID } from "crypto";
 import { sql } from "drizzle-orm";
-import { parseEmail } from "../parser.js";
+import { MailParseTimeoutError, UnparseableEmailError } from "../mailParsing.js";
+import { parseEmail, sanitizeAddressField } from "../parser.js";
 import { isDuplicate } from "../dedup.js";
 import { listAllowRules } from "../../db/repos/allowRules.js";
 import { findAliasForInbound } from "../inboundRouting.js";
@@ -19,13 +20,35 @@ import { incrementUserUsageMonth, usageMonthForDate } from "../../db/repos/usage
 import { incrementUserStorageUsage } from "../../db/repos/storageUsage.js";
 import type { Db, PipelineInput, QueueInboundResult } from "../pipeline/types.js";
 import { recordQuotaRejection } from "../../observability/metrics.js";
+import { getLogger } from "../../utils/logger.js";
 import { normalizeEnvelopeSender } from "../envelopeSender.js";
 import { evaluateAllowRules, hasAuthenticatedRuleCandidate } from "../allowRuleEvaluator.js";
 import { authenticateSender } from "../authenticateSender.js";
 import { isOverHourlyCap } from "./checks.js";
-import { isQuotaRejection } from "./policy.js";
+import { isQuotaRejection, type QueueRejectionReason } from "./policy.js";
 
 export async function queueInboundEmail(db: Db, input: PipelineInput): Promise<QueueInboundResult> {
+  try {
+    return await admitAndQueue(db, input);
+  } catch (err: unknown) {
+    const reason = parseFailureReason(err);
+    if (!reason) throw err;
+    // An unparseable mail is dropped for good, in recovery without any other trace.
+    getLogger().warn(
+      { err, correlationId: input.correlationId, rawSizeBytes: input.rawEmail.length },
+      `inbound.${reason}`,
+    );
+    return { queued: false, result: { ok: false, reason } };
+  }
+}
+
+function parseFailureReason(err: unknown): QueueRejectionReason | null {
+  if (err instanceof UnparseableEmailError) return "message_unparseable";
+  if (err instanceof MailParseTimeoutError) return "message_parse_timeout";
+  return null;
+}
+
+async function admitAndQueue(db: Db, input: PipelineInput): Promise<QueueInboundResult> {
   const { rawEmail, localPart } = input;
 
   // 1. Resolve alias
@@ -132,7 +155,7 @@ async function queueAllowedInboundEmail(
 
     const deliveryLogId = randomUUID();
     const deliveryLogMetadata = await prepareDeliveryLogMetadataWrite(deliveryLogId, {
-      envelopeFrom,
+      envelopeFrom: sanitizeAddressField(envelopeFrom),
       headerFrom: parsed.headerFrom,
       subject: parsed.subject,
     });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { escapeHtml, escapeHtmlAttribute } from "../../../src/utils/html.js";
+import { escapeHtml, escapeHtmlAttribute, sliceWholeCharacters } from "../../../src/utils/html.js";
 
 describe("escapeHtml", () => {
   it("escapes ampersands", () => {
@@ -34,5 +34,16 @@ describe("escapeHtmlAttribute", () => {
 
   it("leaves safe text unchanged", () => {
     expect(escapeHtmlAttribute("safe")).toBe("safe");
+  });
+});
+
+describe("sliceWholeCharacters", () => {
+  it.each([
+    ["abc", 3, "abc"],
+    ["abcd", 3, "abc"],
+    ["ab\u{1F600}", 3, "ab"],
+    ["ab\u{1F600}c", 4, "ab\u{1F600}"],
+  ])("cuts %j at %i to %j", (text, max, expected) => {
+    expect(sliceWholeCharacters(text, max)).toBe(expected);
   });
 });

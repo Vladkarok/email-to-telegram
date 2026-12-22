@@ -1,4 +1,5 @@
 import type { AllowMatchType } from "../db/repos/allowRules.js";
+import { comparableDomain, isSameMailbox } from "./mailParsing.js";
 
 export interface AllowRuleForEvaluation {
   matchType: string;
@@ -9,6 +10,8 @@ export interface SenderAuthForAllowRules {
   headerFromEmail: string | null;
   headerFromDomain: string | null;
   authenticatedDomains: string[];
+  /** Exact addresses do not match then; the domain still does. */
+  ambiguousAddress?: boolean;
   status: "pass" | "fail" | "temperror" | "permerror";
 }
 
@@ -60,10 +63,10 @@ function matchesAuthenticatedRule(
   rules: AllowRuleForEvaluation[],
   senderAuth: SenderAuthForAllowRules,
 ): boolean {
-  const headerFromEmail = normalizeEmail(senderAuth.headerFromEmail);
-  const headerFromDomain = normalizeDomain(senderAuth.headerFromDomain);
+  const headerFromEmail = senderAuth.ambiguousAddress ? null : senderAuth.headerFromEmail;
+  const headerFromDomain = comparableDomain(senderAuth.headerFromDomain);
   if (!headerFromDomain) return false;
-  const authenticatedDomains = new Set(senderAuth.authenticatedDomains.map(normalizeDomain));
+  const authenticatedDomains = new Set(senderAuth.authenticatedDomains.map(comparableDomain));
   if (!authenticatedDomains.has(headerFromDomain)) return false;
 
   return rules.some((rule) => matchesRuleIdentity(rule, headerFromEmail, headerFromDomain));
@@ -74,25 +77,13 @@ function matchesRuleIdentity(
   email: string | null,
   domain: string | null,
 ): boolean {
-  const matchValue = rule.matchValue.toLowerCase();
-  const normalizedEmail = normalizeEmail(email);
-  const normalizedDomain = normalizeDomain(domain);
   const matchType = normalizeMatchType(rule.matchType);
-  if (matchType === "exact_email") return normalizedEmail === matchValue;
-  if (matchType === "domain") return normalizedDomain === matchValue;
-  return false;
+  if (matchType === "exact_email") return email !== null && isSameMailbox(email, rule.matchValue);
+  if (matchType !== "domain") return false;
+  const senderDomain = comparableDomain(domain);
+  return senderDomain !== null && senderDomain === comparableDomain(rule.matchValue);
 }
 
 function normalizeMatchType(value: string): AllowMatchType | null {
   return value === "exact_email" || value === "domain" ? value : null;
-}
-
-function normalizeEmail(value: string | null | undefined): string | null {
-  const normalized = value?.trim().toLowerCase();
-  return normalized && normalized.includes("@") ? normalized : null;
-}
-
-function normalizeDomain(value: string | null | undefined): string | null {
-  const normalized = value?.trim().toLowerCase();
-  return normalized && normalized.length > 0 ? normalized : null;
 }

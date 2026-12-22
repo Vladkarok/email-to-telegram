@@ -1,16 +1,45 @@
 import { Parser } from "htmlparser2";
-import { DomHandler, isTag, isText, type ChildNode, type Document, type Element } from "domhandler";
-import { escapeHtml, escapeHtmlAttribute } from "./html.js";
+import {
+  DomHandler,
+  isTag,
+  isText,
+  type ChildNode,
+  type Document,
+  type Element,
+  type ParentNode,
+} from "domhandler";
+import { escapeHtml, escapeHtmlAttribute, sliceWholeCharacters } from "./html.js";
 
 const MAX_INPUT_CHARACTERS = 1_000_000;
 const MAX_DOM_NODES = 20_000;
-const MAX_VISITED_NODES = 20_000;
-const MAX_INPUT_DEPTH = 32;
+/** The document is already bounded; this only stops work that repeats for the same nodes. */
+const MAX_VISITED_NODES = 100_000;
+/** Nesting a browser would build too. Real mail with quoted threads stays well below it. */
+const MAX_OPEN_ELEMENTS = 512;
+/** Longer style attributes are read up to here. */
+const MAX_STYLE_CHARACTERS = 4_096;
 const MAX_MODEL_BLOCKS = 600;
 const MAX_RICH_TEXT_CHARACTERS = 32_768;
 const MAX_RICH_BLOCKS = 500;
 const MAX_RICH_TABLE_COLUMNS = 20;
+/** Wider tables are rendered without their column structure. */
+const MAX_TABLE_COLUMNS = 500;
+/** Uneven rows are filled up with empty cells only while the table stays this small. */
+const MAX_PADDED_TABLE_CELLS = 20_000;
+/** A column header is repeated in front of every value below it. */
+const MAX_REPEATED_LABEL_CHARACTERS = 128;
+const MAX_IMAGE_LABEL_CHARACTERS = 256;
 const OMITTED_NOTICE = "[... content omitted]";
+
+/**
+ * Noncharacters around every link destination in `markedPlainText`. They keep
+ * known destinations apart from the text next to them until the message is
+ * built, and never come from the source.
+ */
+const LINK_START = "\ufdd0";
+const LINK_END = "\ufdd1";
+const LINK_MARKS = /[\ufdd0\ufdd1]/g;
+const MARKED_LINK = /\ufdd0([^\ufdd0\ufdd1\n]*)\ufdd1/g;
 
 const DROPPED_ELEMENTS = new Set([
   "applet",
@@ -40,38 +69,51 @@ const DROPPED_ELEMENTS = new Set([
   "video",
 ]);
 
+/** Dropped from formatted messages, but their text belongs to a plain text one. */
+const PLAIN_TEXT_ELEMENTS = new Set(["button", "form", "img"]);
+
 const BLOCK_CONTAINERS = new Set([
   "address",
   "article",
   "aside",
   "body",
+  "caption",
   "center",
   "div",
+  "form",
   "header",
   "html",
   "main",
   "nav",
   "p",
   "section",
+  "tbody",
+  "td",
+  "tfoot",
+  "th",
+  "thead",
+  "tr",
 ]);
 
-const INLINE_TAGS: Record<string, string> = {
-  b: "b",
-  strong: "b",
-  i: "i",
-  em: "i",
-  u: "u",
-  ins: "u",
-  s: "s",
-  strike: "s",
-  del: "s",
-  code: "code",
-};
+const INLINE_TAGS = new Map([
+  ["b", "b"],
+  ["strong", "b"],
+  ["i", "i"],
+  ["em", "i"],
+  ["u", "u"],
+  ["ins", "u"],
+  ["s", "s"],
+  ["strike", "s"],
+  ["del", "s"],
+  ["code", "code"],
+]);
 
 type TableKind = "key_value" | "records" | "grid";
 
 interface InlineContent {
   text: string;
+  /** `text` with each link's marked destination after its label, for a message without markup. */
+  plainText: string;
   classicHtml: string;
   richHtml: string;
   hasLinks: boolean;
@@ -111,7 +153,7 @@ interface StructuredTable {
 type StructuredBlock =
   | { kind: "paragraph"; content: InlineContent }
   | { kind: "heading"; level: number; content: InlineContent }
-  | { kind: "pre"; text: string }
+  | { kind: "pre"; text: string; plainText: string }
   | { kind: "list"; ordered: boolean; start: number; items: InlineContent[] }
   | { kind: "quote"; content: InlineContent }
   | { kind: "divider" }
@@ -123,8 +165,29 @@ interface ParseContext {
   sourceTruncated: boolean;
   domTruncated: boolean;
   nodeLimitExceeded: boolean;
-  depthLimitExceeded: boolean;
   modelTruncated: boolean;
+  forPlainText: boolean;
+}
+
+/** What the elements around a node mean for it. */
+interface ParseScope {
+  /**
+   * Which bare URLs become links: `all`, only the ones in `plainText` (inside
+   * code and flattened tables), or `none` (the label of another link).
+   */
+  bareUrls: "all" | "plain" | "none";
+  preserveLines: boolean;
+  insideCode: boolean;
+  insideQuote: boolean;
+}
+
+export interface StructuredHtmlOptions {
+  /** Keep the text of forms, buttons and images, for a message built from `markedPlainText`. */
+  forPlainText?: boolean;
+  /** Turn bare URLs in the text into links. On unless the source already has every link. */
+  linkBareUrls?: boolean;
+  /** Line breaks in the source are line breaks in the message, as in Telegram's own HTML. */
+  preserveLines?: boolean;
 }
 
 export interface StructuredHtmlStats {
@@ -137,6 +200,8 @@ export interface StructuredHtmlStats {
 export interface StructuredHtmlResult {
   classicHtml: string;
   plainText: string;
+  /** `plainText` with every link destination marked, for `markedLinksToHtml`. */
+  markedPlainText: string;
   richHtml: string | null;
   hasLinks: boolean;
   /** True when source HTML produced visible content before any synthetic notice. */
@@ -163,7 +228,9 @@ class BoundedDomHandler extends DomHandler {
 
   protected override addNode(node: ChildNode): void {
     this.nodeCount++;
-    if (this.nodeCount > MAX_DOM_NODES) {
+    // The parser looks for a closing tag among all open elements, so their
+    // number has to stay bounded while it runs.
+    if (this.nodeCount > MAX_DOM_NODES || this.tagStack.length > MAX_OPEN_ELEMENTS) {
       this.truncated = true;
       this.parserRef?.pause();
       return;
@@ -189,18 +256,26 @@ function parseBoundedDocument(input: string): { document: Document; truncated: b
  * Telegram formats from that model. No source tag or attribute is passed
  * through verbatim.
  */
-export function renderStructuredEmailHtml(source: string): StructuredHtmlResult {
-  const input = source.slice(0, MAX_INPUT_CHARACTERS);
+export function renderStructuredEmailHtml(
+  source: string,
+  options: StructuredHtmlOptions = {},
+): StructuredHtmlResult {
+  const input = sliceWholeCharacters(source, MAX_INPUT_CHARACTERS);
   const parsed = parseBoundedDocument(input);
   const context: ParseContext = {
     visitedNodes: 0,
     sourceTruncated: source.length > input.length,
     domTruncated: parsed.truncated,
     nodeLimitExceeded: false,
-    depthLimitExceeded: false,
     modelTruncated: false,
+    forPlainText: options.forPlainText ?? false,
   };
-  const blocks = parseBlocks(parsed.document.children, context, 0);
+  const blocks = parseBlocks(parsed.document.children, context, {
+    bareUrls: options.linkBareUrls === false ? "none" : "all",
+    preserveLines: options.preserveLines ?? false,
+    insideCode: false,
+    insideQuote: false,
+  });
   const hasVisibleContent = blocks.length > 0;
 
   if (inputWasTruncated(context)) {
@@ -214,10 +289,12 @@ export function renderStructuredEmailHtml(source: string): StructuredHtmlResult 
 
   const stats = measureRichStats(blocks);
   const richIneligibleReason = richEligibilityReason(context, stats);
+  const markedPlainText = renderPlainBlocks(blocks);
 
   return {
     classicHtml: renderClassicBlocks(blocks),
-    plainText: renderPlainBlocks(blocks),
+    plainText: withoutLinkMarks(markedPlainText),
+    markedPlainText,
     richHtml: richIneligibleReason === null ? renderRichBlocks(blocks) : null,
     hasLinks: blocks.some(blockHasLinks),
     hasVisibleContent,
@@ -226,43 +303,50 @@ export function renderStructuredEmailHtml(source: string): StructuredHtmlResult 
   };
 }
 
-function parseBlocks(nodes: ChildNode[], context: ParseContext, depth: number): StructuredBlock[] {
+function parseBlocks(
+  nodes: ChildNode[],
+  context: ParseContext,
+  scope: ParseScope,
+): StructuredBlock[] {
   const blocks: StructuredBlock[] = [];
   let inlineRun: ChildNode[] = [];
 
-  const pushBlock = (block: StructuredBlock): void => {
-    if (blocks.length >= MAX_MODEL_BLOCKS) {
-      context.modelTruncated = true;
-      return;
+  const pushBlocks = (...added: StructuredBlock[]): void => {
+    for (const block of added) {
+      if (blocks.length >= MAX_MODEL_BLOCKS) {
+        context.modelTruncated = true;
+        return;
+      }
+      blocks.push(block);
     }
-    blocks.push(block);
   };
 
   const flushInlineRun = (): void => {
     if (inlineRun.length === 0) return;
-    const content = parseInline(inlineRun, context, depth + 1);
+    const content = parseInline(inlineRun, context, scope);
     inlineRun = [];
-    if (content.text) pushBlock({ kind: "paragraph", content });
+    if (content.text) pushBlocks({ kind: "paragraph", content });
   };
 
   for (const node of nodes) {
-    if (!enterNode(context, depth)) {
-      if (context.nodeLimitExceeded) break;
-      continue;
-    }
+    if (!enterNode(context)) break;
     if (isText(node)) {
-      if (node.data.trim()) inlineRun.push(node);
+      if (inlineRun.length > 0 || node.data.trim()) inlineRun.push(node);
       continue;
     }
     if (!isTag(node)) continue;
 
     const name = node.name.toLowerCase();
-    if (DROPPED_ELEMENTS.has(name)) continue;
+    if (isDropped(name, context)) continue;
 
     if (!isBlockElement(name)) {
       if (containsBlockChild(node)) {
         flushInlineRun();
-        for (const block of parseBlocks(node.children, context, depth + 1)) pushBlock(block);
+        pushBlocks(
+          ...(name === "a"
+            ? parseLinkedBlocks(node, context, scope)
+            : parseBlocks(node.children, context, scope)),
+        );
       } else {
         inlineRun.push(node);
       }
@@ -272,30 +356,34 @@ function parseBlocks(nodes: ChildNode[], context: ParseContext, depth: number): 
     flushInlineRun();
 
     if (/^h[1-6]$/.test(name)) {
-      const content = parseInline(node.children, context, depth + 1);
+      const content = parseInline(node.children, context, scope);
       if (content.text) {
-        pushBlock({ kind: "heading", level: Number(name.slice(1)), content });
+        pushBlocks({ kind: "heading", level: Number(name.slice(1)), content });
       }
       continue;
     }
 
     if (name === "pre") {
-      const text = collectText(node.children, context, depth + 1, true).trimEnd();
-      if (text) pushBlock({ kind: "pre", text });
+      const plainText = joinInline(
+        node.children,
+        context,
+        withoutRichUrls({ ...scope, preserveLines: true }),
+      ).plainText.trimEnd();
+      if (plainText) pushBlocks({ kind: "pre", text: withoutLinkMarks(plainText), plainText });
       continue;
     }
 
     if (name === "hr") {
-      pushBlock({ kind: "divider" });
+      pushBlocks({ kind: "divider" });
       continue;
     }
 
-    if (name === "ul" || name === "ol") {
-      const items = directChildrenNamed(node, "li")
-        .map((item) => parseInline(item.children, context, depth + 1))
+    if (isList(name)) {
+      const items = listItemContents(node)
+        .map((item) => parseInline(item, context, scope))
         .filter((item) => item.text);
       if (items.length > 0) {
-        pushBlock({
+        pushBlocks({
           kind: "list",
           ordered: name === "ol",
           start: name === "ol" ? boundedListStart(node.attribs["start"]) : 1,
@@ -306,27 +394,27 @@ function parseBlocks(nodes: ChildNode[], context: ParseContext, depth: number): 
     }
 
     if (name === "blockquote") {
-      const content = parseInline(node.children, context, depth + 1);
-      if (content.text) pushBlock({ kind: "quote", content });
+      const content = parseInline(node.children, context, { ...scope, insideQuote: true });
+      if (content.text) pushBlocks({ kind: "quote", content });
       continue;
     }
 
     if (name === "footer") {
-      const content = parseInline(node.children, context, depth + 1);
-      if (content.text) pushBlock({ kind: "footer", content });
+      const content = parseInline(node.children, context, scope);
+      if (content.text) pushBlocks({ kind: "footer", content });
       continue;
     }
 
     if (name === "table") {
-      for (const block of parseTableElement(node, context, depth + 1)) pushBlock(block);
+      pushBlocks(...parseTableElement(node, context, scope));
       continue;
     }
 
     if (containsBlockChild(node)) {
-      for (const block of parseBlocks(node.children, context, depth + 1)) pushBlock(block);
+      pushBlocks(...parseBlocks(node.children, context, scope));
     } else {
-      const content = parseInline(node.children, context, depth + 1);
-      if (content.text) pushBlock({ kind: "paragraph", content });
+      const content = parseInline(node.children, context, scope);
+      if (content.text) pushBlocks({ kind: "paragraph", content });
     }
   }
 
@@ -334,37 +422,79 @@ function parseBlocks(nodes: ChildNode[], context: ParseContext, depth: number): 
   return blocks;
 }
 
+/**
+ * A link around paragraphs, an image or a layout table: every text block in it
+ * leads to the destination, and plain text names it once, after the last one.
+ */
+function parseLinkedBlocks(
+  anchor: Element,
+  context: ParseContext,
+  scope: ParseScope,
+): StructuredBlock[] {
+  if (isNamedPlace(anchor)) return parseBlocks(anchor.children, context, scope);
+  const blocks = parseBlocks(anchor.children, context, { ...scope, bareUrls: "none" });
+  const href = safeHref(anchor.attribs["href"]);
+  if (!href) return blocks;
+
+  let named = false;
+  const linked = blocks.reverse().map((block): StructuredBlock => {
+    if (!("content" in block) || block.content.containsAnchor) return block;
+    const content = linkTo(block.content, href, !named);
+    named = true;
+    return { ...block, content };
+  });
+  linked.reverse();
+  if (named || linked.some(blockHasAnchor)) return linked;
+  // Nothing but images, or content that cannot carry a link.
+  if (linked.length === 0) {
+    const content = imageLink(anchor, href);
+    return content ? [{ kind: "paragraph", content }] : [];
+  }
+  return [...linked, { kind: "paragraph", content: destinationLink(href) }];
+}
+
+/**
+ * The content of each list item. A nested list or stray content directly in
+ * the list continues the item before it, as browsers show it.
+ */
+function listItemContents(list: Element): ChildNode[][] {
+  const items: ChildNode[][] = [];
+  for (const child of list.children) {
+    if (isTag(child) && child.name.toLowerCase() === "li") {
+      items.push([...child.children]);
+      continue;
+    }
+    if (!isTag(child) && !(isText(child) && child.data.trim())) continue;
+    const current = items[items.length - 1];
+    if (current) current.push(child);
+    else if (isTag(child) && isList(child.name.toLowerCase())) {
+      for (const item of listItemContents(child)) items.push(item);
+    } else items.push([child]);
+  }
+  return items;
+}
+
 function parseTableElement(
   tableElement: Element,
   context: ParseContext,
-  depth: number,
+  scope: ParseScope,
 ): StructuredBlock[] {
-  const rowElements = directTableRows(tableElement);
-  const hasNestedTable = containsNestedTable(tableElement, context, depth + 1);
   const role = (tableElement.attribs["role"] ?? "").trim().toLowerCase();
+  // A layout table is only a container: its cells are read like any other block.
+  const flatten = (): StructuredBlock[] => parseBlocks(tableElement.children, context, scope);
+  if (role === "presentation" || containsTable(tableElement)) return flatten();
 
-  if (role === "presentation" || hasNestedTable) {
-    return flattenLayoutTable(tableElement, rowElements, context, depth + 1);
-  }
-
-  let rows = rowElements
-    .map((row) =>
-      row.children
-        .filter((node): node is Element => isTag(node) && /^(td|th)$/i.test(node.name))
-        .map((cell) => parseTableCell(cell, context, depth + 1)),
-    )
+  let rows = directTableRows(tableElement)
+    .map((row) => directTableCells(row).map((cell) => parseTableCell(cell, context, scope)))
     .filter((row) => row.some((cell) => cell.text));
-
-  if (rows.length === 0) return flattenLayoutTable(tableElement, rowElements, context, depth + 1);
+  if (rows.length === 0) return flatten();
   rows = removeEmptyUnspannedColumns(rows);
 
   const logicalColumns = measureLogicalTableColumns(rows);
-  if (logicalColumns <= 1) {
-    return flattenLayoutTable(tableElement, rowElements, context, depth + 1);
-  }
+  if (logicalColumns <= 1) return flatten();
 
   const captionElement = directChildrenNamed(tableElement, "caption")[0];
-  const caption = captionElement ? parseInline(captionElement.children, context, depth + 1) : null;
+  const caption = captionElement ? parseInline(captionElement.children, context, scope) : null;
   const inferredHeader = isHeaderRow(rows[0] ?? [], rows.slice(1));
   if (inferredHeader) {
     rows[0] = (rows[0] ?? []).map((cell) => ({ ...cell, isHeader: true }));
@@ -372,7 +502,7 @@ function parseTableElement(
 
   const headerRowCount = countLeadingHeaderRows(rows);
   const kind: TableKind =
-    headerRowCount > 1
+    headerRowCount > 1 || logicalColumns > MAX_TABLE_COLUMNS
       ? "grid"
       : inferredHeader
         ? "records"
@@ -388,43 +518,13 @@ function parseTableElement(
   return [{ kind: "table", table: { rows, caption, kind, logicalColumns } }];
 }
 
-function flattenLayoutTable(
-  tableElement: Element,
-  rowElements: Element[],
-  context: ParseContext,
-  depth: number,
-): StructuredBlock[] {
-  const blocks: StructuredBlock[] = [];
-  const rows = rowElements.length > 0 ? rowElements : [tableElement];
-
-  for (const row of rows) {
-    const cells =
-      row === tableElement
-        ? [tableElement]
-        : row.children.filter(
-            (node): node is Element => isTag(node) && /^(td|th)$/i.test(node.name),
-          );
-    for (const cell of cells) {
-      const cellBlocks = parseBlocks(cell.children, context, depth + 1);
-      if (cellBlocks.length > 0) {
-        blocks.push(...cellBlocks);
-      } else {
-        const content = parseInline(cell.children, context, depth + 1);
-        if (content.text) blocks.push({ kind: "paragraph", content });
-      }
-    }
-  }
-
-  return blocks;
-}
-
-function parseTableCell(cell: Element, context: ParseContext, depth: number): TableCell {
-  const content = parseInline(cell.children, context, depth + 1);
+function parseTableCell(cell: Element, context: ParseContext, scope: ParseScope): TableCell {
+  const content = parseInline(cell.children, context, scope);
   const name = cell.name.toLowerCase();
   return {
     ...content,
     isHeader: name === "th",
-    isStrong: name === "th" || isEntireCellStrong(cell, context, depth + 1),
+    isStrong: name === "th" || isEntireCellStrong(cell, context),
     colspan: boundedSpan(cell.attribs["colspan"]),
     rowspan: boundedSpan(cell.attribs["rowspan"]),
     align: safeAlign(cell.attribs["align"]),
@@ -432,31 +532,39 @@ function parseTableCell(cell: Element, context: ParseContext, depth: number): Ta
   };
 }
 
-function parseInline(
-  nodes: ChildNode[],
-  context: ParseContext,
-  depth: number,
-  trimBoundary = true,
-  linkify = true,
-): InlineContent {
-  const rawParts = nodes.flatMap((node) => expandInlineNode(node, context, depth, linkify));
-  const parts = linkify ? linkifyPlainRuns(rawParts) : rawParts;
-  const text = normalizeInlineText(parts.map((part) => part.text).join(""), trimBoundary);
-  let classicHtml = normalizeInlineClassicHtml(
-    parts.map((part) => part.classicHtml).join(""),
-    trimBoundary,
-  );
-  let richHtml = normalizeInlineRichHtml(parts.map((part) => part.richHtml).join(""), trimBoundary);
-  if (!text) {
-    classicHtml = "";
-    richHtml = "";
+/** The content of one block. Whitespace is settled here, once for all levels below. */
+function parseInline(nodes: ChildNode[], context: ParseContext, scope: ParseScope): InlineContent {
+  const content = joinInline(nodes, context, scope);
+  const text = normalizeInlineWhitespace(content.text);
+  if (!text) return emptyInline();
+  return {
+    ...content,
+    text,
+    plainText: normalizeInlineWhitespace(content.plainText),
+    classicHtml: normalizeInlineWhitespace(content.classicHtml),
+    richHtml: normalizeInlineRichHtml(content.richHtml),
+    hasLinks: content.hasLinks || /(?:https?:\/\/|mailto:)\S+/iu.test(text),
+  };
+}
+
+function joinInline(nodes: ChildNode[], context: ParseContext, scope: ParseScope): InlineContent {
+  const parts: InlineContent[] = [];
+  for (const node of nodes) expandInlineNode(node, context, scope, parts);
+  return joinParts(linkifyPlainRuns(parts, scope));
+}
+
+function joinParts(parts: readonly InlineContent[]): InlineContent {
+  const joined = { text: "", plainText: "", classicHtml: "", richHtml: "" };
+  for (const part of parts) {
+    joined.text += part.text;
+    joined.plainText += part.plainText;
+    joined.classicHtml += part.classicHtml;
+    joined.richHtml += part.richHtml;
   }
   return {
-    text,
-    classicHtml,
-    richHtml,
-    hasLinks: parts.some((part) => part.hasLinks) || /(?:https?:\/\/|mailto:)\S+/iu.test(text),
-    maxDepth: Math.max(0, ...parts.map((part) => part.maxDepth)),
+    ...joined,
+    hasLinks: parts.some((part) => part.hasLinks),
+    maxDepth: deepest(parts),
     containsCode: parts.some((part) => part.containsCode),
     containsAnchor: parts.some((part) => part.containsAnchor),
     plain: parts.every((part) => part.plain === true),
@@ -472,35 +580,53 @@ function parseInline(
 function expandInlineNode(
   node: ChildNode,
   context: ParseContext,
-  depth: number,
-  linkify: boolean,
-): InlineContent[] {
-  if (!isTag(node)) return [parseInlineNode(node, context, depth, linkify)];
+  scope: ParseScope,
+  parts: InlineContent[],
+): void {
+  if (!enterNode(context)) return;
+  if (isText(node)) {
+    parts.push(inlineText(readText(node.data, scope)));
+    return;
+  }
+  if (!isTag(node)) return;
   const name = node.name.toLowerCase();
+  if (isDropped(name, context)) return;
+  if (name === "img") {
+    // In a link the image only matters when there is no other text.
+    const description = scope.bareUrls === "none" ? "" : imageLabel(node.attribs["alt"] ?? "");
+    if (description) parts.push({ ...inlineText(` ${description} `), plain: false });
+    return;
+  }
   if (
-    DROPPED_ELEMENTS.has(name) ||
     name === "br" ||
-    name === "table" ||
     name === "li" ||
     name === "dt" ||
     name === "dd" ||
-    name === "a" ||
-    INLINE_TAGS[name] !== undefined ||
+    (name === "a" && !isNamedPlace(node)) ||
+    INLINE_TAGS.has(name) ||
     isBlockElement(name)
   ) {
-    return [parseInlineNode(node, context, depth, linkify)];
+    parts.push(parseInlineElement(node, name, context, scope));
+    return;
   }
-  if (!enterNode(context, depth)) return [];
-  return node.children.flatMap((child) => expandInlineNode(child, context, depth + 1, linkify));
+  for (const child of node.children) expandInlineNode(child, context, scope, parts);
+}
+
+/** Line breaks in the source are spaces, except in preformatted text. */
+function readText(data: string, scope: ParseScope): string {
+  const text = data.replace(LINK_MARKS, "");
+  return scope.preserveLines
+    ? text.replace(/\r\n?/g, "\n")
+    : text.replace(/[ \t\r\n\f\v\u00a0]+/g, " ");
 }
 
 /** Join each maximal run of plain parts and linkify the joined text once. */
-function linkifyPlainRuns(parts: InlineContent[]): InlineContent[] {
+function linkifyPlainRuns(parts: InlineContent[], scope: ParseScope): InlineContent[] {
   const out: InlineContent[] = [];
   let run: InlineContent[] = [];
   const flush = (): void => {
     if (run.length === 0) return;
-    out.push(inlineText(run.map((part) => part.text).join(""), true));
+    out.push(inlineText(run.map((part) => part.text).join(""), scope.bareUrls));
     run = [];
   };
   for (const part of parts) {
@@ -514,106 +640,65 @@ function linkifyPlainRuns(parts: InlineContent[]): InlineContent[] {
   return out;
 }
 
-function parseInlineNode(
-  node: ChildNode,
+function parseInlineElement(
+  node: Element,
+  name: string,
   context: ParseContext,
-  depth: number,
-  linkify: boolean,
+  scope: ParseScope,
 ): InlineContent {
-  if (!enterNode(context, depth)) return emptyInline();
-  if (isText(node)) {
-    const text = node.data.replace(/\r\n?/g, "\n").replace(/[\t\f\v\u00a0]+/g, " ");
-    return inlineText(text);
-  }
-  if (!isTag(node)) return emptyInline();
-
-  const name = node.name.toLowerCase();
-  if (DROPPED_ELEMENTS.has(name)) return emptyInline();
   if (name === "br") {
+    return lineBreak();
+  }
+  if (name === "a") return parseInlineLink(node, context, scope);
+  if (name === "table") return parseInlineTable(node, context, scope);
+  if (name === "blockquote") return parseInlineQuote(node, context, scope);
+
+  if (name === "pre") {
+    return onOwnLines(
+      joinInline(node.children, context, withoutRichUrls({ ...scope, preserveLines: true })),
+    );
+  }
+
+  const safeTag = INLINE_TAGS.get(name);
+  if (safeTag === "code") {
+    // Text in code stays literal, and code inside code is the same code.
+    const child = joinInline(
+      node.children,
+      context,
+      withoutRichUrls({ ...scope, insideCode: true }),
+    );
+    if (!child.text || scope.insideCode) return { ...child, plain: false };
+    if (child.containsAnchor) return { ...child, containsCode: false };
+    const escaped = escapeHtml(child.text);
     return {
-      text: "\n",
-      classicHtml: "\n",
-      richHtml: "<br>",
-      hasLinks: false,
-      maxDepth: 0,
-      containsCode: false,
+      text: child.text,
+      plainText: child.plainText,
+      classicHtml: `<code>${escaped}</code>`,
+      richHtml: `<code>${escaped}</code>`,
+      hasLinks: child.hasLinks,
+      maxDepth: 1,
+      containsCode: true,
       containsAnchor: false,
     };
   }
 
-  if (name === "table") {
-    // Flattened to text: anchor and code context is gone, so a bare URL here
-    // could be a decoy label. Never linkify it.
-    const text = collectText([node], context, depth + 1, false);
-    return { ...inlineText(text), plain: false };
-  }
-
-  // Text under a source anchor keeps that anchor's destination, and text in
-  // inline or preformatted code stays literal: none of it gets bare URLs
-  // linkified.
-  const childLinkify = linkify && name !== "a" && name !== "pre" && INLINE_TAGS[name] !== "code";
-  const child = parseInline(node.children, context, depth + 1, false, childLinkify);
-  if (!child.text) return emptyInline();
-
+  const child = joinInline(node.children, context, scope);
+  if (name === "hr") return lineBreak();
   if (name === "li") {
-    const prefix = listItemPrefix(node);
-    return {
-      ...child,
-      text: `\n${prefix}${child.text}\n`,
-      classicHtml: `\n${prefix}${child.classicHtml}\n`,
-      richHtml: `<br>${prefix}${child.richHtml}<br>`,
-      plain: false,
-    };
+    if (!child.text.trim()) return gap();
+    const next = nextContent(node.next);
+    const inList = isTagNamed(node.parent, isList) && !next;
+    const after = inList || isTagNamed(next, isListItem) ? "" : "\n";
+    return onOwnLines(child, listItemPrefix(node), "\n", after);
   }
-
-  if (name === "dt" || name === "dd") {
-    return {
-      ...child,
-      text: `\n${child.text}\n`,
-      classicHtml: `\n${child.classicHtml}\n`,
-      richHtml: `<br>${child.richHtml}<br>`,
-      plain: false,
-    };
+  if (isList(name)) {
+    // Its items already begin on new lines.
+    const before = isTagNamed(nextContent(node.children[0]), isListOrItem) ? "" : "\n";
+    const endsItem = isTagNamed(node.parent, isListItem) && !nextContent(node.next);
+    return onOwnLines(child, "", before, endsItem ? "" : "\n");
   }
-
-  if (name === "a") {
-    const href = safeHref(node.attribs["href"]);
-    // A dropped destination leaves its label as text that must not be
-    // re-linked from the label's own words.
-    if (!href) return { ...child, plain: false };
-    // Malformed email HTML can nest anchors. Keep the already-normalized
-    // inner link and discard the outer destination; Telegram link entities
-    // cannot contain another link entity.
-    if (child.containsAnchor) return { ...child, hasLinks: true };
-    const classicContent = child.containsCode ? escapeHtml(child.text) : child.classicHtml;
-    const richContent = child.containsCode ? escapeHtml(child.text) : child.richHtml;
-    return {
-      text: child.text,
-      classicHtml: `<a href="${escapeHtmlAttribute(href)}">${classicContent}</a>`,
-      richHtml: `<a href="${escapeHtmlAttribute(href)}">${richContent}</a>`,
-      hasLinks: true,
-      maxDepth: child.containsCode ? 1 : child.maxDepth + 1,
-      containsCode: false,
-      containsAnchor: true,
-    };
-  }
-
-  const safeTag = INLINE_TAGS[name];
   if (safeTag) {
-    if (safeTag === "code") {
-      if (child.containsAnchor) return { ...child, containsCode: false };
-      const escaped = escapeHtml(child.text);
-      return {
-        text: child.text,
-        classicHtml: `<code>${escaped}</code>`,
-        richHtml: `<code>${escaped}</code>`,
-        hasLinks: child.hasLinks,
-        maxDepth: 1,
-        containsCode: true,
-        containsAnchor: false,
-      };
-    }
-    if (child.containsCode) return child;
+    if (!child.text || child.containsCode) return child;
     return {
       ...child,
       classicHtml: `<${safeTag}>${child.classicHtml}</${safeTag}>`,
@@ -622,18 +707,206 @@ function parseInlineNode(
       plain: false,
     };
   }
+  return onOwnLines(child);
+}
 
-  if (isBlockElement(name)) {
-    return {
-      ...child,
-      text: `\n${child.text}\n`,
-      classicHtml: `\n${child.classicHtml}\n`,
-      richHtml: `<br>${child.richHtml}<br>`,
-      plain: false,
-    };
+function lineBreak(): InlineContent {
+  return { ...inlineText("\n"), plain: false };
+}
+
+function gap(): InlineContent {
+  return { ...inlineText(" "), plain: false };
+}
+
+function separate(parts: InlineContent[], separator: InlineContent): InlineContent[] {
+  return parts.flatMap((part, index) => (index > 0 ? [separator, part] : [part]));
+}
+
+function onOwnLines(
+  content: InlineContent,
+  prefix = "",
+  before = "\n",
+  after = "\n",
+): InlineContent {
+  // Nothing to show, but the text before and after it stays apart.
+  if (!content.text.trim() && !content.text.includes("\n")) return gap();
+  return {
+    ...content,
+    text: `${before}${prefix}${content.text}${after}`,
+    plainText: `${before}${prefix}${content.plainText}${after}`,
+    classicHtml: `${before}${prefix}${content.classicHtml}${after}`,
+    richHtml: `${before && BREAK}${prefix}${content.richHtml}${after && BREAK}`,
+    plain: false,
+  };
+}
+
+/** The node itself or the first one after it that is more than whitespace. */
+function nextContent(from: ChildNode | null | undefined): ChildNode | null {
+  let node = from ?? null;
+  while (node && !isTag(node) && !(isText(node) && node.data.trim())) node = node.next;
+  return node;
+}
+
+function isTagNamed(
+  node: ParentNode | ChildNode | null,
+  matches: (name: string) => boolean,
+): boolean {
+  return node !== null && isTag(node) && matches(node.name.toLowerCase());
+}
+
+function parseInlineLink(node: Element, context: ParseContext, scope: ParseScope): InlineContent {
+  // Text under a source anchor keeps that anchor's destination.
+  const label = joinInline(node.children, context, { ...scope, bareUrls: "none" });
+  const href = safeHref(node.attribs["href"]);
+  // A dropped destination leaves its label as text that must not be
+  // re-linked from the label's own words.
+  if (!href) return { ...label, plain: false };
+  if (label.text.trim()) return linkTo(label, href);
+  const link = imageLink(node, href);
+  return link ? joinParts([gap(), link, gap()]) : { ...label, plain: false };
+}
+
+/** An anchor without an address only names a place; the text in it is ordinary text. */
+function isNamedPlace(anchor: Element): boolean {
+  return anchor.attribs["href"] === undefined;
+}
+
+function linkTo(label: InlineContent, href: string, nameDestination = true): InlineContent {
+  // Malformed email HTML can nest anchors. Keep the already-normalized
+  // inner link and discard the outer destination; Telegram link entities
+  // cannot contain another link entity.
+  if (label.containsAnchor) return { ...label, hasLinks: true };
+  const classicContent = label.containsCode ? escapeHtml(label.text) : label.classicHtml;
+  const richContent = label.containsCode ? escapeHtml(label.text) : label.richHtml;
+  return {
+    text: label.text,
+    plainText: nameDestination ? withDestination(label.plainText, href) : label.plainText,
+    classicHtml: `<a href="${escapeHtmlAttribute(href)}">${classicContent}</a>`,
+    richHtml: `<a href="${escapeHtmlAttribute(href)}">${richContent}</a>`,
+    hasLinks: true,
+    maxDepth: label.containsCode ? 1 : label.maxDepth + 1,
+    containsCode: false,
+    containsAnchor: true,
+  };
+}
+
+/** A link without text of its own: images show their description, a button its text. */
+function imageLink(anchor: Element, href: string): InlineContent | null {
+  const labels: string[] = [];
+  let found = false;
+  const pending: ChildNode[] = [...anchor.children].reverse();
+  for (let node = pending.pop(); node; node = pending.pop()) {
+    if (isText(node)) labels.push(node.data);
+    if (!isTag(node)) continue;
+    const name = node.name.toLowerCase();
+    if (name === "img") labels.push(node.attribs["alt"] ?? "");
+    if (name === "img" || name === "svg" || name === "button") found = true;
+    if (name === "button" || !DROPPED_ELEMENTS.has(name)) {
+      for (const child of [...node.children].reverse()) pending.push(child);
+    }
   }
+  if (!found) return null;
+  const label = imageLabel(labels.join(" "));
+  return label ? linkTo(inlineText(label), href) : destinationLink(href);
+}
 
-  return child;
+function imageLabel(raw: string): string {
+  const text = raw.replace(LINK_MARKS, "").replace(/\s+/g, " ").trim();
+  return sliceWholeCharacters(text, MAX_IMAGE_LABEL_CHARACTERS);
+}
+
+/** A link shown as where it leads: its host in formatted messages, all of it in plain text. */
+function destinationLink(href: string): InlineContent {
+  const { host, pathname } = new URL(href);
+  const link = linkTo(inlineText(host || pathname), href);
+  return { ...link, plainText: markDestination(shownDestination(href)) };
+}
+
+function parseInlineQuote(node: Element, context: ParseContext, scope: ParseScope): InlineContent {
+  const child = joinInline(node.children, context, { ...scope, insideQuote: true });
+  const lines = onOwnLines(child);
+  // One level of marks is enough to tell quoted lines from the reply.
+  if (scope.insideQuote || !child.text) return lines;
+  const quoted = normalizeInlineWhitespace(child.plainText);
+  return { ...lines, plainText: quoted ? `\n${quotePlainText(quoted)}\n` : "\n" };
+}
+
+/** A table inside a list item, a quote or a cell: one line per row. */
+function parseInlineTable(table: Element, context: ParseContext, scope: ParseScope): InlineContent {
+  const cellScope = withoutRichUrls(scope);
+  const lines = directChildrenNamed(table, "caption").map((caption) =>
+    joinInline(caption.children, context, cellScope),
+  );
+  for (const row of directTableRows(table)) {
+    const cells = directTableCells(row)
+      .map((cell) => {
+        // Text in several nested tables is trimmed once, in the innermost one.
+        const parse = containsTable(cell) ? joinInline : parseInline;
+        return parse(cell.children, context, cellScope);
+      })
+      .filter((cell) => cell.text.trim());
+    const separator = cells.some((cell) => cell.text.trim().includes("\n"))
+      ? lineBreak()
+      : inlineText(" · ");
+    lines.push(joinParts(separate(cells, separator)));
+  }
+  const rows = lines.filter((line) => line.text.trim());
+  // Malformed tables hold their text outside cells.
+  if (rows.length === 0) return onOwnLines(joinInline(table.children, context, cellScope));
+  return onOwnLines(joinParts(separate(rows, lineBreak())));
+}
+
+/** Code and flattened tables: a bare URL there may be a label, so it gets no link of its own. */
+function withoutRichUrls(scope: ParseScope): ParseScope {
+  return scope.bareUrls === "all" ? { ...scope, bareUrls: "plain" } : scope;
+}
+
+function shownDestination(href: string): string {
+  return href.replace(/^mailto:/, "");
+}
+
+/** `label [destination]`, or only the label when it says the same. */
+function withDestination(label: string, href: string): string {
+  const shown = label.trim();
+  const destination = shownDestination(href);
+  const start = label.length - label.trimStart().length;
+  const before = label.slice(0, start);
+  const after = label.slice(start + shown.length);
+  if (shown === destination || `${shown}/` === destination) {
+    return `${before}${markDestination(shown)}${after}`;
+  }
+  return `${before}${shown} [${markDestination(destination)}]${after}`;
+}
+
+function markDestination(shown: string): string {
+  return `${LINK_START}${shown}${LINK_END}`;
+}
+
+export function withoutLinkMarks(marked: string): string {
+  return marked.replace(LINK_MARKS, "");
+}
+
+/**
+ * `markedPlainText`, or a part of it, as HTML with a link for every marked
+ * destination. Nothing else in the text becomes a link.
+ */
+export function markedLinksToHtml(marked: string): string {
+  let html = "";
+  let cursor = 0;
+  for (const match of marked.matchAll(MARKED_LINK)) {
+    const shown = match[1] ?? "";
+    const href = safeHref(shown) ?? safeHref(`mailto:${shown}`);
+    html += escapeHtml(withoutLinkMarks(marked.slice(cursor, match.index)));
+    html += href
+      ? `<a href="${escapeHtmlAttribute(href)}">${escapeHtml(shown)}</a>`
+      : escapeHtml(shown);
+    cursor = match.index + match[0].length;
+  }
+  return html + escapeHtml(withoutLinkMarks(marked.slice(cursor)));
+}
+
+function deepest(contents: readonly InlineContent[]): number {
+  return contents.reduce((max, { maxDepth }) => Math.max(max, maxDepth), 0);
 }
 
 function renderClassicBlocks(blocks: StructuredBlock[]): string {
@@ -673,6 +946,13 @@ function renderClassicBold(content: InlineContent): string {
   return content.containsCode ? content.classicHtml : `<b>${content.classicHtml}</b>`;
 }
 
+function classicLabel(label: InlineContent | undefined, fallback: string): string {
+  if (!label?.containsAnchor) {
+    return `<b>${label?.text ? escapeHtml(withoutColon(label.text)) : fallback}:</b>`;
+  }
+  return renderClassicBold(label) + (label.text.endsWith(":") ? "" : ":");
+}
+
 function renderClassicTable(table: StructuredTable): string {
   const caption = table.caption?.classicHtml ? `${renderClassicBold(table.caption)}\n` : "";
 
@@ -687,9 +967,7 @@ function renderClassicTable(table: StructuredTable): string {
           pairs.push(label?.classicHtml ?? "");
           continue;
         }
-        pairs.push(
-          `<b>${label?.text ? escapeHtml(label.text) : `Field ${index / 2 + 1}`}:</b> ${value.classicHtml}`,
-        );
+        pairs.push(`${classicLabel(label, `Field ${index / 2 + 1}`)} ${value.classicHtml}`);
       }
       return pairs.join(" · ");
     });
@@ -699,19 +977,19 @@ function renderClassicTable(table: StructuredTable): string {
   if (table.kind === "records" && table.rows.length > 1) {
     const positionedRows = positionTableRows(table.rows).rows;
     const headers = expandHeaderCells(positionedRows[0] ?? []);
+    const legend = headerLegend(positionedRows[0] ?? [], "classicHtml");
     const records = positionedRows.slice(1).map((row) => {
       const titleCell = row.find(({ column }) => column === 0)?.cell;
-      const title = titleCell?.classicHtml ? renderClassicBold(titleCell) : "";
+      const title = titleCell?.classicHtml
+        ? escapeHtml(titleLabel(headers)) + renderClassicBold(titleCell)
+        : "";
       const fields = row.flatMap(({ cell, column }) => {
         if (column === 0 || !cell.text) return [];
-        const label = headers.get(column)?.text
-          ? escapeHtml(headers.get(column)?.text ?? "")
-          : `Column ${column + 1}`;
-        return [`${label}: ${cell.classicHtml}`];
+        return [`${escapeHtml(repeatedLabel(headers, column))}: ${cell.classicHtml}`];
       });
       return [title, fields.join(" · ")].filter(Boolean).join("\n");
     });
-    return caption + records.join("\n\n");
+    return caption + legend + records.join("\n\n");
   }
 
   const rows = table.rows.map((row) =>
@@ -720,22 +998,53 @@ function renderClassicTable(table: StructuredTable): string {
   return caption + rows.join("\n");
 }
 
+/** The first column's header, unless that corner of the table is empty. */
+function titleLabel(headers: Map<number, TableCell>): string {
+  return headers.get(0)?.text ? `${repeatedLabel(headers, 0)}: ` : "";
+}
+
+/** The header row in full, once, when the labels repeated below it lack a link or the end. */
+function headerLegend(headers: PositionedTableCell[], format: "classicHtml" | "plainText"): string {
+  const isRepeatedInFull = headers.every(
+    ({ cell }) => cell.text.length <= MAX_REPEATED_LABEL_CHARACTERS && !cell.containsAnchor,
+  );
+  if (isRepeatedInFull) return "";
+  const labels = headers.flatMap(({ cell }) => (cell.text ? [cell[format]] : []));
+  return `${labels.join(" · ")}\n\n`;
+}
+
+/** The label brings its own colon in many mails; one is enough. */
+function withoutColon(label: string): string {
+  return label.endsWith(":") ? label.slice(0, -1).trimEnd() : label;
+}
+
+function repeatedLabel(headers: Map<number, TableCell>, column: number): string {
+  const text = headers.get(column)?.text;
+  if (!text) return `Column ${column + 1}`;
+  if (text.length <= MAX_REPEATED_LABEL_CHARACTERS) return withoutColon(text);
+  return `${sliceWholeCharacters(text, MAX_REPEATED_LABEL_CHARACTERS - 1)}…`;
+}
+
 function renderPlainBlocks(blocks: StructuredBlock[]): string {
   return blocks
     .map((block) => {
       switch (block.kind) {
         case "paragraph":
         case "heading":
-        case "quote":
         case "footer":
-          return block.content.text;
+          return block.content.plainText;
+        case "quote":
+          return quotePlainText(block.content.plainText);
         case "pre":
-          return block.text;
+          return block.plainText;
         case "divider":
           return "────────";
         case "list":
           return block.items
-            .map((item, index) => `${block.ordered ? `${block.start + index}.` : "•"} ${item.text}`)
+            .map(
+              (item, index) =>
+                `${block.ordered ? `${block.start + index}.` : "•"} ${item.plainText}`,
+            )
             .join("\n");
         case "table":
           return renderPlainTable(block.table);
@@ -746,8 +1055,13 @@ function renderPlainBlocks(blocks: StructuredBlock[]): string {
     .trim();
 }
 
+/** Every line marked, the way mail clients quote in plain text. */
+function quotePlainText(text: string): string {
+  return `> ${text.replace(/\n/g, "\n> ")}`.replace(/> $/gm, ">");
+}
+
 function renderPlainTable(table: StructuredTable): string {
-  const caption = table.caption?.text ? `${table.caption.text}\n` : "";
+  const caption = table.caption?.plainText ? `${table.caption.plainText}\n` : "";
   if (table.kind === "key_value") {
     return (
       caption +
@@ -755,9 +1069,9 @@ function renderPlainTable(table: StructuredTable): string {
         .map((row) => {
           const pairs: string[] = [];
           for (let index = 0; index < row.length; index += 2) {
-            const label = row[index]?.text;
-            const value = row[index + 1]?.text;
-            if (label && value) pairs.push(`${label}: ${value}`);
+            const label = row[index]?.plainText;
+            const value = row[index + 1]?.plainText;
+            if (label && value) pairs.push(`${withoutColon(label)}: ${value}`);
             else if (label || value) pairs.push(label || value || "");
           }
           return pairs.join(" · ");
@@ -770,14 +1084,14 @@ function renderPlainTable(table: StructuredTable): string {
     const headers = expandHeaderCells(positionedRows[0] ?? []);
     return (
       caption +
+      headerLegend(positionedRows[0] ?? [], "plainText") +
       positionedRows
         .slice(1)
         .map((row) => {
-          const title = row.find(({ column }) => column === 0)?.cell.text ?? "";
+          const titleCell = row.find(({ column }) => column === 0)?.cell;
+          const title = titleCell?.text ? titleLabel(headers) + titleCell.plainText : "";
           const fields = row.flatMap(({ cell, column }) =>
-            column > 0 && cell.text
-              ? [`${headers.get(column)?.text || `Column ${column + 1}`}: ${cell.text}`]
-              : [],
+            column > 0 && cell.text ? [`${repeatedLabel(headers, column)}: ${cell.plainText}`] : [],
           );
           return [title, fields.join(" · ")].filter(Boolean).join("\n");
         })
@@ -787,7 +1101,7 @@ function renderPlainTable(table: StructuredTable): string {
   return (
     caption +
     table.rows
-      .map((row) => row.flatMap((cell) => (cell.text ? [cell.text] : [])).join(" · "))
+      .map((row) => row.flatMap((cell) => (cell.text ? [cell.plainText] : [])).join(" · "))
       .join("\n")
   );
 }
@@ -867,10 +1181,7 @@ function measureRichStats(blocks: StructuredBlock[]): StructuredHtmlStats {
       case "list":
         blockCount += block.items.length;
         textCharacters += block.items.reduce((sum, item) => sum + codePointLength(item.text), 0);
-        outputDepth = Math.max(
-          outputDepth,
-          2 + Math.max(0, ...block.items.map((item) => item.maxDepth)),
-        );
+        outputDepth = Math.max(outputDepth, 2 + deepest(block.items));
         break;
       case "divider":
         outputDepth = Math.max(outputDepth, 1);
@@ -882,11 +1193,10 @@ function measureRichStats(blocks: StructuredBlock[]): StructuredHtmlStats {
           (sum, row) => sum + row.reduce((rowSum, cell) => rowSum + codePointLength(cell.text), 0),
           block.table.caption ? codePointLength(block.table.caption.text) : 0,
         );
-        outputDepth = Math.max(
-          outputDepth,
-          3 + Math.max(0, ...block.table.rows.flatMap((row) => row.map((cell) => cell.maxDepth))),
-          block.table.caption ? 2 + block.table.caption.maxDepth : 0,
-        );
+        for (const row of block.table.rows) outputDepth = Math.max(outputDepth, 3 + deepest(row));
+        if (block.table.caption) {
+          outputDepth = Math.max(outputDepth, 2 + block.table.caption.maxDepth);
+        }
         break;
     }
   }
@@ -911,8 +1221,18 @@ function inputWasTruncated(context: ParseContext): boolean {
     context.sourceTruncated ||
     context.domTruncated ||
     context.nodeLimitExceeded ||
-    context.depthLimitExceeded ||
     context.modelTruncated
+  );
+}
+
+/** Whether any text in the block is the label of a link, not just an address by itself. */
+function blockHasAnchor(block: StructuredBlock): boolean {
+  if ("content" in block) return block.content.containsAnchor;
+  if (block.kind === "list") return block.items.some((item) => item.containsAnchor);
+  if (block.kind !== "table") return false;
+  const { caption, rows } = block.table;
+  return (
+    Boolean(caption?.containsAnchor) || rows.some((row) => row.some((cell) => cell.containsAnchor))
   );
 }
 
@@ -943,6 +1263,22 @@ function isBlockElement(name: string): boolean {
   );
 }
 
+function isList(name: string): boolean {
+  return name === "ul" || name === "ol";
+}
+
+function isListItem(name: string): boolean {
+  return name === "li";
+}
+
+function isListOrItem(name: string): boolean {
+  return isList(name) || isListItem(name);
+}
+
+function isDropped(name: string, context: ParseContext): boolean {
+  return DROPPED_ELEMENTS.has(name) && !(context.forPlainText && PLAIN_TEXT_ELEMENTS.has(name));
+}
+
 function containsBlockChild(element: Element): boolean {
   return element.children.some((child) => isTag(child) && isBlockElement(child.name.toLowerCase()));
 }
@@ -966,62 +1302,30 @@ function directTableRows(table: Element): Element[] {
   return rows;
 }
 
-function containsNestedTable(element: Element, context: ParseContext, depth: number): boolean {
-  for (const child of element.children) {
-    if (!enterNode(context, depth)) {
-      if (context.nodeLimitExceeded) return false;
-      continue;
-    }
-    if (!isTag(child)) continue;
-    if (child.name.toLowerCase() === "table") return true;
-    if (containsNestedTable(child, context, depth + 1)) return true;
+function directTableCells(row: Element): Element[] {
+  return row.children.filter(
+    (node): node is Element => isTag(node) && /^(?:td|th)$/i.test(node.name),
+  );
+}
+
+function containsTable(element: Element): boolean {
+  const pending: ChildNode[] = [...element.children];
+  for (let node = pending.pop(); node; node = pending.pop()) {
+    if (!isTag(node)) continue;
+    if (node.name.toLowerCase() === "table") return true;
+    for (const child of node.children) pending.push(child);
   }
   return false;
 }
 
-function collectText(
-  nodes: ChildNode[],
-  context: ParseContext,
-  depth: number,
-  preserveWhitespace: boolean,
-): string {
-  const parts: string[] = [];
-  for (const node of nodes) {
-    if (!enterNode(context, depth)) {
-      if (context.nodeLimitExceeded) break;
-      continue;
-    }
-    if (isText(node)) {
-      parts.push(node.data);
-      continue;
-    }
-    if (!isTag(node)) continue;
-    const name = node.name.toLowerCase();
-    if (DROPPED_ELEMENTS.has(name)) continue;
-    if (name === "br") {
-      parts.push("\n");
-      continue;
-    }
-    const nested = collectText(node.children, context, depth + 1, preserveWhitespace);
-    if (nested) parts.push(isBlockElement(name) ? `\n${nested}\n` : nested);
-  }
-  const text = parts.join("").replace(/\r\n?/g, "\n");
-  return preserveWhitespace ? text : normalizeInlineText(text, true);
-}
-
-function isEntireCellStrong(element: Element, context: ParseContext, depth: number): boolean {
-  const pending = element.children.map((node) => ({
-    node,
-    depth,
-    strong: resolveStrongState(false, element),
-  }));
+function isEntireCellStrong(element: Element, context: ParseContext): boolean {
+  const cellIsStrong = resolveStrongState(false, element);
+  const pending = element.children.map((node) => ({ node, strong: cellIsStrong }));
   let hasVisibleText = false;
   while (pending.length > 0) {
     const current = pending.pop();
     if (!current) break;
-    if (!enterNode(context, current.depth)) {
-      return false;
-    }
+    if (!enterNode(context)) return false;
     if (isText(current.node)) {
       if (!current.node.data.trim()) continue;
       hasVisibleText = true;
@@ -1030,10 +1334,10 @@ function isEntireCellStrong(element: Element, context: ParseContext, depth: numb
     }
     if (!isTag(current.node)) continue;
     const name = current.node.name.toLowerCase();
-    if (DROPPED_ELEMENTS.has(name)) continue;
+    if (isDropped(name, context)) continue;
     const strong = resolveStrongState(current.strong, current.node);
     for (const child of current.node.children) {
-      pending.push({ node: child, depth: current.depth + 1, strong });
+      pending.push({ node: child, strong });
     }
   }
   return hasVisibleText;
@@ -1048,12 +1352,18 @@ function resolveStrongState(inherited: boolean, element: Element): boolean {
   return strong;
 }
 
+const IMPORTANT = "!important";
+
 function lastFontWeight(style: string | undefined): "bold" | "normal" | null {
   let result: "bold" | "normal" | null = null;
-  for (const declaration of (style ?? "").split(";")) {
-    const match = declaration.match(/^\s*font-weight\s*:\s*([^!]+?)(?:\s*!important)?\s*$/iu);
-    const value = match?.[1]?.trim().toLowerCase();
-    if (!value) continue;
+  for (const declaration of (style ?? "").slice(0, MAX_STYLE_CHARACTERS).split(";")) {
+    const colon = declaration.indexOf(":");
+    if (declaration.slice(0, Math.max(colon, 0)).trim().toLowerCase() !== "font-weight") continue;
+    let value = declaration
+      .slice(colon + 1)
+      .trim()
+      .toLowerCase();
+    if (value.endsWith(IMPORTANT)) value = value.slice(0, -IMPORTANT.length).trimEnd();
     if (value === "bold" || value === "bolder") {
       result = "bold";
       continue;
@@ -1073,10 +1383,16 @@ function lastFontWeight(style: string | undefined): "bold" | "normal" | null {
 
 function removeEmptyUnspannedColumns(rows: TableCell[][]): TableCell[][] {
   if (rows.some((row) => row.some((cell) => cell.colspan > 1 || cell.rowspan > 1))) return rows;
-  const width = Math.max(0, ...rows.map((row) => row.length));
-  const keep = Array.from({ length: width }, (_, index) => index).filter((index) =>
-    rows.some((row) => Boolean(row[index]?.text)),
-  );
+  const used: boolean[] = [];
+  for (const row of rows) {
+    row.forEach((cell, index) => {
+      if (cell.text) used[index] = true;
+    });
+  }
+  const keep = Array.from(used.keys()).filter((index) => used[index]);
+  if (keep.length * rows.length > MAX_PADDED_TABLE_CELLS) {
+    return rows.map((row) => row.filter((_, index) => used[index]));
+  }
   return rows.map((row) => keep.map((index) => row[index] ?? emptyTableCell()));
 }
 
@@ -1121,6 +1437,10 @@ function measureLogicalTableColumns(rows: TableCell[][]): number {
   return positionTableRows(rows).logicalColumns;
 }
 
+/**
+ * Gives every cell its column, with spans taken into account. Stops at a table
+ * wider than MAX_TABLE_COLUMNS: its `rows` are then incomplete.
+ */
 function positionTableRows(rows: TableCell[][]): {
   rows: PositionedTableCell[][];
   logicalColumns: number;
@@ -1128,30 +1448,24 @@ function positionTableRows(rows: TableCell[][]): {
   const occupiedUntilRow: number[] = [];
   const positionedRows: PositionedTableCell[][] = [];
   let maxColumns = 0;
-  rows.forEach((row, rowIndex) => {
+  for (const [rowIndex, row] of rows.entries()) {
     const positioned: PositionedTableCell[] = [];
     let column = 0;
     for (const cell of row) {
-      while ((occupiedUntilRow[column] ?? 0) > rowIndex) column++;
-      while (
-        Array.from({ length: cell.colspan }, (_, offset) => column + offset).some(
-          (index) => (occupiedUntilRow[index] ?? 0) > rowIndex,
-        )
-      ) {
-        column++;
+      // The first gap as wide as the cell: an occupied column moves the start past it.
+      for (let index = column; index < column + cell.colspan; index++) {
+        if ((occupiedUntilRow[index] ?? 0) > rowIndex) column = index + 1;
       }
-      for (let offset = 0; offset < cell.colspan; offset++) {
-        occupiedUntilRow[column + offset] = Math.max(
-          occupiedUntilRow[column + offset] ?? 0,
-          rowIndex + cell.rowspan,
-        );
-      }
+      const end = column + cell.colspan;
+      maxColumns = Math.max(maxColumns, end);
+      if (end > MAX_TABLE_COLUMNS) return { rows: positionedRows, logicalColumns: maxColumns };
+      occupiedUntilRow.push(...Array<number>(Math.max(0, end - occupiedUntilRow.length)).fill(0));
+      occupiedUntilRow.fill(rowIndex + cell.rowspan, column, end);
       positioned.push({ cell, column });
-      column += cell.colspan;
-      maxColumns = Math.max(maxColumns, column);
+      column = end;
     }
     positionedRows.push(positioned);
-  });
+  }
   return { rows: positionedRows, logicalColumns: maxColumns };
 }
 
@@ -1170,8 +1484,17 @@ function listItemPrefix(item: Element): string {
   if (!parent || !isTag(parent) || parent.name.toLowerCase() !== "ol") return "• ";
   const explicitValue = safeListNumber(item.attribs["value"]);
   if (explicitValue !== null) return `${explicitValue}. `;
-  const index = directChildrenNamed(parent, "li").indexOf(item);
-  return `${boundedListStart(parent.attribs["start"]) + Math.max(index, 0)}. `;
+  return `${boundedListStart(parent.attribs["start"]) + listItemIndex(parent, item)}. `;
+}
+
+const listItemIndexes = new WeakMap<Element, number>();
+
+/** Numbers all items of the list when the first one asks, not each one anew. */
+function listItemIndex(list: Element, item: Element): number {
+  if (!listItemIndexes.has(item)) {
+    directChildrenNamed(list, "li").forEach((child, index) => listItemIndexes.set(child, index));
+  }
+  return listItemIndexes.get(item) ?? 0;
 }
 
 function boundedListStart(raw: string | undefined): number {
@@ -1222,36 +1545,59 @@ function safeHref(raw: string | undefined): string | null {
   }
 }
 
-function normalizeInlineText(value: string, trimBoundary: boolean): string {
-  const normalized = value
+/**
+ * Collapses whitespace in time linear in the input. Runs shrink to one space
+ * first, so the newline pattern never has a long run to rescan.
+ */
+function normalizeInlineWhitespace(value: string): string {
+  return value
     .replace(/\r\n?/g, "\n")
-    .replace(/[\t\f\v\u00a0]+/g, " ")
-    .replace(/ *\n */g, "\n")
-    .replace(/ {2,}/g, " ")
-    .replace(/\n{3,}/g, "\n\n");
-  return trimBoundary ? normalized.trim() : normalized;
+    .replace(/[ \t\f\v\u00a0]+/g, " ")
+    .replace(/ ?\n ?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
-function normalizeInlineClassicHtml(value: string, trimBoundary: boolean): string {
-  const normalized = value
-    .replace(/\r\n?/g, "\n")
-    .replace(/[\t\f\v\u00a0]+/g, " ")
-    .replace(/ *\n */g, "\n")
-    .replace(/ {2,}/g, " ")
-    .replace(/\n{3,}/g, "\n\n");
-  return trimBoundary ? normalized.trim() : normalized;
+function normalizeInlineRichHtml(value: string): string {
+  return collapseBreakRuns(value).replace(/ {2,}/g, " ").trim();
 }
 
-function normalizeInlineRichHtml(value: string, trimBoundary: boolean): string {
-  const normalized = value.replace(/(?:\s*<br>\s*){3,}/g, "<br><br>").replace(/ {2,}/g, " ");
-  return trimBoundary ? normalized.trim() : normalized;
-}
+const BREAK = "<br>";
 
-function enterNode(context: ParseContext, depth: number): boolean {
-  if (depth > MAX_INPUT_DEPTH) {
-    context.depthLimitExceeded = true;
-    return false;
+/**
+ * Three or more `<br>` with only whitespace between them become two, together
+ * with the whitespace around them; shorter runs stay as they are. Splits on
+ * the tag instead of matching `\s*<br>\s*` repeatedly, which rescans long
+ * whitespace runs.
+ */
+function collapseBreakRuns(value: string): string {
+  const parts = value.split(BREAK);
+  if (parts.length <= 3) return value;
+
+  const output: string[] = [];
+  let pending = parts[0] ?? "";
+  // parts[i] and parts[i + 1] have one break between them. A run of breaks
+  // starts after `pending` and goes on while the text after it is blank.
+  let i = 1;
+  while (i < parts.length) {
+    const first = i;
+    while (i < parts.length - 1 && (parts[i] ?? "").trim() === "") i++;
+    const breaks = i - first + 1;
+    const next = parts[i] ?? "";
+    if (breaks >= 3) {
+      output.push(pending.trimEnd(), BREAK, BREAK);
+      pending = next.trimStart();
+    } else {
+      output.push(pending, BREAK, ...parts.slice(first, i).flatMap((gap) => [gap, BREAK]));
+      pending = next;
+    }
+    i++;
   }
+  output.push(pending);
+  return output.join("");
+}
+
+function enterNode(context: ParseContext): boolean {
   if (context.nodeLimitExceeded) return false;
   context.visitedNodes++;
   if (context.visitedNodes > MAX_VISITED_NODES) {
@@ -1271,21 +1617,23 @@ function codePointLength(value: string): number {
  * and the sender disables previews. Rich payloads are sent with entity
  * detection off, so without this a bare URL would not be clickable.
  */
-function inlineText(text: string, linkify = false): InlineContent {
+function inlineText(text: string, bareUrls: ParseScope["bareUrls"] = "none"): InlineContent {
   const escaped = escapeHtml(text);
   const plain: InlineContent = {
     text,
+    plainText: text,
     classicHtml: escaped,
-    richHtml: escaped,
+    richHtml: escaped.replace(/\n/g, BREAK),
     hasLinks: false,
     maxDepth: 0,
     containsCode: false,
     containsAnchor: false,
     plain: true,
   };
-  if (!linkify) return plain;
+  if (bareUrls === "none") return plain;
 
   let richHtml = "";
+  let plainText = "";
   let cursor = 0;
   let linked = 0;
   for (const match of text.matchAll(BARE_LINK_PATTERN)) {
@@ -1297,14 +1645,21 @@ function inlineText(text: string, linkify = false): InlineContent {
     richHtml +=
       escapeHtml(text.slice(cursor, start)) +
       `<a href="${escapeHtmlAttribute(href)}">${escapeHtml(candidate)}</a>`;
+    // Marked only when the text alone gives the same destination.
+    plainText +=
+      text.slice(cursor, start) +
+      (safeHref(candidate) === href ? markDestination(candidate) : candidate);
     cursor = start + candidate.length;
     linked += 1;
   }
   if (linked === 0) return plain;
+  plainText += text.slice(cursor);
+  if (bareUrls === "plain") return { ...plain, plainText, plain: false };
   richHtml += escapeHtml(text.slice(cursor));
   return {
     ...plain,
-    richHtml,
+    plainText,
+    richHtml: richHtml.replace(/\n/g, BREAK),
     hasLinks: true,
     maxDepth: 1,
     containsAnchor: true,
