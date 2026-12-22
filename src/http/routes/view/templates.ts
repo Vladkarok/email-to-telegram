@@ -32,54 +32,100 @@ export function buildPrivacyAttachmentExpiry(
 
 // ─── Email body renderer ──────────────────────────────────────────────────────
 
-export function renderEmailBodyHtml(parsed: Awaited<ReturnType<typeof parseEmail>>): string {
-  if (parsed.htmlBody) {
-    const sanitized = sanitizeHtml(parsed.htmlBody, {
-      allowedTags: [
-        "a",
-        "b",
-        "blockquote",
-        "br",
-        "code",
-        "del",
-        "div",
-        "em",
-        "h1",
-        "h2",
-        "h3",
-        "h4",
-        "h5",
-        "h6",
-        "hr",
-        "i",
-        "li",
-        "ol",
-        "p",
-        "pre",
-        "s",
-        "strong",
-        "table",
-        "tbody",
-        "td",
-        "th",
-        "thead",
-        "tr",
-        "u",
-        "ul",
-      ],
-      allowedAttributes: { a: ["href"] },
-      allowedSchemes: ["http", "https", "mailto"],
-      disallowedTagsMode: "discard",
-    }).trim();
+const MAX_HTML_BODY_CHARACTERS = 1_000_000;
+// Deeper tags are left out of the page, their text stays.
+const MAX_RENDERED_NESTING = 256;
+// nestingLimit only shapes the output: the parser still tracks every open
+// element, at a cost that grows with the square of the depth. Parsing stops here.
+const MAX_OPEN_ELEMENTS = 512;
 
-    if (sanitized) return sanitized;
+const TRUNCATED_NOTE = '<p class="muted">(message truncated)</p>';
+const TOO_COMPLEX_NOTE = '<p class="muted">(formatting too complex to display)</p>';
+const EMPTY_NOTE = '<p class="muted">(empty body)</p>';
+
+const ALLOWED_TAGS = [
+  "a",
+  "b",
+  "blockquote",
+  "br",
+  "code",
+  "del",
+  "div",
+  "em",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "hr",
+  "i",
+  "li",
+  "ol",
+  "p",
+  "pre",
+  "s",
+  "strong",
+  "table",
+  "tbody",
+  "td",
+  "th",
+  "thead",
+  "tr",
+  "u",
+  "ul",
+];
+
+class HtmlTooDeepError extends Error {}
+
+export function renderEmailBodyHtml(parsed: Awaited<ReturnType<typeof parseEmail>>): string {
+  let emptyNote = EMPTY_NOTE;
+  if (parsed.htmlBody) {
+    const input = truncateHtml(parsed.htmlBody);
+    const truncated = input.length < parsed.htmlBody.length;
+    const sanitized = sanitizeEmailHtml(input);
+    if (sanitized) return truncated ? `${sanitized}\n${TRUNCATED_NOTE}` : sanitized;
+    if (sanitized === null) emptyNote = TOO_COMPLEX_NOTE;
+    else if (truncated) emptyNote = TRUNCATED_NOTE;
   }
 
   if (parsed.textBody) {
     return `<pre>${escapeHtml(parsed.textBody)}</pre>`;
   }
 
-  return '<p class="muted">(empty body)</p>';
+  return emptyNote;
+}
+
+function truncateHtml(html: string): string {
+  if (html.length <= MAX_HTML_BODY_CHARACTERS) return html;
+  // Do not cut a surrogate pair in half.
+  const last = html.charCodeAt(MAX_HTML_BODY_CHARACTERS - 1);
+  const splitsPair = last >= 0xd800 && last <= 0xdbff;
+  return html.slice(0, splitsPair ? MAX_HTML_BODY_CHARACTERS - 1 : MAX_HTML_BODY_CHARACTERS);
+}
+
+/** Returns null when the markup is nested too deeply to render. */
+function sanitizeEmailHtml(html: string): string | null {
+  let openElements = 0;
+  try {
+    return sanitizeHtml(html, {
+      allowedTags: ALLOWED_TAGS,
+      allowedAttributes: { a: ["href"] },
+      allowedSchemes: ["http", "https", "mailto"],
+      disallowedTagsMode: "discard",
+      nestingLimit: MAX_RENDERED_NESTING,
+      onOpenTag: () => {
+        openElements++;
+        if (openElements > MAX_OPEN_ELEMENTS) throw new HtmlTooDeepError();
+      },
+      onCloseTag: () => {
+        openElements--;
+      },
+    }).trim();
+  } catch (err: unknown) {
+    if (err instanceof HtmlTooDeepError) return null;
+    throw err;
+  }
 }
 
 // ─── Page templates ───────────────────────────────────────────────────────────

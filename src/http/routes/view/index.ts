@@ -106,7 +106,22 @@ export function deliveryViewRoute(
         return;
       }
 
-      const parsed = await parseEmail(rawEmail, rawEmail.length);
+      let parsed;
+      let bodyHtml;
+      try {
+        parsed = await parseEmail(rawEmail, rawEmail.length);
+        bodyHtml = renderEmailBodyHtml(parsed);
+      } catch (err: unknown) {
+        // The link is not claimed yet, so it can be opened again.
+        getLogger().error({ err, deliveryLogId: link.deliveryLog.id }, "failed to parse raw email");
+        await sendHtml(
+          reply,
+          500,
+          renderErrorPage("View failed", "The server could not prepare this email view."),
+        );
+        return;
+      }
+
       let deliveryMetadata;
       try {
         deliveryMetadata = await readDeliveryLogMetadata({
@@ -174,7 +189,6 @@ export function deliveryViewRoute(
           ? "unknown"
           : (storedFrom ?? deliveryMetadata.envelopeFrom ?? "unknown"));
       const subject = deliveryMetadata.subject ?? parsed.subject ?? "(no subject)";
-      const bodyHtml = renderEmailBodyHtml(parsed);
       const ownerUserId = link.deliveryLog.userId;
       const charge = await chargeEgress(getDb(), {
         ownerUserId,

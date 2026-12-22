@@ -62,6 +62,14 @@ vi.mock("../../../src/db/repos/attachmentLinks.js", async (importOriginal) => ({
   createAttachmentLink: (...args: unknown[]): unknown => mockCreateAttachmentLink(...args),
 }));
 
+// Parses for real unless a test overrides one call.
+const mockParseEmail = vi.hoisted(() => vi.fn());
+vi.mock("../../../src/email/parser.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../src/email/parser.js")>();
+  mockParseEmail.mockImplementation(actual.parseEmail);
+  return { ...actual, parseEmail: mockParseEmail };
+});
+
 const mockDecrementUserUsageMonth = vi.fn();
 vi.mock("../../../src/db/repos/usage.js", () => ({
   decrementUserUsageMonth: (...args: unknown[]): unknown => mockDecrementUserUsageMonth(...args),
@@ -439,6 +447,26 @@ describe("/view/:token", () => {
 
     expect(res.statusCode).toBe(500);
     expect(res.body).toContain("View failed");
+  });
+
+  it("shows the error page and keeps the link unused when the email cannot be parsed", async () => {
+    const { token, expiresAt } = generateDeliveryViewToken("log-uuid-1", 24);
+    mockFindDeliveryViewLinkByTokenHash.mockResolvedValue(viewLinkRow(expiresAt));
+    mockReadRawEmail.mockResolvedValue(RAW_EMAIL);
+    mockParseEmail.mockRejectedValueOnce(new Error("boom"));
+
+    const app = await buildApp();
+    const failed = await app.inject({ method: "POST", url: `/view/${token}` });
+
+    expect(failed.statusCode).toBe(500);
+    expect(failed.headers["content-type"]).toContain("text/html");
+    expect(failed.body).toContain("View failed");
+    expect(mockChargeEgress).not.toHaveBeenCalled();
+    expect(mockMarkDeliveryViewLinkViewed).not.toHaveBeenCalled();
+
+    const retried = await app.inject({ method: "POST", url: `/view/${token}` });
+    expect(retried.statusCode).toBe(200);
+    expect(retried.body).toContain("Hello secure world");
   });
 
   it("returns 500 when encrypted delivery metadata cannot be decrypted", async () => {
