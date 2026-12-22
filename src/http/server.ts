@@ -21,11 +21,25 @@ function setRawBody(req: FastifyRequest, body: Buffer): void {
   req.rawBody = body;
 }
 
+/** Every route but /inbound/raw takes a small JSON or form body. */
+const DEFAULT_BODY_LIMIT_BYTES = 64 * 1024;
+/** Time to receive a whole request, body included. Never limits a response. */
+const REQUEST_TIMEOUT_MS = 60_000;
+const HEADERS_TIMEOUT_MS = 15_000;
+/** How often Node looks for connections past either timeout. */
+const CONNECTIONS_CHECKING_INTERVAL_MS = 5_000;
+
 export async function createHttpServer(config: AppConfig): Promise<FastifyInstance> {
   let warnedUntrustedProxyHeaders = false;
   const app = Fastify({
     logger: false,
-    bodyLimit: config.maxSizeBytes,
+    bodyLimit: DEFAULT_BODY_LIMIT_BYTES,
+    requestTimeout: REQUEST_TIMEOUT_MS,
+    // Node server options: Fastify ignores these two at the top level.
+    http: {
+      headersTimeout: HEADERS_TIMEOUT_MS,
+      connectionsCheckingInterval: CONNECTIONS_CHECKING_INTERVAL_MS,
+    },
     // Assign each request a UUID so it can be threaded through async pipeline logs.
     genReqId: () => randomUUID(),
     // Enable only when the app is reachable exclusively through a trusted reverse proxy.

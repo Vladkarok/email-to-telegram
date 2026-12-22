@@ -1,7 +1,17 @@
+import { once } from "node:events";
+import { connect, type AddressInfo, type Socket } from "node:net";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import Fastify from "fastify";
+import Fastify, { type FastifyInstance } from "fastify";
+import { createHttpServer } from "../../../src/http/server.js";
+import type { AppConfig } from "../../../src/config.js";
 import { registerRoutes } from "../../../src/http/routes/index.js";
-import { signWorkerRequest } from "../../../src/utils/workerAuth.js";
+import {
+  MAX_UPLOAD_MS,
+  minUploadProgressBytes,
+  UPLOAD_PROGRESS_INTERVAL_MS,
+  uploadLimits,
+} from "../../../src/http/routes/raw.js";
+import { signWorkerRequest, verifyWorkerRequest } from "../../../src/utils/workerAuth.js";
 import { markBotHealthy, markBotUnhealthy } from "../../../src/telegram/health.js";
 import { metricsRegistry, resetMetricsForTests } from "../../../src/observability/metrics.js";
 import { getLogger } from "../../../src/utils/logger.js";
@@ -1167,6 +1177,454 @@ describe("POST /inbound/raw", () => {
     expect(
       findMetricLine(metrics, "email_to_telegram_deliveries_deferred_total", []),
     ).toBeDefined();
+  });
+
+  it("answers 413 for a mail with too many lines and discards it", async () => {
+    const { queueInboundEmail } = await vi.importActual<
+      typeof import("../../../src/email/inboundAdmission/queue.js")
+    >("../../../src/email/inboundAdmission/queue.js");
+    mockQueueInboundEmail.mockImplementation(queueInboundEmail as (...args: unknown[]) => unknown);
+
+    const res = await postRaw(Buffer.concat([RAW, Buffer.from("\n".repeat(500_001))]));
+
+    expect(res.statusCode).toBe(413);
+    expect(res.json()).toEqual({ error: "rejected" });
+    expect(mockDiscardPendingRawEmail).toHaveBeenCalledOnce();
+  });
+
+  describe("before the body is read", () => {
+    const MB = 1024 * 1024;
+    const LIMITS = uploadLimits(TEST_CONFIG.maxSizeBytes);
+    const openSockets: Socket[] = [];
+    let app: FastifyInstance | undefined;
+
+    afterEach(async () => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+      for (const socket of openSockets.splice(0)) socket.destroy();
+      await app?.close();
+      app = undefined;
+    });
+
+    /** The server as deployed behind a proxy, listening on a real port. */
+    async function listen(
+      configOverride: Partial<typeof TEST_CONFIG> = {},
+    ): Promise<FastifyInstance> {
+      app = await createHttpServer({
+        ...TEST_CONFIG,
+        ...configOverride,
+        trustProxy: true,
+        metricsEnabled: false,
+      } as unknown as AppConfig);
+      await app.listen({ port: 0, host: "127.0.0.1" });
+      return app;
+    }
+
+    interface Client {
+      socket: Socket;
+      received: () => string;
+      status: (timeoutMs?: number) => Promise<number>;
+    }
+
+    async function send(server: FastifyInstance, data: string | Buffer): Promise<Client> {
+      const socket = connect((server.server.address() as AddressInfo).port, "127.0.0.1");
+      openSockets.push(socket);
+      let received = "";
+      socket.on("data", (chunk: Buffer) => (received += chunk.toString()));
+      socket.on("error", () => {});
+      await once(socket, "connect");
+      socket.write(data);
+      return {
+        socket,
+        received: () => received,
+        status: async (timeoutMs = 3_000) => {
+          await vi.waitFor(() => expect(received).toMatch(/^HTTP\/1\.1 \d{3}/), timeoutMs);
+          return Number(received.slice(9, 12));
+        },
+      };
+    }
+
+    function uploadHead(headers: Record<string, string>, length: number): string {
+      const all: Record<string, string> = {
+        host: "test",
+        "content-type": "application/octet-stream",
+        "content-length": String(length),
+        "x-local-part": "alerts",
+        ...headers,
+      };
+      const lines = Object.entries(all).map(([name, value]) => `${name}: ${value}`);
+      return ["POST /inbound/raw HTTP/1.1", ...lines, "", ""].join("\r\n");
+    }
+
+    function signedHeaders(raw: Buffer): Record<string, string> {
+      const { signature, timestamp } = signWorkerRequest(raw, { localPart: "alerts" });
+      return { "x-worker-sig": signature, "x-worker-ts": timestamp, "x-worker-sig-v": "v2" };
+    }
+
+    /** Holds every upload that reaches the queue until the returned call. */
+    function holdQueue(): () => void {
+      const waiting: (() => void)[] = [];
+      let held = true;
+      const result = { queued: false, result: { ok: false, reason: "duplicate" } };
+      mockQueueInboundEmail.mockImplementation(() =>
+        held
+          ? new Promise((resolve) => waiting.push(() => resolve(result)))
+          : Promise.resolve(result),
+      );
+      return () => {
+        held = false;
+        for (const resume of waiting.splice(0)) resume();
+      };
+    }
+
+    const now = () => String(Date.now());
+    it.each([
+      ["no signature", () => ({ "x-worker-ts": now(), "x-worker-sig-v": "v2" })],
+      ["no timestamp", () => ({ "x-worker-sig": "00", "x-worker-sig-v": "v2" })],
+      ["no signature version", () => ({ "x-worker-sig": "00", "x-worker-ts": now() })],
+      [
+        "an old signature version",
+        () => ({ "x-worker-sig": "00", "x-worker-ts": now(), "x-worker-sig-v": "v1" }),
+      ],
+      [
+        "a stale timestamp",
+        () => ({
+          "x-worker-sig": "00",
+          "x-worker-ts": String(Date.now() - 6 * 60_000),
+          "x-worker-sig-v": "v2",
+        }),
+      ],
+      [
+        "a timestamp that is not a number",
+        () => ({ "x-worker-sig": "00", "x-worker-ts": "soon", "x-worker-sig-v": "v2" }),
+      ],
+    ])("answers 401 for %s", async (_, headers) => {
+      const server = await listen();
+      // The announced body is never sent.
+      const client = await send(server, uploadHead(headers(), 1_000_000));
+      expect(await client.status()).toBe(401);
+      expect(mockClaimWorkerRequestNonce).not.toHaveBeenCalled();
+    });
+
+    it("accepts the same timestamps as the signature check", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const signedAt = Date.now();
+      const headers = signedHeaders(RAW);
+      const warn = vi.spyOn(getLogger(), "warn").mockImplementation(() => {});
+
+      for (const age of [300_000, 300_001, -30_000, -30_001]) {
+        warn.mockClear();
+        const server = await buildApp(); // a fresh log throttle each time
+        vi.setSystemTime(signedAt + age);
+        const verified = verifyWorkerRequest(RAW, headers["x-worker-sig"], String(signedAt), {
+          localPart: "alerts",
+        });
+        const res = await server.inject({
+          method: "POST",
+          url: "/inbound/raw",
+          headers: {
+            "content-type": "application/octet-stream",
+            "x-local-part": "alerts",
+            ...headers,
+          },
+          payload: RAW,
+        });
+        expect({ age, status: res.statusCode }).toEqual({ age, status: verified ? 202 : 401 });
+        const reasons = warn.mock.calls.map(([fields]) => (fields as { reason?: string }).reason);
+        expect({ age, stale: reasons.includes("stale_timestamp") }).toEqual({
+          age,
+          stale: !verified,
+        });
+        await server.close();
+      }
+    });
+
+    it("logs repeated refusals once per interval with the number left out", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const server = await buildApp();
+      const warn = vi.spyOn(getLogger(), "warn").mockImplementation(() => {});
+      const refuse = () => server.inject({ method: "POST", url: "/inbound/raw" });
+
+      for (let i = 0; i < 5; i++) expect((await refuse()).statusCode).toBe(401);
+      expect(warn).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(Date.now() + 10_000);
+      await refuse();
+
+      expect(warn.mock.calls).toEqual([
+        [expect.objectContaining({ suppressed: 0 }), "worker.forward.failed"],
+        [expect.objectContaining({ suppressed: 4 }), "worker.forward.failed"],
+      ]);
+      await server.close();
+    });
+
+    const from = (ip: string) => ({ "x-forwarded-for": ip });
+    const WORKER = from("198.51.100.1");
+    const OTHER = from("198.51.100.2");
+
+    /** A complete, correctly signed upload. */
+    function validUpload(source: Record<string, string>, raw: Buffer = RAW): Buffer {
+      return Buffer.concat([
+        Buffer.from(uploadHead({ ...signedHeaders(raw), ...source }, raw.length)),
+        raw,
+      ]);
+    }
+
+    /** Announces a body with well-formed headers, and stops soon after. */
+    function unfinishedUpload(source: Record<string, string>, length = MB): string {
+      const headers = { "x-worker-sig": "00", "x-worker-ts": now(), "x-worker-sig-v": "v2" };
+      return `${uploadHead({ ...headers, ...source }, length)}partial`;
+    }
+    /** How many of these are admitted per address at a time. */
+    const UNFINISHED_PER_SOURCE = LIMITS.unverifiedPerSource.small.bytes / MB;
+
+    /** Requests the server has read the headers of. */
+    function countRequests(server: FastifyInstance): () => number {
+      let count = 0;
+      server.server.on("request", () => count++);
+      return () => count;
+    }
+
+    it("accepts an upload while unfinished ones from another address are pending", async () => {
+      const server = await listen();
+      const requests = countRequests(server);
+      const pending = await Promise.all(
+        Array.from({ length: 4 }, () => send(server, unfinishedUpload(OTHER))),
+      );
+      await vi.waitFor(() => expect(requests()).toBe(4));
+
+      const startedAt = performance.now();
+      const statuses = await Promise.all(
+        Array.from({ length: 5 }, async () => (await send(server, validUpload(WORKER))).status()),
+      );
+      expect(statuses).toEqual([202, 202, 202, 202, 202]);
+      expect(performance.now() - startedAt).toBeLessThan(2_000);
+      for (const { received } of pending) expect(received()).toBe("");
+    });
+
+    it("accepts a burst of small uploads from one address", async () => {
+      const server = await listen();
+      const statuses = await Promise.all(
+        Array.from({ length: 12 }, async () => (await send(server, validUpload(WORKER))).status()),
+      );
+      expect(statuses).toEqual(Array(12).fill(202));
+    });
+
+    it("applies the rate limit before the header checks", async () => {
+      const server = await listen();
+      const statuses: number[] = [];
+      for (let i = 0; i < 15; i++) {
+        const batch = Array.from({ length: 10 }, async () =>
+          (await send(server, uploadHead(OTHER, 1_000))).status(),
+        );
+        statuses.push(...(await Promise.all(batch)));
+      }
+      expect(statuses.filter((status) => status === 401)).toHaveLength(60);
+      expect(statuses.filter((status) => status === 429)).toHaveLength(90);
+      expect(await (await send(server, validUpload(WORKER))).status()).toBe(202);
+    });
+
+    it("gives up on uploads that make too little progress and frees their place", async () => {
+      const server = await listen({ maxSizeBytes: 10_000_000 });
+      const requests = countRequests(server);
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      const warn = vi.spyOn(getLogger(), "warn").mockImplementation(() => {});
+      const stopped = await send(server, unfinishedUpload(WORKER));
+      const slow = await send(server, unfinishedUpload(WORKER, 10_000_000));
+      const steady = await send(server, unfinishedUpload(OTHER, 10_000_000));
+      while (requests() < 3) await new Promise((resolve) => setTimeout(resolve, 10));
+      slow.socket.write(Buffer.alloc(minUploadProgressBytes(10_000_000) - 10_000));
+      steady.socket.write(Buffer.alloc(minUploadProgressBytes(10_000_000)));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+
+      const closed = Promise.all([stopped, slow].map(({ socket }) => once(socket, "close")));
+      vi.advanceTimersByTime(UPLOAD_PROGRESS_INTERVAL_MS);
+      vi.useRealTimers();
+      await closed;
+      for (const { received } of [stopped, slow]) expect(received()).toMatch(/^HTTP\/1\.1 408 /);
+      expect(steady.received()).toBe("");
+      expect(await (await send(server, validUpload(WORKER))).status()).toBe(202);
+      expect(warn.mock.calls.map(([fields]) => (fields as { reason?: string }).reason)).toEqual([
+        "upload_stalled",
+      ]);
+    });
+
+    it("answers 408 to a slow upload whose place is needed", async () => {
+      const server = await listen({ maxSizeBytes: 20 * MB });
+      const warn = vi.spyOn(getLogger(), "warn").mockImplementation(() => {});
+      const slow = await send(server, unfinishedUpload(OTHER, 20 * MB));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const startedAt = performance.now();
+      const mail = await send(server, validUpload(WORKER, Buffer.alloc(10 * MB, "a")));
+      expect(await mail.status(4_000)).toBe(202);
+      expect(performance.now() - startedAt).toBeLessThan(3_000);
+      expect(await slow.status()).toBe(408);
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: "upload_displaced" }),
+        "worker.forward.failed",
+      );
+    });
+
+    it("derives the pace of an upload from the request timeout", async () => {
+      const server = await listen();
+      expect(server.initialConfig.requestTimeout).toBe(MAX_UPLOAD_MS);
+      expect(minUploadProgressBytes(12_000_000)).toBe(1_000_000);
+      expect(minUploadProgressBytes(1_000)).toBe(16 * 1024);
+    });
+
+    it("accepts mail of any size while slow unsigned uploads from several addresses go on", async () => {
+      const server = await listen({ maxSizeBytes: 15 * MB });
+      const addresses = ["203.0.113.7", "2001:db8:1:2::1", "2001:db8:1:2:ffff::2"];
+      let isDone = false;
+      /** Keeps large uploads going, each at 200 KB per second. */
+      const keepUploading = async (address: string) => {
+        while (!isDone) {
+          const { socket } = await send(server, unfinishedUpload(from(address), 15 * MB));
+          while (!isDone && !socket.closed) {
+            socket.write(Buffer.alloc(20_000));
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+        }
+      };
+      const slow = addresses.flatMap((address) => [keepUploading(address), keepUploading(address)]);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+
+      const large = (letter: string) => Buffer.alloc(10 * MB, letter);
+      const post = async (raw: Buffer) => {
+        const startedAt = performance.now();
+        const status = await (await send(server, validUpload(WORKER, raw))).status(8_000);
+        return { status, tookMs: performance.now() - startedAt };
+      };
+      const [small, ...others] = await Promise.all([
+        post(RAW),
+        post(large("a")),
+        post(large("b")),
+        ...Array.from({ length: 10 }, () => post(RAW)),
+      ]);
+      isDone = true;
+      await Promise.all(slow);
+
+      expect(small?.status).toBe(202);
+      expect(small?.tookMs).toBeLessThan(1_000);
+      expect(others.map(({ status }) => status)).toEqual(Array(12).fill(202));
+      expect(Math.max(...others.map(({ tookMs }) => tookMs))).toBeLessThan(5_000);
+    }, 30_000);
+
+    it("accepts small mail next to large slow uploads from the same address", async () => {
+      const server = await listen({ maxSizeBytes: 15 * MB });
+      for (let i = 0; i < 2; i++) await send(server, unfinishedUpload(WORKER, 5 * MB));
+      const startedAt = performance.now();
+      expect(await (await send(server, validUpload(WORKER))).status()).toBe(202);
+      expect(performance.now() - startedAt).toBeLessThan(900);
+    });
+
+    it("sets limits that fit the largest mail", () => {
+      for (const maxSizeBytes of [MB, 10 * MB, 25 * MB, 100 * MB]) {
+        const { totalBytes, smallShareBytes, unverifiedPerSource } = uploadLimits(maxSizeBytes);
+        expect(totalBytes).toBeGreaterThanOrEqual(maxSizeBytes + smallShareBytes);
+        expect(unverifiedPerSource.large.bytes).toBeGreaterThan(maxSizeBytes);
+      }
+      expect(uploadLimits(10 * MB).totalBytes).toBe(24 * MB);
+    });
+
+    it("answers 503 when too many uploads of one address are waiting", async () => {
+      const server = await listen();
+      const admittedAndWaiting = UNFINISHED_PER_SOURCE + LIMITS.waitingPerSource;
+      const requests = countRequests(server);
+      const pending = await Promise.all(
+        Array.from({ length: admittedAndWaiting }, () => send(server, unfinishedUpload(OTHER))),
+      );
+      await vi.waitFor(() => expect(requests()).toBe(admittedAndWaiting));
+      expect(await (await send(server, validUpload(OTHER))).status()).toBe(503);
+      expect(await (await send(server, validUpload(WORKER))).status()).toBe(202);
+
+      // The waiting ones leave with their connections.
+      for (const { socket } of pending) socket.destroy();
+      await vi.waitFor(async () =>
+        expect(await (await send(server, validUpload(OTHER))).status()).toBe(202),
+      );
+    });
+
+    it("keeps the room of an upload until its handler is done, connected or not", async () => {
+      const server = await listen({ maxSizeBytes: 15 * MB });
+      const large = Buffer.alloc(13 * MB, "x");
+      const release = holdQueue();
+      const first = await send(server, validUpload(WORKER, large));
+      await vi.waitFor(() => expect(mockQueueInboundEmail).toHaveBeenCalledTimes(1), 5_000);
+      first.socket.destroy();
+
+      const second = await send(server, validUpload(OTHER, large));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(mockQueueInboundEmail).toHaveBeenCalledTimes(1);
+      release();
+      expect(await second.status()).toBe(202);
+    }, 20_000);
+
+    it("frees the place of a pipelined upload when its connection ends", async () => {
+      const server = await listen();
+      const requests = countRequests(server);
+      const release = holdQueue();
+      const clients = await Promise.all(
+        Array.from({ length: UNFINISHED_PER_SOURCE }, () =>
+          send(server, Buffer.concat([validUpload(WORKER), Buffer.from(unfinishedUpload(WORKER))])),
+        ),
+      );
+      await vi.waitFor(() => {
+        expect(mockQueueInboundEmail).toHaveBeenCalledTimes(clients.length);
+        expect(requests()).toBe(clients.length * 2);
+      });
+
+      for (const { socket } of clients) socket.destroy();
+      const startedAt = performance.now();
+      const next = await send(server, validUpload(WORKER));
+      await vi.waitFor(() =>
+        expect(mockQueueInboundEmail).toHaveBeenCalledTimes(clients.length + 1),
+      );
+      expect(performance.now() - startedAt).toBeLessThan(2_000);
+      release();
+      expect(await next.status()).toBe(202);
+    });
+
+    it("answers 413 for an announced body over the size limit without waiting for it", async () => {
+      const server = await listen();
+      const headers = { ...signedHeaders(RAW), ...WORKER };
+      const client = await send(server, uploadHead(headers, TEST_CONFIG.maxSizeBytes + 1));
+      expect(await client.status()).toBe(413);
+    });
+
+    it("closes slow uploads at the request timeout and frees their place", async () => {
+      const server = await listen();
+      const node = server.server as typeof server.server & { connectionsCheckingInterval: number };
+      expect(node.requestTimeout).toBe(60_000);
+      expect(node.headersTimeout).toBe(15_000);
+      expect(node.connectionsCheckingInterval).toBe(5_000);
+      // Node reads both on every check, so the test waits for one check only.
+      // The headers are complete here; Node wants their timeout to be the lower.
+      node.headersTimeout = 50;
+      node.requestTimeout = 100;
+
+      const slow = await Promise.all(
+        Array.from({ length: UNFINISHED_PER_SOURCE }, () => send(server, unfinishedUpload(WORKER))),
+      );
+      // Enough progress for the upload's own check, so only the timeout ends it.
+      const closed = Promise.all(slow.map(({ socket }) => once(socket, "close")));
+      for (const { socket } of slow) socket.write("x".repeat(100_000));
+      await closed;
+      expect(mockQueueInboundEmail).not.toHaveBeenCalled();
+      expect(await (await send(server, validUpload(WORKER))).status()).toBe(202);
+    }, 20_000);
+
+    it("limits bodies on the other routes to 64 KiB", async () => {
+      const server = await listen();
+      const post = (bytes: number) =>
+        server.inject({
+          method: "POST",
+          url: "/inbound/preflight",
+          headers: { "content-type": "application/json" },
+          payload: JSON.stringify("x".repeat(bytes - 2)),
+        });
+      expect((await post(64 * 1024)).statusCode).toBe(401);
+      expect((await post(64 * 1024 + 1)).statusCode).toBe(413);
+    });
   });
 });
 
