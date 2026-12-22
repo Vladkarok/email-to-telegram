@@ -28,6 +28,11 @@ describe("assertAliasNotImpersonation (hosted mode)", () => {
       "support",
       "root",
       "hostmaster",
+      "administrator",
+      "mailer-daemon",
+      "mailerdaemon",
+      "sysadmin",
+      "ssladmin",
     ])("rejects exact-match: %s", (name) => {
       expect(() => assertAliasNotImpersonation(name)).toThrow(AliasImpersonationError);
     });
@@ -213,7 +218,7 @@ describe("assertAliasNotImpersonation (hosted mode)", () => {
       "emotional",
       // prefix false-positive prevention (MEDIUM from review #2)
       // continuous English letters after the prefix = not blocked
-      "administrator",
+      "administration",
       "accountant",
       "accounting",
       "billings",
