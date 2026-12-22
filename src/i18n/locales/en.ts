@@ -95,7 +95,8 @@ ${safetyNotes}
 💡 After creating an alias, add at least one allow rule — otherwise all mail is rejected.`,
   },
   renderGuidance: {
-    plaintextGuidance: "Plaintext: send literal text exactly as typed.",
+    plaintextGuidance:
+      "Plaintext: sends the text without formatting. A signature and the quoted message at the end of a reply are left out; a note shows how many quoted lines were hidden.",
     htmlGuidance: "HTML: use your mail client's rich-text toolbar. Do not type raw HTML tags.",
     bodyDedupOn:
       "Body dedup: on. Future emails with the same body may be suppressed for this alias. Message-ID duplicates are still blocked when that header is present.",
@@ -107,7 +108,7 @@ ${safetyNotes}
       "Privacy mode: off. Telegram receives the rendered email body and any attachment handling allowed by the alias settings.",
     renderModeHelp: [
       "<b>Render Modes</b>",
-      "plaintext — sends literal text exactly as typed",
+      "plaintext — sends the text without formatting, and leaves out a signature and the quoted message at the end of a reply",
       "html — use Gmail or mail-client formatting buttons, not raw <code>&lt;b&gt;</code> tags",
     ].join("\n"),
     bodyDedupHelp: [
@@ -186,6 +187,12 @@ ${safetyNotes}
       `No mail has reached <code>${address}</code> yet. The address rejects all mail until you allow a sender. Who will send to it?`,
     withRules: (address: string, where: string) =>
       `No mail has reached <code>${address}</code> yet. To check that it works, send a test from an address you allowed. It will arrive in ${where}.`,
+  },
+  deadRouteNotice: {
+    topicDeleted: (address: string, chat: string) =>
+      `<code>${address}</code> is paused. The topic it delivers to in ${chat} no longer exists.\n\nThe email that just came in could not be delivered, and neither can earlier mail still waiting for a retry. New mail is rejected, and its senders get a bounce.\n\nTo get mail again, tap ⚙️ Manage alias and choose “📤 Deliver in General” or “📦 Move to another chat”. For another topic, send /listemail in that topic and pick the alias there. Then tap “▶️ Resume”.`,
+    chatUnreachable: (address: string, chat: string) =>
+      `<code>${address}</code> is paused. I can no longer reach ${chat}: I was removed from it, or it was deleted.\n\nThe email that just came in could not be delivered, and neither can earlier mail still waiting for a retry. New mail is rejected, and its senders get a bounce.\n\nTo get mail again, tap ⚙️ Manage alias and choose “📦 Move to another chat”, or add me back to the old one. Then tap “▶️ Resume” on the alias. You can also find it with /listemail.`,
   },
   listemail: {
     noAliasesForChat: "📭 No aliases for this chat.\n\nCreate one with /newemail <name>",

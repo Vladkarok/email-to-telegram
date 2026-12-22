@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { markBotHealthy, markBotUnhealthy } from "../../../src/telegram/health.js";
+import { WaitBudget } from "../../../src/telegram/waitBudget.js";
 import { metricsRegistry, resetMetricsForTests } from "../../../src/observability/metrics.js";
 
 const mockFindFailedLogs = vi.fn();
@@ -23,6 +24,7 @@ const mockListPendingRawEmails = vi.fn();
 const mockDeletePendingRawEmailMeta = vi.fn();
 const mockDeleteFile = vi.fn();
 const mockDiscardPendingRawEmail = vi.fn();
+const mockSetCrashCount = vi.fn();
 const mockDeleteDir = vi.fn();
 const mockDecrementStorage = vi.fn();
 // The real predicate: the retry worker's ENOENT-vs-transient split is the behaviour under test.
@@ -89,6 +91,7 @@ vi.mock("../../../src/storage/disk.js", () => ({
     mockDeletePendingRawEmailMeta(...args),
   deleteFile: (...args: unknown[]): unknown => mockDeleteFile(...args),
   discardPendingRawEmail: (...args: unknown[]): unknown => mockDiscardPendingRawEmail(...args),
+  setPendingRawEmailCrashCount: (...args: unknown[]): unknown => mockSetCrashCount(...args),
   writeAttachment: (...args: unknown[]): unknown => mockWriteAttachment(...args),
   deleteDir: (...args: unknown[]): unknown => mockDeleteDir(...args),
   isMissingFileError: (err: unknown): boolean => actualIsMissingFileError(err),
@@ -156,6 +159,9 @@ const MAIL_WITH_PDF = Buffer.from(
   ].join("\r\n"),
 );
 
+const minutesAgo = (minutes: number): string =>
+  new Date(Date.now() - minutes * 60_000).toISOString();
+
 const fakeAlias = {
   id: "alias-uuid",
   localPart: "alerts",
@@ -222,6 +228,7 @@ describe("runRetryWorker", () => {
     mockDeletePendingRawEmailMeta.mockResolvedValue(undefined);
     mockDeleteFile.mockResolvedValue(undefined);
     mockDiscardPendingRawEmail.mockResolvedValue(undefined);
+    mockSetCrashCount.mockResolvedValue(true);
     // Default: the first attempt already prepared the attachments.
     mockReadPreparation.mockResolvedValue({ prepared: true });
     mockMarkPrepared.mockResolvedValue(undefined);
@@ -434,6 +441,7 @@ describe("runRetryWorker", () => {
     expect(mockSendTelegramPhotos).toHaveBeenCalledWith(
       fakeApi,
       expect.objectContaining({ chatId: -777n }),
+      expect.any(WaitBudget),
     );
     expect(mockInsertAttempt).toHaveBeenCalledWith(
       fakeDb,
@@ -453,6 +461,7 @@ describe("runRetryWorker", () => {
     expect(mockSendTelegramMessage).toHaveBeenCalledWith(
       fakeApi,
       expect.objectContaining({ chatId: -200n, threadId: 9n }),
+      expect.any(WaitBudget),
     );
     expect(mockInsertAttempt).toHaveBeenCalledWith(
       fakeDb,
@@ -550,6 +559,27 @@ describe("runRetryWorker", () => {
     expect(mockResetLog).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["an active", "active"],
+    ["a paused", "paused"],
+  ])(
+    "closes and refunds a log of %s alias whose raw email cannot be parsed",
+    async (_n, status) => {
+      mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
+      mockFindAliasById.mockResolvedValue({ ...fakeAlias, status });
+      mockReadRawEmail.mockResolvedValue(
+        Buffer.concat([RAW_EMAIL, Buffer.from("\r\n".repeat(500_001))]),
+      );
+
+      await runRetryWorker(fakeDb, fakeApi, { settings });
+
+      expect(mockCloseLog).toHaveBeenCalledExactlyOnceWith(fakeDb, fakeLog.id);
+      expect(mockRefundAcceptedEmail).toHaveBeenCalledOnce();
+      expect(mockResetLog).not.toHaveBeenCalled();
+      expect(mockSendTelegramMessage).not.toHaveBeenCalled();
+    },
+  );
+
   it("stores the parsed attachments when the first attempt never prepared them", async () => {
     // Deferred over the in-flight cap: the log is still unprepared.
     mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
@@ -602,6 +632,7 @@ describe("runRetryWorker", () => {
       expect.objectContaining({
         photos: [expect.objectContaining({ filename: "photo.png", storagePath })],
       }),
+      expect.any(WaitBudget),
     );
     expect(mockSettleLog).toHaveBeenCalledWith(fakeDb, fakeLog.id, "delivered");
   });
@@ -980,6 +1011,7 @@ describe("runRetryWorker", () => {
       expect.objectContaining({
         photos: [expect.objectContaining({ id: "att-img", filename: "photo.png" })],
       }),
+      expect.any(WaitBudget),
     );
 
     // Failed inline photo triggers a fallback /dl/ link message.
@@ -1026,7 +1058,7 @@ describe("runRetryWorker", () => {
         rawEmailWrappedDek: null,
         rawEmailKekKeyId: null,
         correlationId: "req-1",
-        createdAt: "2026-01-01T00:00:00.000Z",
+        createdAt: minutesAgo(10),
       },
     ]);
 
@@ -1068,7 +1100,7 @@ describe("runRetryWorker", () => {
         rawEmailWrappedDek: null,
         rawEmailKekKeyId: null,
         correlationId: "req-1",
-        createdAt: "2026-01-01T00:00:00.000Z",
+        createdAt: minutesAgo(10),
       },
     ]);
     mockQueueInboundEmail.mockResolvedValue({
@@ -1146,7 +1178,7 @@ describe("runRetryWorker", () => {
         rawEmailEncryptionMode: "none",
         rawEmailWrappedDek: null,
         rawEmailKekKeyId: null,
-        createdAt: "2026-01-01T00:00:00.000Z",
+        createdAt: minutesAgo(10),
       },
     ]);
     mockFindDeliveryLogByRawEmailPath.mockResolvedValue({ id: "existing-log" });
@@ -1170,7 +1202,7 @@ describe("runRetryWorker", () => {
         rawEmailEncryptionMode: "none",
         rawEmailWrappedDek: null,
         rawEmailKekKeyId: null,
-        createdAt: "2026-01-01T00:00:00.000Z",
+        createdAt: minutesAgo(10),
       },
     ]);
     mockQueueInboundEmail.mockResolvedValue({
@@ -1234,7 +1266,7 @@ describe("runRetryWorker", () => {
           rawEmailEncryptionMode: "none",
           rawEmailWrappedDek: null,
           rawEmailKekKeyId: null,
-          createdAt: "2026-01-01T00:00:00.000Z",
+          createdAt: minutesAgo(10),
         },
       ]);
       mockQueueInboundEmail.mockResolvedValue({
@@ -1252,6 +1284,179 @@ describe("runRetryWorker", () => {
       expect(mockDeliverQueuedEmail).not.toHaveBeenCalled();
     },
   );
+
+  describe("protection against a crash loop and stale mail", () => {
+    const pendingMeta = (overrides: Record<string, unknown> = {}) => ({
+      rawEmailPath: fakeLog.rawEmailPath,
+      localPart: "alerts",
+      recipientDomain: "mail.example.com",
+      envelopeFrom: "sender@example.com",
+      rawEmailEncryptionMode: "none",
+      rawEmailWrappedDek: null,
+      rawEmailKekKeyId: null,
+      correlationId: "req-1",
+      createdAt: minutesAgo(10),
+      ...overrides,
+    });
+
+    async function recover(meta: Record<string, unknown>): Promise<void> {
+      mockFindFailedLogs.mockResolvedValue([]);
+      mockListPendingRawEmails.mockResolvedValue([meta]);
+      await runRetryWorker(fakeDb, fakeApi, { settings, rawEmailDir: "/data/rawemails" });
+    }
+
+    async function lost(stage: string): Promise<number> {
+      const metric = await metricsRegistry
+        .getSingleMetric("email_to_telegram_deliveries_lost_total")
+        ?.get();
+      return metric?.values.find((v) => v.labels["stage"] === stage)?.value ?? NaN;
+    }
+
+    beforeEach(() => {
+      resetMetricsForTests();
+    });
+
+    it("stores the raised count before the mail is parsed", async () => {
+      await recover(pendingMeta({ crashCount: 1 }));
+
+      expect(mockSetCrashCount.mock.calls).toEqual([[fakeLog.rawEmailPath, 2]]);
+      expect(mockSetCrashCount.mock.invocationCallOrder[0]).toBeLessThan(
+        mockQueueInboundEmail.mock.invocationCallOrder[0],
+      );
+      // Queued: the count leaves with the metadata.
+      expect(mockDeletePendingRawEmailMeta).toHaveBeenCalledWith(fakeLog.rawEmailPath);
+    });
+
+    it("still tries a mail that crashed twice", async () => {
+      await recover(pendingMeta({ crashCount: 2 }));
+      expect(mockQueueInboundEmail).toHaveBeenCalledOnce();
+      expect(await lost("recovery_crash")).toBe(0);
+    });
+
+    it("discards a mail that crashed three times, unread, and counts it as lost", async () => {
+      await recover(pendingMeta({ crashCount: 3 }));
+
+      expect(mockReadRawEmail).not.toHaveBeenCalled();
+      expect(mockQueueInboundEmail).not.toHaveBeenCalled();
+      expect(mockDiscardPendingRawEmail).toHaveBeenCalledExactlyOnceWith(fakeLog.rawEmailPath);
+      expect(await lost("recovery_crash")).toBe(1);
+      expect(await lost("recovery_expired")).toBe(0);
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        expect.objectContaining({ rawEmailPath: fakeLog.rawEmailPath, stage: "recovery_crash" }),
+        "retry worker: giving up on pending raw email",
+      );
+    });
+
+    it("gives up on a mail whose processing kills the process three runs in a row", async () => {
+      // The sidecar as it survives each restart; a run that never returns
+      // stands for the crash.
+      let crashCount = 0;
+      mockSetCrashCount.mockImplementation((_path: string, count: number) => {
+        crashCount = count;
+        return Promise.resolve(true);
+      });
+      mockQueueInboundEmail.mockImplementation(() => new Promise(() => {}));
+
+      for (let run = 1; run <= 3; run++) {
+        void recover(pendingMeta({ crashCount }));
+        await vi.waitFor(() => expect(mockQueueInboundEmail).toHaveBeenCalledTimes(run));
+        expect(crashCount).toBe(run);
+      }
+      await recover(pendingMeta({ crashCount }));
+
+      expect(mockQueueInboundEmail).toHaveBeenCalledTimes(3);
+      expect(mockDiscardPendingRawEmail).toHaveBeenCalledOnce();
+      expect(await lost("recovery_crash")).toBe(1);
+    });
+
+    it("resets the count when the mail is kept for later", async () => {
+      mockQueueInboundEmail.mockResolvedValue({
+        queued: false,
+        result: { ok: false, reason: "rate_limited" },
+      });
+      await recover(pendingMeta({ crashCount: 2 }));
+      expect(mockSetCrashCount.mock.calls.map((call) => call[1] as number)).toEqual([3, 0]);
+    });
+
+    it("resets the count when queueing throws: that is not a crash", async () => {
+      mockQueueInboundEmail.mockRejectedValue(new Error("db down"));
+      await recover(pendingMeta());
+      expect(mockSetCrashCount.mock.calls.map((call) => call[1] as number)).toEqual([1, 0]);
+      expect(mockDiscardPendingRawEmail).not.toHaveBeenCalled();
+    });
+
+    it("leaves a mail alone whose metadata went away since the scan", async () => {
+      mockSetCrashCount.mockResolvedValue(false);
+      await recover(pendingMeta());
+      expect(mockQueueInboundEmail).not.toHaveBeenCalled();
+      expect(mockDeletePendingRawEmailMeta).not.toHaveBeenCalled();
+    });
+
+    it("discards a mail older than rawEmailTtlHours and counts it as lost", async () => {
+      await recover(pendingMeta({ createdAt: minutesAgo(24 * 60 + 1) }));
+
+      expect(mockReadRawEmail).not.toHaveBeenCalled();
+      expect(mockQueueInboundEmail).not.toHaveBeenCalled();
+      expect(mockDiscardPendingRawEmail).toHaveBeenCalledExactlyOnceWith(fakeLog.rawEmailPath);
+      expect(await lost("recovery_expired")).toBe(1);
+      expect(await lost("recovery_crash")).toBe(0);
+    });
+
+    it("still recovers a mail just inside rawEmailTtlHours", async () => {
+      await recover(pendingMeta({ createdAt: minutesAgo(24 * 60 - 1) }));
+      expect(mockQueueInboundEmail).toHaveBeenCalledOnce();
+      expect(await lost("recovery_expired")).toBe(0);
+    });
+
+    it.each([
+      ["unreadable", "not a date"],
+      ["empty", ""],
+      ["missing", undefined],
+    ])("does not treat a mail with an %s timestamp as expired", async (_name, createdAt) => {
+      await recover(pendingMeta({ createdAt }));
+      expect(mockQueueInboundEmail).toHaveBeenCalledOnce();
+      expect(mockDiscardPendingRawEmail).not.toHaveBeenCalled();
+      expect(await lost("recovery_expired")).toBe(0);
+    });
+
+    it.each([
+      ["crashed too often", { crashCount: 3 }],
+      ["expired", { createdAt: minutesAgo(48 * 60) }],
+    ])("keeps the file of a %s mail that a delivery log owns", async (_name, overrides) => {
+      mockFindDeliveryLogByRawEmailPath.mockResolvedValue({ id: "existing-log" });
+      await recover(pendingMeta(overrides));
+      expect(mockDeletePendingRawEmailMeta).toHaveBeenCalledWith(fakeLog.rawEmailPath);
+      expect(mockDiscardPendingRawEmail).not.toHaveBeenCalled();
+      expect(await lost("recovery_crash")).toBe(0);
+      expect(await lost("recovery_expired")).toBe(0);
+    });
+
+    it("goes on with the next mail when a given-up file cannot be deleted", async () => {
+      mockFindFailedLogs.mockResolvedValue([]);
+      mockListPendingRawEmails.mockResolvedValue([
+        pendingMeta({ rawEmailPath: "/raw/a.eml", crashCount: 3 }),
+        pendingMeta({ rawEmailPath: "/raw/b.eml" }),
+      ]);
+      mockDiscardPendingRawEmail.mockRejectedValue(new Error("EBUSY"));
+
+      await runRetryWorker(fakeDb, fakeApi, { settings, rawEmailDir: "/data/rawemails" });
+
+      expect(mockQueueInboundEmail).toHaveBeenCalledExactlyOnceWith(
+        fakeDb,
+        expect.objectContaining({ rawEmailPath: "/raw/b.eml" }),
+      );
+    });
+
+    it("discards a mail the parser refuses", async () => {
+      mockQueueInboundEmail.mockResolvedValue({
+        queued: false,
+        result: { ok: false, reason: "message_unparseable" },
+      });
+      await recover(pendingMeta());
+      expect(mockDiscardPendingRawEmail).toHaveBeenCalledExactlyOnceWith(fakeLog.rawEmailPath);
+      expect(mockSetCrashCount).toHaveBeenCalledOnce();
+    });
+  });
 });
 
 describe("retry runs at shutdown", () => {
@@ -1274,7 +1479,7 @@ describe("retry runs at shutdown", () => {
     rawEmailWrappedDek: null,
     rawEmailKekKeyId: null,
     correlationId: "req-1",
-    createdAt: "2026-01-01T00:00:00.000Z",
+    createdAt: minutesAgo(10),
   });
 
   /** The shutdown wired as src/index.ts wires it, around a retry runner. */
@@ -1311,6 +1516,7 @@ describe("retry runs at shutdown", () => {
     mockReadRawEmail.mockResolvedValue(RAW_EMAIL);
     mockListAttachments.mockResolvedValue([]);
     mockListPendingRawEmails.mockResolvedValue([]);
+    mockSetCrashCount.mockResolvedValue(true);
     mockPipelineTrackerIsActive.mockReturnValue(false);
     mockPipelineTrackerRunFor.mockImplementation(async (_key: string, fn: () => Promise<unknown>) =>
       fn(),

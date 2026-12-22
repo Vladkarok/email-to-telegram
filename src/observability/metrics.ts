@@ -29,10 +29,18 @@ type Db = NodePgDatabase<typeof schema>;
 export type InboundPreflightResult = "accepted" | "rejected" | "deferred";
 export type DeliveryPath = "initial" | "retry";
 /**
- * Where a delivery log was closed as permanently_failed: the first attempt
- * (blocked or deleted chat), the retry worker, or raw-email expiry cleanup.
+ * Where a mail was given up on. A delivery log closed as permanently_failed:
+ * the first attempt (blocked or deleted chat), the retry worker, or raw-email
+ * expiry cleanup. A stored mail that never got a delivery log, dropped by raw
+ * recovery: it was older than the raw-email TTL, or its processing crashed the
+ * process too often.
  */
-export type DeliveryLostStage = "initial" | "retry" | "cleanup";
+export type DeliveryLostStage =
+  | "initial"
+  | "retry"
+  | "cleanup"
+  | "recovery_expired"
+  | "recovery_crash";
 /** Where the bounce that triggered a first-bounce notice was decided. */
 export type ActivationNoticeStage = "raw" | "preflight";
 /**
@@ -149,8 +157,15 @@ const deliveriesDeferredTotal = new Counter({
 
 const deliveriesLostTotal = new Counter({
   name: "email_to_telegram_deliveries_lost_total",
-  help: "Delivery logs closed as permanently_failed (the user never got the mail), by stage: initial = first attempt, retry = retry worker, cleanup = raw email expired before a delivery succeeded.",
+  help: "Mails given up on (the user never got them), by stage: initial = first attempt, retry = retry worker, cleanup = raw email expired before a delivery succeeded; for stored mail that never got a delivery log: recovery_expired = older than the raw email TTL, recovery_crash = its processing crashed the process too often.",
   labelNames: ["stage"] as const,
+  registers: [metricsRegistry],
+});
+
+const attachmentsLostTotal = new Counter({
+  name: "email_to_telegram_attachments_lost_total",
+  help: "Image attachments of a delivered mail that reached the chat neither as a photo nor as a download link, by path (initial, retry). The text was delivered, so the mail is not in email_to_telegram_deliveries_lost_total and is not retried.",
+  labelNames: ["path"] as const,
   registers: [metricsRegistry],
 });
 
@@ -383,6 +398,10 @@ const RAW_REASONS: Record<"accepted" | "rejected", readonly string[]> = {
     "alias_not_found",
     "hosted_blocklist",
     ...INBOUND_LIMIT_REASONS,
+    "message_unparseable",
+    "message_parse_timeout",
+    "too_many_uploads",
+    "upload_stalled",
     "duplicate",
     "rate_limited",
     "sender_not_allowed",
@@ -444,7 +463,13 @@ const ACTIVATION_NUDGE_RULES = ["none", "some"] as const;
 export type ActivationNudgeRules = (typeof ACTIVATION_NUDGE_RULES)[number];
 const SENDER_INTENT_STEPS = ["picked", "saved"] as const;
 export type SenderIntentStep = (typeof SENDER_INTENT_STEPS)[number];
-const DELIVERY_LOST_STAGES: readonly DeliveryLostStage[] = ["initial", "retry", "cleanup"];
+const DELIVERY_LOST_STAGES = Object.keys({
+  initial: true,
+  retry: true,
+  cleanup: true,
+  recovery_expired: true,
+  recovery_crash: true,
+} satisfies Record<DeliveryLostStage, true>);
 const BOT_UPDATE_SKIP_REASONS: readonly BotUpdateSkipReason[] = ["stale"];
 
 function initializeSeries(): void {
@@ -465,7 +490,10 @@ function initializeSeries(): void {
   for (const result of ["success", "fallback", "disabled"]) richMessagesTotal.inc({ result }, 0);
   for (const reason of RICH_INELIGIBLE_REASONS) richIneligibleTotal.inc({ reason }, 0);
   for (const reason of INBOUND_LIMIT_REASONS) quotaRejectionsTotal.inc({ reason }, 0);
-  for (const path of DELIVERY_PATHS) deliveryLatencySeconds.zero({ path });
+  for (const path of DELIVERY_PATHS) {
+    deliveryLatencySeconds.zero({ path });
+    attachmentsLostTotal.inc({ path }, 0);
+  }
   for (const stage of DELIVERY_LOST_STAGES) deliveriesLostTotal.inc({ stage }, 0);
   for (const plan of PLAN_CODES) manualPlanGrantsTotal.inc({ plan }, 0);
   for (const stage of ACTIVATION_NOTICE_STAGES) {
@@ -522,9 +550,13 @@ export function recordDeliveryDeferred(): void {
   deliveriesDeferredTotal.inc();
 }
 
-/** Call only after the permanently_failed status write has succeeded. */
+/** For a delivery log, call only after the permanently_failed status write has succeeded. */
 export function recordDeliveryLost(stage: DeliveryLostStage): void {
   deliveriesLostTotal.inc({ stage });
+}
+
+export function recordAttachmentsLost(path: DeliveryPath, count: number): void {
+  attachmentsLostTotal.inc({ path }, count);
 }
 
 /**

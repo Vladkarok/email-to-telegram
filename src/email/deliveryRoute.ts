@@ -18,6 +18,8 @@ import type { Db } from "./pipeline/types.js";
 export interface DeliveryRoute {
   chatId: bigint;
   threadId: bigint | null;
+  /** The alias's routing version at the read: the CAS token of a dead-route pause. */
+  routingVersion: number;
 }
 
 export type AttemptRouteResult =
@@ -38,6 +40,10 @@ export async function readAttemptRoute(db: Db, aliasId: string): Promise<Attempt
   return {
     ok: true,
     alias,
-    route: { chatId: alias.chatId, threadId: alias.messageThreadId ?? null },
+    route: {
+      chatId: alias.chatId,
+      threadId: alias.messageThreadId ?? null,
+      routingVersion: alias.routingVersion,
+    },
   };
 }

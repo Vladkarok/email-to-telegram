@@ -3,6 +3,8 @@ import { GrammyError } from "grammy";
 import {
   classifyTelegramError,
   describeSendError,
+  isChatGoneFailure,
+  isDeletedTopicFailure,
   retryDispositionForError,
   UNCOUNTED_RETRY_ERROR_CLASSES,
 } from "../../../src/telegram/errorClassifier.js";
@@ -83,6 +85,7 @@ describe("describeSendError", () => {
       description: "Bad Request: group chat was upgraded to a supergroup chat",
       transient: false,
       migrateToChatId: -1002222333444n,
+      retryAfter: null,
     });
   });
 
@@ -95,7 +98,25 @@ describe("describeSendError", () => {
       description: "Too Many Requests: retry after 14",
       transient: true,
       migrateToChatId: null,
+      retryAfter: 14,
     });
+  });
+
+  it.each([
+    ["the parameter over the text", { retry_after: 30 }, "Too Many Requests: retry after 14", 30],
+    ["the text when the parameter is missing", {}, "Too Many Requests: retry after 14", 14],
+    ["nothing when Telegram names no wait", {}, "Too Many Requests", null],
+  ])("reads retryAfter from %s", (_name, parameters, description, expected) => {
+    expect(describeSendError(makeGrammyError(429, description, parameters)).retryAfter).toBe(
+      expected,
+    );
+  });
+
+  it("reads retryAfter only from a 429", () => {
+    const failure = describeSendError(
+      makeGrammyError(500, "Internal Server Error: retry after 14", { retry_after: 14 }),
+    );
+    expect(failure.retryAfter).toBeNull();
   });
 
   it("marks permanent Bot API failures as non-transient", () => {
@@ -111,13 +132,54 @@ describe("describeSendError", () => {
       description: "sendMessage timed out",
       transient: true,
       migrateToChatId: null,
+      retryAfter: null,
     });
     expect(describeSendError(new Error("something inexplicable"))).toEqual({
       code: null,
       description: "something inexplicable",
       transient: false,
       migrateToChatId: null,
+      retryAfter: null,
     });
+  });
+});
+
+describe("isDeletedTopicFailure", () => {
+  it("is true for the Bot API's answer to a deleted topic, which keeps the chat_not_found class", () => {
+    const failure = describeSendError(
+      makeGrammyError(400, "Bad Request: message thread not found"),
+    );
+    expect(isDeletedTopicFailure(failure)).toBe(true);
+    expect(isChatGoneFailure(failure)).toBe(false);
+    expect(classifyTelegramError(failure)).toBe("chat_not_found");
+    expect(retryDispositionForError(failure)).toBe("fail_permanently");
+  });
+
+  it.each([
+    ["a chat that is gone", makeGrammyError(400, "Bad Request: chat not found")],
+    ["a closed topic", makeGrammyError(400, "Bad Request: TOPIC_CLOSED")],
+    ["a transport error quoting it", new Error("proxy: message thread not found")],
+  ])("is false for %s", (_name, err) => {
+    expect(isDeletedTopicFailure(describeSendError(err))).toBe(false);
+  });
+});
+
+describe("isChatGoneFailure", () => {
+  it.each([
+    [400, "Bad Request: chat not found"],
+    [403, "Forbidden: bot was kicked from the supergroup chat"],
+    [403, "Forbidden: bot is not a member of the channel chat"],
+    [403, "Forbidden: the group chat was deleted"],
+  ])("is true for %i %s", (code, description) => {
+    expect(isChatGoneFailure(describeSendError(makeGrammyError(code, description)))).toBe(true);
+  });
+
+  it.each([
+    ["the bot blocked in a DM", makeGrammyError(403, "Forbidden: bot was blocked by the user")],
+    ["missing rights", makeGrammyError(403, "Forbidden: not enough rights to send text messages")],
+    ["a transport error quoting it", new Error("proxy: chat not found")],
+  ])("is false for %s", (_name, err) => {
+    expect(isChatGoneFailure(describeSendError(err))).toBe(false);
   });
 });
 

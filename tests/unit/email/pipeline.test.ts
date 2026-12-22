@@ -6,6 +6,7 @@ import {
 } from "../../../src/email/pipeline.js";
 import { processInboundEmail } from "../../helpers/processInboundEmail.js";
 import { insertDeliveryAttempt } from "../../../src/db/repos/deliveryAttempts.js";
+import { WaitBudget } from "../../../src/telegram/waitBudget.js";
 import { getPlanDefinition } from "../../../src/billing/plans.js";
 import { metricsRegistry, resetMetricsForTests } from "../../../src/observability/metrics.js";
 import { readFileSync } from "fs";
@@ -764,6 +765,7 @@ describe("deliverQueuedEmail", () => {
     expect(mockSendTelegram).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ chatId: 999n, threadId: 7n }),
+      expect.any(WaitBudget),
     );
     expect(vi.mocked(insertDeliveryAttempt)).toHaveBeenCalledWith(
       expect.anything(),

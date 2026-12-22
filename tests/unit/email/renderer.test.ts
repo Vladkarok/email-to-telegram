@@ -273,17 +273,17 @@ describe("renderEmail", () => {
       );
     const body = (htmlBody: string) => render(htmlBody).text.split("\n\n").slice(1).join("\n\n");
 
-    it("removes the quoted reply and the signature, as it does for a text part", () => {
+    it("removes trailing quoted replies while keeping inline quotes and bare dashes", () => {
       expect(body("<p>Yes</p><blockquote>Shall we?<br>Bob</blockquote><p>See you</p>")).toBe(
-        "Yes\n\n\nSee you",
+        "Yes\n\n> Shall we?\n> Bob\n\nSee you",
       );
       expect(
         body(
           '<div>Yes</div><div>On Monday Bob &lt;<a href="mailto:bob@example.com">bob@example.com</a>&gt; wrote:<br>' +
             "</div><blockquote>Shall we?</blockquote>",
         ),
-      ).toBe("Yes");
-      expect(body("<div>Yes<br>-- <br>Alice</div>")).toBe("Yes");
+      ).toBe("Yes\n\n[… 1 quoted line hidden]");
+      expect(body("<div>Yes<br>-- <br>Alice</div>")).toBe("Yes\n--\nAlice");
     });
 
     it("keeps mail that is only a quote", () => {

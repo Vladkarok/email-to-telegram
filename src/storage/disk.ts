@@ -41,6 +41,11 @@ export interface PendingRawEmailMeta {
    * admits (or charges) it again.
    */
   discardOnly?: true;
+  /**
+   * How many times in a row recovery started on this mail and never got to an
+   * outcome, because the process crashed or was killed. Absent means none.
+   */
+  crashCount?: number;
 }
 
 function pendingRawEmailMetaPath(rawEmailPath: string): string {
@@ -241,8 +246,30 @@ export async function overwritePendingRawEmailMeta(data: PendingRawEmailMeta): P
       correlationId: data.correlationId,
       createdAt: data.createdAt,
       ...(data.discardOnly === true ? { discardOnly: true } : {}),
+      ...(data.crashCount ? { crashCount: data.crashCount } : {}),
     }),
   );
+}
+
+/**
+ * Stores `crashCount` in the metadata as it is on disk now, so a concurrent
+ * key rotation is not undone. Resolves false when the metadata is gone (its
+ * live request finished) and never brings it back.
+ */
+export async function setPendingRawEmailCrashCount(
+  rawEmailPath: string,
+  crashCount: number,
+): Promise<boolean> {
+  let raw: string;
+  try {
+    raw = await readFile(pendingRawEmailMetaPath(rawEmailPath), "utf-8");
+  } catch (err: unknown) {
+    if (isMissingFileError(err)) return false;
+    throw err;
+  }
+  const meta = JSON.parse(raw) as PendingRawEmailMeta;
+  await overwritePendingRawEmailMeta({ ...meta, crashCount });
+  return true;
 }
 
 export async function deletePendingRawEmailMeta(rawEmailPath: string): Promise<void> {

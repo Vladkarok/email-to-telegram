@@ -5,7 +5,9 @@ import { deliverQueuedEmail } from "./pipeline.js";
 import { queueInboundEmail, rejectionPolicy } from "./inboundAdmission/index.js";
 import { refundAcceptedEmail } from "../billing/usageRefund.js";
 import { notifyApproachingMonthlyLimit } from "../billing/quotaNotifier.js";
+import { UnparseableEmailError } from "./mailParsing.js";
 import { parseEmail } from "./parser.js";
+import type { ParsedEmail } from "./types.js";
 import { cleanEmailBody } from "./cleaner.js";
 import type { DeliverySettings } from "./deliverySettings.js";
 import { closeUnpreparedDeliveryLog, prepareDeliveryAttachments } from "./deliveryAttachments.js";
@@ -31,7 +33,9 @@ import {
   listPendingRawEmails,
   deletePendingRawEmailMeta,
   discardPendingRawEmail,
+  setPendingRawEmailCrashCount,
   isMissingFileError,
+  type PendingRawEmailMeta,
 } from "../storage/disk.js";
 import { getLogger } from "../utils/logger.js";
 import { parseStorageEncryptionMode } from "../security/encryption.js";
@@ -60,6 +64,9 @@ const PROCESSING_STALE_MS = 10 * 60 * 1000;
 // committing its delivery log; recovering it then races the live request, and
 // the loser's duplicate branch deletes the raw file the winner points to.
 const PENDING_RAW_MIN_AGE_MS = 2 * 60 * 1000;
+// A pending raw email whose processing took the process down this often is
+// given up on, so one mail cannot keep the service in a crash loop.
+const MAX_PENDING_RAW_CRASHES = 3;
 
 export interface RetryWorkerOptions {
   settings: DeliverySettings;
@@ -181,6 +188,8 @@ async function recoverPendingRawEmails(
   const log = getLogger();
   const pendingRawEmails = await listPendingRawEmails(opts.rawEmailDir);
 
+  const maxAgeMs = opts.settings.rawEmailTtlHours * 60 * 60 * 1000;
+
   for (const pendingEmail of pendingRawEmails) {
     if (opts.shouldStop()) {
       log.info("retry worker: stopping before the next pending raw email");
@@ -197,13 +206,25 @@ async function recoverPendingRawEmails(
       });
       continue;
     }
-    // An unreadable timestamp counts as old, so such mail is never stranded.
-    const createdAtMs = Date.parse(pendingEmail.createdAt);
-    if (Date.now() - createdAtMs < PENDING_RAW_MIN_AGE_MS) continue;
+    // A missing or unreadable timestamp gives NaN, which fails both age checks:
+    // such mail is recovered now and never expires unread.
+    const ageMs = Date.now() - Date.parse(pendingEmail.createdAt);
+    if (ageMs < PENDING_RAW_MIN_AGE_MS) continue;
     try {
       const existingLog = await findDeliveryLogByRawEmailPath(db, pendingEmail.rawEmailPath);
       if (existingLog) {
         await deletePendingRawEmailMeta(pendingEmail.rawEmailPath);
+        continue;
+      }
+
+      // Only now that no delivery log owns the file may it be given up on.
+      const crashCount = pendingEmail.crashCount ?? 0;
+      if (crashCount >= MAX_PENDING_RAW_CRASHES) {
+        await giveUpPendingRawEmail(pendingEmail, "recovery_crash");
+        continue;
+      }
+      if (ageMs > maxAgeMs) {
+        await giveUpPendingRawEmail(pendingEmail, "recovery_expired");
         continue;
       }
 
@@ -228,6 +249,12 @@ async function recoverPendingRawEmails(
         log.info("retry worker: stopping before queueing a pending raw email");
         return;
       }
+      // Counted before the mail is parsed and taken back after any outcome, a
+      // thrown error included: what stays is what killed the process.
+      if (!(await setPendingRawEmailCrashCount(pendingEmail.rawEmailPath, crashCount + 1))) {
+        // Its live request finished after the scan.
+        continue;
+      }
       const queued = await queueInboundEmail(db, {
         rawEmail,
         rawEmailPath: pendingEmail.rawEmailPath,
@@ -244,6 +271,9 @@ async function recoverPendingRawEmails(
           kekKeyId: pendingEmail.rawEmailKekKeyId ?? null,
           encryptedAt: null,
         },
+      }).catch(async (err: unknown) => {
+        await resetCrashCount(pendingEmail);
+        throw err;
       });
 
       if (!queued.queued) {
@@ -261,6 +291,7 @@ async function recoverPendingRawEmails(
             { rawEmailPath: pendingEmail.rawEmailPath, reason: queued.result.reason },
             "retry worker: keeping pending raw email for a later retry",
           );
+          await resetCrashCount(pendingEmail);
         }
         continue;
       }
@@ -291,6 +322,33 @@ async function recoverPendingRawEmails(
       );
     }
   }
+}
+
+/** Best effort: a count left behind only brings giving up on the mail closer. */
+async function resetCrashCount({ rawEmailPath }: PendingRawEmailMeta): Promise<void> {
+  await setPendingRawEmailCrashCount(rawEmailPath, 0).catch((err: unknown) => {
+    getLogger().warn({ err, rawEmailPath }, "retry worker: failed to reset the crash count");
+  });
+}
+
+/**
+ * Deletes a pending raw email that will never be queued and counts it as lost.
+ * It never had a delivery log, so there is no quota charge to refund. A failed
+ * delete leaves a discard-only record: counted here, and only deleted later.
+ */
+async function giveUpPendingRawEmail(
+  { rawEmailPath, correlationId, createdAt }: PendingRawEmailMeta,
+  stage: "recovery_crash" | "recovery_expired",
+): Promise<void> {
+  const log = getLogger();
+  log.error(
+    { rawEmailPath, correlationId, createdAt, stage },
+    "retry worker: giving up on pending raw email",
+  );
+  recordDeliveryLost(stage);
+  await discardPendingRawEmail(rawEmailPath).catch((err: unknown) => {
+    log.warn({ err, rawEmailPath }, "retry worker: failed to delete given-up raw email");
+  });
 }
 
 async function retryDelivery(
@@ -386,7 +444,16 @@ async function retryDelivery(
     return;
   }
 
-  const parsed = await parseEmail(rawEmail, rawEmail.length);
+  let parsed: ParsedEmail;
+  try {
+    parsed = await parseEmail(rawEmail, rawEmail.length);
+  } catch (err: unknown) {
+    // Accepted before the parser refused such mail; no later retry can differ.
+    if (!(err instanceof UnparseableEmailError)) throw err;
+    log.error({ err, deliveryLogId: deliveryLog.id }, "retry worker: raw email unparseable");
+    await closePermanentlyFailed();
+    return;
+  }
   const privacyMode = alias.privacyModeEnabled ?? false;
 
   // Stores the attachments if the first attempt never did (it was deferred
@@ -487,8 +554,8 @@ async function retryDelivery(
 
 /**
  * Atomically closes an unprepared log whose alias is unavailable and releases
- * its reserved attachment storage. Only a missing raw file (`ENOENT`) falls
- * back to closing without releasing; transient read or DB errors propagate so
+ * its reserved attachment storage. Only a missing (`ENOENT`) or unparseable raw
+ * file falls back to closing without releasing; transient read or DB errors propagate so
  * the retry worker leaves the log retryable instead of leaking bytes.
  */
 async function closeUnavailableUnpreparedLog(
@@ -517,7 +584,13 @@ async function closeUnavailableUnpreparedLog(
     if (isMissingFileError(err)) return { handled: false, closed: false };
     throw err;
   }
-  const parsed = await parseEmail(rawEmail, rawEmail.length);
+  let parsed: ParsedEmail;
+  try {
+    parsed = await parseEmail(rawEmail, rawEmail.length);
+  } catch (err: unknown) {
+    if (err instanceof UnparseableEmailError) return { handled: false, closed: false };
+    throw err;
+  }
   if (parsed.attachments.length === 0) return { handled: false, closed: false };
   return closeUnpreparedDeliveryLog(db, {
     log: getLogger(),

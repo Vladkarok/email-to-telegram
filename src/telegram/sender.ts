@@ -14,6 +14,7 @@ import {
   describeSendError,
   type TelegramSendFailure,
 } from "./errorClassifier.js";
+import { floodWaitMs, WaitBudget } from "./waitBudget.js";
 
 const RETRY_DELAYS_MS = [1000, 2000, 4000];
 const MEDIA_GROUP_MAX = 10;
@@ -73,12 +74,17 @@ export interface SendPhotosResult<T extends PhotoItem = PhotoItem> {
   failure?: TelegramSendFailure;
 }
 
-export async function sendTelegramMessage(api: Api, opts: SendOptions): Promise<SendResult> {
+/** `waitBudget` is shared by every send of one delivery attempt; alone, a send has its own. */
+export async function sendTelegramMessage(
+  api: Api,
+  opts: SendOptions,
+  waitBudget: WaitBudget = new WaitBudget(),
+): Promise<SendResult> {
   if (opts.richHtml) {
     if (opts.richMessagesEnabled === false || richMessageMethodUnavailable) {
       recordRichMessage("disabled");
     } else {
-      const richAttempt = await sendRichTelegramMessage(api, opts);
+      const richAttempt = await sendRichTelegramMessage(api, opts, waitBudget);
       const richResult = richAttempt.result;
       if (richResult.ok) {
         recordRichMessage("success");
@@ -101,7 +107,7 @@ export async function sendTelegramMessage(api: Api, opts: SendOptions): Promise<
     }
   }
 
-  const classicResult = await sendClassicTelegramMessage(api, opts);
+  const classicResult = await sendClassicTelegramMessage(api, opts, waitBudget);
   // Only a classic send that never had a rich payload while rich sending was
   // on; a fallback has richHtml and is counted as a rich outcome instead.
   const richAvailable = opts.richMessagesEnabled !== false && !richMessageMethodUnavailable;
@@ -111,7 +117,11 @@ export async function sendTelegramMessage(api: Api, opts: SendOptions): Promise<
   return classicResult;
 }
 
-async function sendClassicTelegramMessage(api: Api, opts: SendOptions): Promise<SendResult> {
+async function sendClassicTelegramMessage(
+  api: Api,
+  opts: SendOptions,
+  waitBudget: WaitBudget,
+): Promise<SendResult> {
   const other: {
     parse_mode?: ParseMode;
     message_thread_id?: number;
@@ -131,11 +141,16 @@ async function sendClassicTelegramMessage(api: Api, opts: SendOptions): Promise<
     opts,
     () => api.sendMessage(Number(opts.chatId), opts.text, other),
     "sendMessage timed out",
+    waitBudget,
   );
   return outcome.result;
 }
 
-async function sendRichTelegramMessage(api: Api, opts: SendOptions): Promise<RetryOutcome> {
+async function sendRichTelegramMessage(
+  api: Api,
+  opts: SendOptions,
+  waitBudget: WaitBudget,
+): Promise<RetryOutcome> {
   const other: { message_thread_id?: number } = {};
   if (opts.threadId !== null) other.message_thread_id = Number(opts.threadId);
 
@@ -149,6 +164,7 @@ async function sendRichTelegramMessage(api: Api, opts: SendOptions): Promise<Ret
         other,
       ),
     "sendRichMessage timed out",
+    waitBudget,
   );
 }
 
@@ -157,6 +173,7 @@ async function sendWithRetries(
   opts: SendOptions,
   send: () => Promise<{ message_id: number }>,
   timeoutMessage: string,
+  waitBudget: WaitBudget,
 ): Promise<RetryOutcome> {
   let lastFailure: TelegramSendFailure | null = null;
   let attempts = 0;
@@ -178,7 +195,12 @@ async function sendWithRetries(
       if (lastFailure.migrateToChatId !== null) break;
       if (lastFailure.code !== null && !lastFailure.transient) break;
       if (attempt < RETRY_DELAYS_MS.length - 1) {
-        await sleep(RETRY_DELAYS_MS[attempt] ?? 1000);
+        // A flood wait longer than the budget ends the attempt here; the retry
+        // worker sends the mail once Telegram allows it.
+        const waited = await waitBudget.wait(
+          floodWaitMs(lastFailure, RETRY_DELAYS_MS[attempt] ?? 1000),
+        );
+        if (!waited) break;
       }
     }
   }
@@ -196,53 +218,42 @@ async function sendWithRetries(
 export async function sendTelegramPhotos<T extends PhotoItem>(
   api: Api,
   opts: SendPhotosOptions<T>,
+  waitBudget: WaitBudget = new WaitBudget(),
 ): Promise<SendPhotosResult<T>> {
   const log = getLogger();
   const chatId = Number(opts.chatId);
   const failedPhotos: T[] = [];
   let failure: TelegramSendFailure | undefined;
-  let abortedByMigrate = false;
 
   for (let i = 0; i < opts.photos.length; i += MEDIA_GROUP_MAX) {
     const chunk = opts.photos.slice(i, i + MEDIA_GROUP_MAX);
 
-    const other: {
-      message_thread_id?: number;
-      reply_parameters?: { message_id: number };
-    } = {};
+    const other: PhotoSendParams = {};
     if (opts.threadId !== null) other.message_thread_id = Number(opts.threadId);
     if (i === 0 && opts.replyToMessageId !== undefined) {
       other.reply_parameters = { message_id: opts.replyToMessageId };
     }
 
-    // Stream each attachment from disk rather than buffering the whole
-    // decrypted file in memory; sendMediaGroup of 10 photos would otherwise
-    // hold 10 full buffers at once. openAttachmentStream decrypts to a temp
-    // file and returns a read stream + dispose() for cleanup.
-    const opened = await Promise.allSettled(
-      chunk.map((p) => openAttachmentStream({ ...p, sizeBytes: null })),
-    );
-    const streams = opened.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+    const method = chunk.length === 1 ? "sendPhoto" : "sendMediaGroup";
     try {
-      for (const r of opened) {
-        if (r.status === "rejected") throw r.reason;
-      }
-      if (chunk.length === 1) {
-        await withTimeout(
-          api.sendPhoto(chatId, new InputFile(streams[0].stream, chunk[0].filename), other),
-          TELEGRAM_API_TIMEOUT_MS,
-          "sendPhoto timed out",
+      try {
+        await sendPhotoChunk(api, chatId, chunk, other);
+      } catch (err: unknown) {
+        // One more try, and only after Telegram explicitly refused the photos:
+        // after a timeout they may have arrived, and a repeat would duplicate
+        // them. The first try consumed the streams, so they are opened again.
+        const refusal = describeSendError(err);
+        if (refusal.code !== 429 || !(await waitBudget.wait(floodWaitMs(refusal, 1000)))) throw err;
+        log.warn(
+          {
+            method,
+            chatId: String(chatId),
+            chunkSize: chunk.length,
+            retryAfter: refusal.retryAfter,
+          },
+          "sendPhotos rate limited; retrying once",
         );
-      } else {
-        const media = streams.map((s, idx) => ({
-          type: "photo" as const,
-          media: new InputFile(s.stream, chunk[idx].filename),
-        }));
-        await withTimeout(
-          api.sendMediaGroup(chatId, media, other),
-          TELEGRAM_API_TIMEOUT_MS,
-          "sendMediaGroup timed out",
-        );
+        await sendPhotoChunk(api, chatId, chunk, other);
       }
     } catch (err: unknown) {
       const chunkFailure = describeSendError(err);
@@ -250,7 +261,7 @@ export async function sendTelegramPhotos<T extends PhotoItem>(
       recordTelegramSendFailure(chunkFailure.description);
       log.error(
         {
-          method: chunk.length === 1 ? "sendPhoto" : "sendMediaGroup",
+          method,
           chatId: String(chatId),
           chunkSize: chunk.length,
           code: chunkFailure.code,
@@ -266,17 +277,9 @@ export async function sendTelegramPhotos<T extends PhotoItem>(
         // the remainder of the batch and surface the migrate hint.
         failure = chunkFailure;
         failedPhotos.push(...opts.photos.slice(i + MEDIA_GROUP_MAX));
-        abortedByMigrate = true;
-      }
-    } finally {
-      // Release temp files. Idempotent with the stream's own close/error
-      // cleanup; covers the case the stream was never consumed (open failed
-      // mid-batch, or the send threw before reading).
-      for (const s of streams) {
-        await s.dispose?.().catch(() => {});
+        break;
       }
     }
-    if (abortedByMigrate) break;
   }
 
   // `failure` is only ever set in the catch that also pushes to
@@ -284,8 +287,55 @@ export async function sendTelegramPhotos<T extends PhotoItem>(
   return { ok: failedPhotos.length === 0, failedPhotos, failure };
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+interface PhotoSendParams {
+  message_thread_id?: number;
+  reply_parameters?: { message_id: number };
+}
+
+/** Sends one photo, or 2 to 10 as a media group, from freshly opened streams. */
+async function sendPhotoChunk(
+  api: Api,
+  chatId: number,
+  chunk: PhotoItem[],
+  other: PhotoSendParams,
+): Promise<void> {
+  // Stream each attachment from disk rather than buffering the whole
+  // decrypted file in memory; sendMediaGroup of 10 photos would otherwise
+  // hold 10 full buffers at once. openAttachmentStream decrypts to a temp
+  // file and returns a read stream + dispose() for cleanup.
+  const opened = await Promise.allSettled(
+    chunk.map((p) => openAttachmentStream({ ...p, sizeBytes: null })),
+  );
+  const streams = opened.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+  try {
+    for (const r of opened) {
+      if (r.status === "rejected") throw r.reason;
+    }
+    if (chunk.length === 1) {
+      await withTimeout(
+        api.sendPhoto(chatId, new InputFile(streams[0].stream, chunk[0].filename), other),
+        TELEGRAM_API_TIMEOUT_MS,
+        "sendPhoto timed out",
+      );
+    } else {
+      const media = streams.map((s, idx) => ({
+        type: "photo" as const,
+        media: new InputFile(s.stream, chunk[idx].filename),
+      }));
+      await withTimeout(
+        api.sendMediaGroup(chatId, media, other),
+        TELEGRAM_API_TIMEOUT_MS,
+        "sendMediaGroup timed out",
+      );
+    }
+  } finally {
+    // Release temp files. Idempotent with the stream's own close/error
+    // cleanup; covers the case the stream was never consumed (open failed
+    // mid-batch, or the send threw before reading).
+    for (const s of streams) {
+      await s.dispose?.().catch(() => {});
+    }
+  }
 }
 
 function shouldUseClassicFallback(failure: TelegramSendFailure | undefined): boolean {

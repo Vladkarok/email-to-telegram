@@ -4,7 +4,10 @@ import {
   resetRichMessageAvailabilityForTests,
   sendTelegramMessage,
   sendTelegramPhotos,
+  type SendPhotosResult,
+  type SendResult,
 } from "../../../src/telegram/sender.js";
+import { ATTEMPT_WAIT_BUDGET_MS, WaitBudget } from "../../../src/telegram/waitBudget.js";
 import { GrammyError } from "grammy";
 import type { Api } from "grammy";
 import { metricsRegistry, resetMetricsForTests } from "../../../src/observability/metrics.js";
@@ -237,6 +240,7 @@ describe("sendTelegramMessage", () => {
       description: "Bad Request: group chat was upgraded to a supergroup chat",
       transient: false,
       migrateToChatId: -1002222333444n,
+      retryAfter: null,
     });
   });
 
@@ -257,6 +261,81 @@ describe("sendTelegramMessage", () => {
       description: "telegram down",
       transient: false,
       migrateToChatId: null,
+      retryAfter: null,
+    });
+  });
+
+  describe("retry_after", () => {
+    const flood = (seconds: number): Error =>
+      botApiError(429, `Too Many Requests: retry after ${seconds}`, {
+        parameters: { retry_after: seconds },
+      });
+
+    /** Resolves with the result and how long the send waited. */
+    async function timed(
+      api: Api,
+      extra: { richHtml?: string } = {},
+      budget?: WaitBudget,
+    ): Promise<{ result: SendResult; waitedMs: number }> {
+      const start = Date.now();
+      let waitedMs = NaN;
+      const promise = sendTelegramMessage(
+        api,
+        { chatId: 1n, threadId: null, text: "Hi", ...extra },
+        budget,
+      ).finally(() => {
+        waitedMs = Date.now() - start;
+      });
+      await vi.runAllTimersAsync();
+      return { result: await promise, waitedMs };
+    }
+
+    it("waits as long as Telegram asked before the next try", async () => {
+      const api = makeApi(() => Promise.resolve({ message_id: 1 }));
+      api.sendMessage.mockRejectedValueOnce(flood(7));
+      const { result, waitedMs } = await timed(api);
+      expect(result.ok).toBe(true);
+      expect(waitedMs).toBe(7000);
+    });
+
+    it("keeps the normal backoff when Telegram asked for less", async () => {
+      const api = makeApi(() => Promise.resolve({ message_id: 1 }));
+      api.sendMessage.mockRejectedValueOnce(flood(0)).mockRejectedValueOnce(flood(1));
+      expect((await timed(api)).waitedMs).toBe(3000);
+    });
+
+    it("applies to a rich send", async () => {
+      const api = makeApi(() => Promise.resolve({ message_id: 1 }));
+      api.sendRichMessage.mockRejectedValueOnce(flood(5));
+      const { result, waitedMs } = await timed(api, { richHtml: "<p>Hi</p>" });
+      expect(result.ok).toBe(true);
+      expect(waitedMs).toBe(5000);
+      expect(api.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it("gives up at once on a wait longer than the budget", async () => {
+      const api = makeApi(() => Promise.reject(flood(60)));
+      const { result, waitedMs } = await timed(api);
+      expect(result).toMatchObject({ ok: false, failure: { code: 429, retryAfter: 60 } });
+      expect(waitedMs).toBe(0);
+      expect(api.sendMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the waits of all tries together within the budget", async () => {
+      const api = makeApi(() => Promise.reject(flood(12)));
+      const { waitedMs } = await timed(api);
+      expect(api.sendMessage).toHaveBeenCalledTimes(2);
+      expect(waitedMs).toBe(12_000);
+      expect(waitedMs).toBeLessThanOrEqual(ATTEMPT_WAIT_BUDGET_MS);
+    });
+
+    it("shares a budget handed in by the caller across sends", async () => {
+      const budget = new WaitBudget(10_000);
+      const api = makeApi(() => Promise.resolve({ message_id: 1 }));
+      api.sendMessage.mockRejectedValueOnce(flood(6));
+      expect((await timed(api, {}, budget)).result.ok).toBe(true);
+      api.sendMessage.mockRejectedValueOnce(flood(6));
+      expect((await timed(api, {}, budget)).result.ok).toBe(false);
     });
   });
 
@@ -806,6 +885,98 @@ describe("sendTelegramPhotos", () => {
       kekKeyId: "test-key",
     }));
   }
+
+  describe("rate limits", () => {
+    const flood = (seconds: number): Error =>
+      botApiError(429, `Too Many Requests: retry after ${seconds}`, {
+        parameters: { retry_after: seconds },
+      });
+
+    function photoApi(): MockApi {
+      return {
+        sendMessage: vi.fn(),
+        sendPhoto: vi.fn(() => Promise.resolve({ message_id: 1 })),
+        sendMediaGroup: vi.fn(() => Promise.resolve([{ message_id: 1 }])),
+      } as unknown as MockApi;
+    }
+
+    async function send(
+      api: Api,
+      count: number,
+      budget?: WaitBudget,
+    ): Promise<{ result: SendPhotosResult; waitedMs: number }> {
+      const start = Date.now();
+      let waitedMs = NaN;
+      const promise = sendTelegramPhotos(
+        api,
+        { chatId: 100n, threadId: null, photos: makePhotos(count) },
+        budget,
+      ).finally(() => {
+        waitedMs = Date.now() - start;
+      });
+      await vi.runAllTimersAsync();
+      return { result: await promise, waitedMs };
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    it("sends a chunk once more after a 429, from freshly opened streams", async () => {
+      const api = photoApi();
+      api.sendMediaGroup.mockRejectedValueOnce(flood(4));
+
+      const { result, waitedMs } = await send(api, 2);
+
+      expect(result).toEqual({ ok: true, failedPhotos: [], failure: undefined });
+      expect(waitedMs).toBe(4000);
+      expect(api.sendMediaGroup).toHaveBeenCalledTimes(2);
+      expect(mockOpenAttachmentStream).toHaveBeenCalledTimes(4);
+      for (const dispose of disposeSpies) expect(dispose).toHaveBeenCalledOnce();
+    });
+
+    it("gives up after the second 429", async () => {
+      const api = photoApi();
+      api.sendPhoto.mockRejectedValue(flood(1));
+      const { result } = await send(api, 1);
+      expect(api.sendPhoto).toHaveBeenCalledTimes(2);
+      expect(result).toMatchObject({ ok: false, failure: { code: 429, retryAfter: 1 } });
+      expect(result.failedPhotos).toHaveLength(1);
+    });
+
+    it("does not wait longer than the budget allows", async () => {
+      const api = photoApi();
+      api.sendPhoto.mockRejectedValue(flood(4));
+      const { result, waitedMs } = await send(api, 1, new WaitBudget(3000));
+      expect(api.sendPhoto).toHaveBeenCalledTimes(1);
+      expect(waitedMs).toBe(0);
+      expect(result.ok).toBe(false);
+    });
+
+    it("never repeats photos after a timeout, which may have arrived", async () => {
+      const api = photoApi();
+      api.sendPhoto.mockReturnValue(new Promise(() => {}));
+      const { result } = await send(api, 1);
+      expect(api.sendPhoto).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({
+        ok: false,
+        failure: { code: null, description: "sendPhoto timed out" },
+      });
+    });
+
+    it.each([
+      ["a server error", botApiError(502, "Bad Gateway")],
+      ["a network error", new Error("fetch failed")],
+      ["a refusal", botApiError(400, "Bad Request: PHOTO_INVALID_DIMENSIONS")],
+      // Not an answer from Telegram, whatever it says.
+      ["a transport error quoting a 429", new Error("429: Too Many Requests: retry after 1")],
+    ])("does not repeat photos after %s", async (_name, err) => {
+      const api = photoApi();
+      api.sendPhoto.mockRejectedValue(err);
+      await send(api, 1);
+      expect(api.sendPhoto).toHaveBeenCalledTimes(1);
+    });
+  });
 
   it("aborts remaining chunks and surfaces the migrate hint on a migrate error", async () => {
     const api = {

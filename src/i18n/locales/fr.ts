@@ -98,7 +98,8 @@ ${safetyNotes}
 💡 Après avoir créé un alias, ajoutez au moins une allow rule — sinon tout le courrier est rejeté.`,
   },
   renderGuidance: {
-    plaintextGuidance: "Plaintext : envoie le texte littéral tel que tapé.",
+    plaintextGuidance:
+      "Plaintext : envoie le texte sans mise en forme. La signature et le message cité à la fin d'une réponse sont retirés ; une note indique combien de lignes citées sont masquées.",
     htmlGuidance:
       "HTML : utilisez la barre d'outils de mise en forme de votre client mail. N'écrivez pas de balises HTML brutes.",
     bodyDedupOn:
@@ -111,7 +112,7 @@ ${safetyNotes}
       "Privacy mode : désactivé. Telegram reçoit le corps de l'e-mail rendu et la gestion des pièces jointes autorisée par les paramètres de l'alias.",
     renderModeHelp: [
       "<b>Modes de rendu</b>",
-      "plaintext — envoie le texte littéral tel que tapé",
+      "plaintext — envoie le texte sans mise en forme, sans la signature ni le message cité à la fin d'une réponse",
       "html — utilisez les boutons de mise en forme de Gmail ou de votre client mail, pas de balises <code>&lt;b&gt;</code> brutes",
     ].join("\n"),
     bodyDedupHelp: [
@@ -192,6 +193,12 @@ ${safetyNotes}
       `Aucun e-mail n'est encore arrivé à <code>${address}</code>. Cette adresse rejette tout le courrier tant que vous n'autorisez pas d'expéditeur. Qui écrira à cette adresse ?`,
     withRules: (address: string, where: string) =>
       `Aucun e-mail n'est encore arrivé à <code>${address}</code>. Pour vérifier que tout fonctionne, envoyez un test depuis une adresse autorisée. Il arrivera dans ${where}.`,
+  },
+  deadRouteNotice: {
+    topicDeleted: (address: string, chat: string) =>
+      `<code>${address}</code> est en pause. Le sujet où il livrait (${chat}) n'existe plus.\n\nL'e-mail qui vient d'arriver n'a pas pu être livré, pas plus que ceux qui attendaient une nouvelle tentative. Les nouveaux e-mails sont rejetés et leurs expéditeurs en sont avertis.\n\nPour recevoir à nouveau du courrier, touchez ⚙️ Gérer l'alias et choisissez « 📤 Livrer dans « Général » » ou « 📦 Déplacer vers une autre discussion ». Pour un autre sujet, envoyez-y /listemail et ouvrez l'alias depuis ce sujet. Touchez ensuite « ▶️ Reprendre ».`,
+    chatUnreachable: (address: string, chat: string) =>
+      `<code>${address}</code> est en pause. Je n'ai plus accès à la discussion où il livrait (${chat}) : j'en ai été retiré ou elle a été supprimée.\n\nL'e-mail qui vient d'arriver n'a pas pu être livré, pas plus que ceux qui attendaient une nouvelle tentative. Les nouveaux e-mails sont rejetés et leurs expéditeurs en sont avertis.\n\nPour recevoir à nouveau du courrier, touchez ⚙️ Gérer l'alias et choisissez « 📦 Déplacer vers une autre discussion », ou ajoutez-moi de nouveau à l'ancienne. Touchez ensuite « ▶️ Reprendre » dans le menu de l'alias. Vous le trouverez aussi avec /listemail.`,
   },
   listemail: {
     noAliasesForChat: "📭 Aucun alias pour ce chat.\n\nCréez-en un avec /newemail <name>",

@@ -4,12 +4,13 @@
  */
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as schema from "../../src/db/schema.js";
 import {
   insertAliasMoveEvent,
   lockOrder,
   moveAliasWithCas,
+  pauseDeadRouteWithCas,
   setAliasTopicWithCas,
   softDeleteAliasWithCas,
 } from "../../src/db/repos/aliasRouting.js";
@@ -265,6 +266,67 @@ describe.skipIf(!hasTestDatabase)("aliasRouting version-CAS (postgres)", () => {
     expect(await softDeleteAliasWithCas(testDb.db, { aliasId, expectedVersion: 0 })).toEqual({
       ok: false,
       reason: "version_conflict",
+    });
+  });
+
+  describe("pauseDeadRouteWithCas", () => {
+    it("pauses once when two failures on the same route race", async () => {
+      const results = await Promise.all([
+        pauseDeadRouteWithCas(testDb.db, { aliasId, expectedVersion: 0 }),
+        pauseDeadRouteWithCas(testDb.db, { aliasId, expectedVersion: 0 }),
+      ]);
+
+      const winners = results.filter((r) => r !== null);
+      expect(winners).toHaveLength(1);
+      expect(winners[0]).toMatchObject({ id: aliasId, status: "paused", createdBy: OWNER });
+      // The route itself is untouched, and so is the sibling.
+      expect(await currentAlias()).toMatchObject({
+        status: "paused",
+        chatId: CHAT_A,
+        messageThreadId: 42n,
+        routingVersion: 0,
+      });
+      expect((await aliasById(siblingAliasId)).status).toBe("active");
+    });
+
+    it("loses to a routing change that commits while it waits for the row", async () => {
+      const mover = await testDb.client();
+      try {
+        await mover.query("begin");
+        await mover.query(
+          "update email_addresses set message_thread_id = 9, routing_version = routing_version + 1 where id = $1",
+          [aliasId],
+        );
+        const { rows } = await mover.query<{ pid: number }>("select pg_backend_pid() as pid");
+        const pause = pauseDeadRouteWithCas(testDb.db, { aliasId, expectedVersion: 0 });
+        // Commit only once the pause is really blocked behind the mover.
+        await vi.waitFor(async () => {
+          const blocked = await testDb.pool.query(
+            "select 1 from pg_stat_activity where $1::int = any(pg_blocking_pids(pid))",
+            [rows[0].pid],
+          );
+          expect(blocked.rowCount).toBe(1);
+        });
+        await mover.query("commit");
+
+        expect(await pause).toBeNull();
+      } finally {
+        await mover.end();
+      }
+      expect(await currentAlias()).toMatchObject({
+        status: "active",
+        messageThreadId: 9n,
+        routingVersion: 1,
+      });
+    });
+
+    it.each(["paused", "deleted"])("leaves a %s alias as it is", async (status) => {
+      await testDb.db
+        .update(schema.emailAddresses)
+        .set({ status })
+        .where(eq(schema.emailAddresses.id, aliasId));
+      expect(await pauseDeadRouteWithCas(testDb.db, { aliasId, expectedVersion: 0 })).toBeNull();
+      expect((await currentAlias()).status).toBe(status);
     });
   });
 
