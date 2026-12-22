@@ -56,8 +56,8 @@ jobs:
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
-          username: ${{ github.repository_owner }}
-          password: ${{ secrets.GHCR_TOKEN }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
 
       - name: Build and push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -123,6 +123,9 @@ jobs:
       # 51 minutes, inside the 55-minute job timeout.
       - name: Deploy
         env:
+          # Only the host's `docker login`, to pull. This token needs
+          # read:packages, never write:packages: the build job pushes with
+          # its own github.token.
           GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
           # The image this run built, not the moving :main tag.
           IMAGE_TAG: ${{ needs.build-and-push.outputs.image_tag }}
