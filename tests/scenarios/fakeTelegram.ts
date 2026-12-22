@@ -40,6 +40,14 @@ export const TELEGRAM_ERRORS = {
     error_code: 403,
     description: "Forbidden: bot was kicked from the group chat",
   },
+  noRights: {
+    error_code: 403,
+    description: "Forbidden: not enough rights to send text messages to the chat",
+  },
+  topicDeleted: {
+    error_code: 400,
+    description: "Bad Request: message thread not found",
+  },
   migrated: (newChatId: bigint): TelegramErrorReply => ({
     error_code: 400,
     description: "Bad Request: group chat was upgraded to a supergroup chat",

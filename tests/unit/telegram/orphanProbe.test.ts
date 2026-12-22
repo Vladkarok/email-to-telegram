@@ -74,6 +74,15 @@ describe("probeChatReachability", () => {
     await expect(probeChatReachability(api, CHAT_ID)).resolves.toBe("unknown");
   });
 
+  it("hands the caller's signal to both Telegram calls", async () => {
+    const api = makeApi(() => Promise.resolve({ status: "member" }));
+    const { signal } = new AbortController();
+    await probeChatReachability(api, CHAT_ID, { signal });
+    const { getMe, getChatMember } = api as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    expect(getMe).toHaveBeenCalledWith(signal);
+    expect(getChatMember).toHaveBeenCalledWith(Number(CHAT_ID), BOT_ID, signal);
+  });
+
   it("triggers migration repair rather than declaring a migrated chat dead", async () => {
     const migrate = new GrammyError(
       "Call to 'getChatMember' failed! (400: Bad Request: group chat was upgraded to a supergroup chat)",

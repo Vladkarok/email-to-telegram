@@ -13,6 +13,7 @@ const activeAlias = {
   chatId: -100n,
   messageThreadId: 5n,
   createdBy: 1n,
+  routingVersion: 3,
 };
 
 describe("readAttemptRoute", () => {
@@ -29,7 +30,7 @@ describe("readAttemptRoute", () => {
     expect(result).toEqual({
       ok: true,
       alias: activeAlias,
-      route: { chatId: -100n, threadId: 5n },
+      route: { chatId: -100n, threadId: 5n, routingVersion: 3 },
     });
   });
 

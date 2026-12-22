@@ -135,7 +135,9 @@ describe("/settings command", () => {
     const ctx = createMockCtx({ commandMatch: "news" });
     await settingsHandler(ctx);
     const call = ctx.reply.mock.calls[0] as [string, { reply_markup: unknown }];
-    expect(call[0]).toContain("send literal text exactly as typed");
+    expect(call[0]).toContain(
+      "A signature and the quoted message at the end of a reply are left out",
+    );
     expect(call[0]).toContain("Privacy mode: <b>off</b>");
     expect(call[0]).toContain("Body dedup: <b>off</b>");
     expect(call[1]).toHaveProperty("reply_markup");

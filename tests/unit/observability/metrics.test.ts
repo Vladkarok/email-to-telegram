@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   metricsRegistry,
   readAppVersion,
+  recordAttachmentsLost,
   recordActivationAllow,
   recordActivationNotice,
   recordBotUpdateSkipped,
@@ -94,6 +95,36 @@ describe("resetMetricsForTests", () => {
     expect(preflight).toMatch(/\{result="deferred",reason="rate_limited"[^}]*\} 0$/m);
     const buildInfo = await exposition("email_to_telegram_build_info");
     expect(buildInfo).toMatch(/\{version="[^"]+"[^}]*\} 1/);
+  });
+});
+
+describe("loss metrics", () => {
+  beforeEach(() => {
+    resetMetricsForTests();
+  });
+
+  it("start every stage and path at 0", async () => {
+    const lost = await exposition("email_to_telegram_deliveries_lost_total");
+    for (const stage of ["initial", "retry", "cleanup", "recovery_expired", "recovery_crash"]) {
+      expect(sample(lost, new RegExp(`\\{stage="${stage}"[^}]*\\} (\\d+)`))).toBe(0);
+    }
+    const attachments = await exposition("email_to_telegram_attachments_lost_total");
+    for (const path of ["initial", "retry"]) {
+      expect(sample(attachments, new RegExp(`\\{path="${path}"[^}]*\\} (\\d+)`))).toBe(0);
+    }
+  });
+
+  it("counts every lost attachment, not every mail", async () => {
+    recordAttachmentsLost("initial", 3);
+    const attachments = await exposition("email_to_telegram_attachments_lost_total");
+    expect(sample(attachments, /\{path="initial"[^}]*\} (\d+)/)).toBe(3);
+  });
+
+  it("starts the raw rejections for unparseable and upload-heavy mail at 0", async () => {
+    const raw = await exposition("email_to_telegram_raw_inbound_total");
+    for (const reason of ["message_unparseable", "too_many_uploads"]) {
+      expect(raw).toMatch(new RegExp(`\\{result="rejected",reason="${reason}"[^}]*\\} 0$`, "m"));
+    }
   });
 });
 

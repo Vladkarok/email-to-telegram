@@ -13,7 +13,7 @@
  * migration repair and yields `unknown`, never `dead`.
  */
 import type { Api } from "grammy";
-import { describeSendError } from "./errorClassifier.js";
+import { describeSendError, isChatGoneFailure } from "./errorClassifier.js";
 import { getLogger } from "../utils/logger.js";
 
 export type Reachability = "reachable" | "dead" | "unknown";
@@ -28,24 +28,13 @@ interface CacheEntry {
 
 const reachabilityCache = new Map<string, CacheEntry>();
 
-/**
- * Error descriptions that can only mean "this chat is gone for this bot".
- * Deliberately narrow: anything not listed here is treated as transient.
- */
-const DEFINITIVE_DEAD_PATTERNS = [
-  "chat not found",
-  "bot was kicked",
-  "bot is not a member",
-  "group chat was deactivated",
-  "chat was deleted",
-  "user is deactivated",
-];
-
 export interface ProbeOptions {
   /** Bypass the cache. Mutation confirmations must always pass this. */
   fresh?: boolean;
   /** Invoked when the probe discovers the chat migrated to a new id. */
   onMigrate?: (oldChatId: bigint, newChatId: bigint) => Promise<void>;
+  /** Bounds the Telegram calls; an aborted probe yields `unknown`. */
+  signal?: AbortSignal;
 }
 
 export function invalidateReachabilityCache(chatId: bigint): void {
@@ -68,22 +57,24 @@ function cache(chatId: bigint, result: Exclude<Reachability, "unknown">): void {
 export async function probeChatReachability(
   api: Api,
   chatId: bigint,
-  { fresh = false, onMigrate }: ProbeOptions = {},
+  { fresh = false, onMigrate, signal }: ProbeOptions = {},
 ): Promise<Reachability> {
   if (!fresh) {
     const cached = reachabilityCache.get(chatId.toString());
     if (cached && cached.expiresAt > Date.now()) return cached.result;
   }
 
+  // grammY types signals as its own polyfill's; it accepts the native one.
+  const grammySignal = signal as Parameters<Api["getMe"]>[0];
   let botId: number;
   try {
-    botId = (await api.getMe()).id;
+    botId = (await api.getMe(grammySignal)).id;
   } catch {
     return "unknown";
   }
 
   try {
-    const member = await api.getChatMember(Number(chatId), botId);
+    const member = await api.getChatMember(Number(chatId), botId, grammySignal);
     // The bot's OWN membership is the authoritative signal. getChat can still
     // succeed for a public chat the bot was removed from, so it is not used.
     const result = member.status === "left" || member.status === "kicked" ? "dead" : "reachable";
@@ -105,19 +96,11 @@ export async function probeChatReachability(
       return "unknown";
     }
 
-    const description = failure.description.toLowerCase();
-    // `code !== null` means this really was a Bot API response, not a
-    // transport/transformer exception. Without it, any thrown Error whose
-    // message merely CONTAINS a definitive phrase (e.g. a wrapped
-    // "fetch failed: chat not found") would be promoted to `dead` and grant
-    // orphan recovery — the exact transient-outage-becomes-authority hole the
-    // contract forbids.
-    const definitive =
-      failure.code !== null &&
-      failure.transient === false &&
-      DEFINITIVE_DEAD_PATTERNS.some((pattern) => description.includes(pattern));
-
-    if (definitive) {
+    // Only a Bot API answer counts (see isChatGoneFailure): promoting a thrown
+    // transport error whose message merely CONTAINS a definitive phrase (e.g. a
+    // wrapped "fetch failed: chat not found") would grant orphan recovery — the
+    // exact transient-outage-becomes-authority hole the contract forbids.
+    if (isChatGoneFailure(failure)) {
       cache(chatId, "dead");
       return "dead";
     }

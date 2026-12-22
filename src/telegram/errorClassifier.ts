@@ -34,12 +34,15 @@ export type RetryDisposition = "fail_permanently" | "retry_uncounted" | "retry_c
  *   chat upgraded to a supergroup and all future sends must target this
  *   new id. Never transient for the old id; the delivery orchestration
  *   (not the sender) is responsible for migration repair.
+ * - `retryAfter` — seconds Telegram asked to wait, on a 429 only; null on
+ *   every other failure and on a 429 that names no wait.
  */
 export interface TelegramSendFailure {
   code: number | null;
   description: string;
   transient: boolean;
   migrateToChatId: bigint | null;
+  retryAfter: number | null;
 }
 
 /**
@@ -72,7 +75,7 @@ const TRANSIENT_SEND_ERROR_CLASSES: readonly TelegramErrorClass[] = [
 interface BotApiErrorShape {
   error_code: number;
   description: string;
-  parameters?: { migrate_to_chat_id?: number };
+  parameters?: { migrate_to_chat_id?: number; retry_after?: number };
 }
 
 /**
@@ -105,6 +108,7 @@ export function describeSendError(err: unknown): TelegramSendFailure {
     };
     return {
       ...failure,
+      retryAfter: readRetryAfter(apiError),
       transient: TRANSIENT_SEND_ERROR_CLASSES.includes(classifyStructured(failure)),
     };
   }
@@ -114,8 +118,48 @@ export function describeSendError(err: unknown): TelegramSendFailure {
     code: null,
     description,
     migrateToChatId: null,
+    retryAfter: null,
     transient: TRANSIENT_SEND_ERROR_CLASSES.includes(classifyString(description)),
   };
+}
+
+function readRetryAfter(error: BotApiErrorShape): number | null {
+  if (error.error_code !== 429) return null;
+  const seconds =
+    error.parameters?.retry_after ?? Number(/retry after (\d+)/i.exec(error.description)?.[1]);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
+}
+
+/** Descriptions that can only mean "this chat is gone for this bot". */
+const CHAT_GONE_PATTERNS = [
+  "chat not found",
+  "bot was kicked",
+  "bot is not a member",
+  "group chat was deactivated",
+  "chat was deleted",
+  "user is deactivated",
+];
+
+/**
+ * A definitive Bot API answer that the chat is gone for the bot. Narrow on
+ * purpose: anything not listed (another 403 included) may pass. `code` must be
+ * set, so a transport error that merely contains one of the phrases never
+ * counts.
+ */
+export function isChatGoneFailure(failure: TelegramSendFailure): boolean {
+  if (failure.code === null || failure.transient) return false;
+  const description = failure.description.toLowerCase();
+  return CHAT_GONE_PATTERNS.some((pattern) => description.includes(pattern));
+}
+
+/**
+ * The forum topic the message was addressed to no longer exists. It shares the
+ * `chat_not_found` class (metrics, retry policy), but the chat itself is alive.
+ */
+export function isDeletedTopicFailure(failure: TelegramSendFailure): boolean {
+  return (
+    failure.code === 400 && failure.description.toLowerCase().includes("message thread not found")
+  );
 }
 
 export function classifyTelegramError(

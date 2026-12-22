@@ -3,12 +3,16 @@ import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import {
+  deletePendingRawEmailMeta,
   discardPendingRawEmail,
   isMissingFileError,
   listPendingRawEmails,
   openAttachmentStream,
+  overwritePendingRawEmailMeta,
   readAttachmentBytes,
   readRawEmail,
+  setPendingRawEmailCrashCount,
+  type PendingRawEmailMeta,
   writeAttachment,
   writeRawEmail,
   writePendingRawEmailMeta,
@@ -370,6 +374,68 @@ describe("openAttachmentStream temp files", () => {
 
     expect(Buffer.concat(chunks)).toEqual(plaintext);
     await vi.waitFor(async () => expect(await readdir(scratch)).toEqual([]));
+  });
+});
+
+describe("crash count in pending raw email metadata", () => {
+  let rawEmailPath: string;
+
+  beforeEach(async () => {
+    configureStorageEncryption({ mode: "none" });
+    const root = await mkdtemp(join(tmpdir(), "email-to-telegram-crash-"));
+    tempDirs.push(root);
+    const dayDir = join(root, "2026-12-22");
+    await mkdir(dayDir, { recursive: true });
+    rawEmailPath = join(dayDir, "mail.eml");
+    await writePendingRawEmailMeta(rawEmailPath, {
+      localPart: "alerts",
+      recipientDomain: "mail.example.com",
+      envelopeFrom: "sender@example.com",
+      rawEmailEncryptionMode: "local-v1",
+      rawEmailWrappedDek: "wrapped",
+      rawEmailKekKeyId: "kek-1",
+      correlationId: "req-1",
+    });
+  });
+
+  afterEach(async () => {
+    resetStorageEncryptionForTests();
+    await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  });
+
+  async function scan(): Promise<PendingRawEmailMeta> {
+    const pending = await listPendingRawEmails(join(rawEmailPath, "../.."));
+    expect(pending).toHaveLength(1);
+    return pending[0];
+  }
+
+  it("is absent at first, survives a scan, and goes away on reset", async () => {
+    const original = await scan();
+    expect(original).not.toHaveProperty("crashCount");
+
+    expect(await setPendingRawEmailCrashCount(rawEmailPath, 2)).toBe(true);
+    expect(await scan()).toEqual({ ...original, crashCount: 2 });
+
+    expect(await setPendingRawEmailCrashCount(rawEmailPath, 0)).toBe(true);
+    expect(await scan()).toEqual(original);
+  });
+
+  it("is kept when a key rotation overwrites the metadata", async () => {
+    await setPendingRawEmailCrashCount(rawEmailPath, 2);
+    await overwritePendingRawEmailMeta({ ...(await scan()), rawEmailKekKeyId: "kek-2" });
+    expect(await scan()).toMatchObject({ rawEmailKekKeyId: "kek-2", crashCount: 2 });
+  });
+
+  it("keeps fields written since the caller's scan", async () => {
+    await overwritePendingRawEmailMeta({ ...(await scan()), rawEmailKekKeyId: "kek-2" });
+    await setPendingRawEmailCrashCount(rawEmailPath, 1);
+    expect(await scan()).toMatchObject({ rawEmailKekKeyId: "kek-2", crashCount: 1 });
+  });
+
+  it("does not bring back metadata that is gone", async () => {
+    await deletePendingRawEmailMeta(rawEmailPath);
+    expect(await setPendingRawEmailCrashCount(rawEmailPath, 1)).toBe(false);
+    expect(await listPendingRawEmails(join(rawEmailPath, "../.."))).toEqual([]);
   });
 });
 

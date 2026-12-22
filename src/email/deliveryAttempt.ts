@@ -5,8 +5,9 @@
  * each prepare the message and read the attempt's route (deliveryRoute.ts);
  * everything after that is this module: send the text, classify a failure,
  * persist the attempt row and the log status, count a lost mail and refund
- * it, repair a chat migration, mark the alias as working, send the photos,
- * fall back to download links, and observe the latency.
+ * it, repair a chat migration, pause an alias whose destination is gone
+ * (deadRoute.ts), mark the alias as working, send the photos, fall back to
+ * download links, and observe the latency.
  *
  * The two paths differ in their metrics, log events and the order some of
  * them run in (see `DeliveryAttemptInput`); those stay with the caller as
@@ -25,6 +26,7 @@ import {
 } from "./renderer.js";
 import type { ParsedEmail } from "./types.js";
 import type { DeliveryRoute } from "./deliveryRoute.js";
+import { handleDeadRoute } from "./deadRoute.js";
 import { createPrivacyViewUrl } from "./privacy.js";
 import {
   sendTelegramMessage,
@@ -39,6 +41,7 @@ import {
   type RetryDisposition,
   type TelegramErrorClass,
 } from "../telegram/errorClassifier.js";
+import { RETRY_TEXT_WAIT_BUDGET_MS, WaitBudget } from "../telegram/waitBudget.js";
 import { repairChatMigration } from "../telegram/chatMigration.js";
 import { insertDeliveryAttempt } from "../db/repos/deliveryAttempts.js";
 import {
@@ -51,6 +54,7 @@ import { markAliasFirstDelivered } from "../db/repos/aliasActivation.js";
 import type { DeliveryLog } from "../db/schema.js";
 import { refundAcceptedEmail } from "../billing/usageRefund.js";
 import {
+  recordAttachmentsLost,
   recordDeliveryLatency,
   recordDeliveryLost,
   recordTelegramSendFailure,
@@ -149,12 +153,16 @@ export async function runDeliveryAttempt(
 ): Promise<DeliveryAttemptResult> {
   const { log, deliveryLog, route, path } = input;
   const events = ATTEMPT_EVENTS[path];
+  // One budget for the waits of every send below, except a retry's text. Once
+  // the text is out nothing sends the photos again, so those may wait.
+  const waitBudget = new WaitBudget();
+  const textWaitBudget = path === "retry" ? new WaitBudget(RETRY_TEXT_WAIT_BUDGET_MS) : waitBudget;
 
-  const result = await sendTelegramMessage(api, {
-    chatId: route.chatId,
-    threadId: route.threadId,
-    ...input.message,
-  });
+  const result = await sendTelegramMessage(
+    api,
+    { chatId: route.chatId, threadId: route.threadId, ...input.message },
+    textWaitBudget,
+  );
   // When Telegram accepted the first message: the delivery latency end.
   const firstMessageAcceptedAt = new Date();
 
@@ -231,6 +239,16 @@ export async function runDeliveryAttempt(
       await repair(result.failure.migrateToChatId);
     }
     input.afterFailure?.(settled);
+    // After the refund and the hooks: this one may talk to Telegram.
+    if (status === "permanently_failed" && result.failure) {
+      await handleDeadRoute(db, api, {
+        log,
+        aliasId: input.aliasId,
+        route,
+        failure: result.failure,
+        waitBudget,
+      });
+    }
     return "send_failed";
   }
 
@@ -275,13 +293,21 @@ export async function runDeliveryAttempt(
 
   // Send image attachments as Telegram photos (replied to the text message)
   if (!input.privacyMode && input.photos.length > 0) {
+    // Photos the chat has neither as a photo nor as a link so far. The log is
+    // already `delivered`, so nothing sends these again.
+    let missingPhotos = input.photos.length;
     try {
-      const photoResult = await sendTelegramPhotos(api, {
-        chatId: route.chatId,
-        threadId: route.threadId,
-        replyToMessageId: result.telegramMessageId,
-        photos: input.photos,
-      });
+      const photoResult = await sendTelegramPhotos(
+        api,
+        {
+          chatId: route.chatId,
+          threadId: route.threadId,
+          replyToMessageId: result.telegramMessageId,
+          photos: input.photos,
+        },
+        waitBudget,
+      );
+      missingPhotos = photoResult.failedPhotos.length;
 
       const photoMigrateTo = photoResult.failure?.migrateToChatId ?? null;
       if (photoMigrateTo != null) {
@@ -299,13 +325,19 @@ export async function runDeliveryAttempt(
           }),
         );
 
-        const fallbackResult = await sendTelegramMessage(api, {
-          chatId: route.chatId,
-          threadId: route.threadId,
-          text: renderAttachmentFallback(fallbackLinks),
-        });
+        const fallbackResult = await sendTelegramMessage(
+          api,
+          {
+            chatId: route.chatId,
+            threadId: route.threadId,
+            text: renderAttachmentFallback(fallbackLinks),
+          },
+          waitBudget,
+        );
 
-        if (!fallbackResult.ok) {
+        if (fallbackResult.ok) {
+          missingPhotos = 0;
+        } else {
           recordTelegramSendFailure(fallbackResult.error);
           log.error(
             { deliveryLogId: deliveryLog.id, error: fallbackResult.error },
@@ -320,6 +352,7 @@ export async function runDeliveryAttempt(
     } catch (err: unknown) {
       log.error({ err, deliveryLogId: deliveryLog.id }, events.secondaryFailed);
     }
+    if (missingPhotos > 0) recordAttachmentsLost(path, missingPhotos);
   }
 
   recordDeliveryLatency(path, deliveryLog.receivedAt, firstMessageAcceptedAt);

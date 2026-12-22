@@ -205,3 +205,34 @@ export async function softDeleteAliasWithCas(
 
   return alias ? { ok: true, alias } : { ok: false, reason: "version_conflict" };
 }
+
+export interface PauseDeadRouteParams {
+  aliasId: string;
+  /** Routing version of the route the send failed on. */
+  expectedVersion: number;
+}
+
+/**
+ * Pauses an active alias whose route turned out dead, only while it still has
+ * that route: a move, topic change or migration since then wins. Returns the
+ * alias to the one caller that made the transition and null to every other,
+ * so concurrent failures lead to one owner notice. The version is not bumped:
+ * the route itself is unchanged.
+ */
+export async function pauseDeadRouteWithCas(
+  db: Db,
+  params: PauseDeadRouteParams,
+): Promise<EmailAddress | null> {
+  const [alias] = await db
+    .update(emailAddresses)
+    .set({ status: "paused", updatedAt: new Date() })
+    .where(
+      and(
+        eq(emailAddresses.id, params.aliasId),
+        eq(emailAddresses.status, "active"),
+        eq(emailAddresses.routingVersion, params.expectedVersion),
+      ),
+    )
+    .returning();
+  return alias ?? null;
+}

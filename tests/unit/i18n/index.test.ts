@@ -91,3 +91,27 @@ describe("counts in the /delete_me summary", () => {
     }
   });
 });
+
+describe("catalog completeness", () => {
+  /** Every key path with the kind of its value: "a.b: string", "a.c: function/2". */
+  function shape(value: unknown, path = ""): string[] {
+    if (typeof value === "function") return [`${path}: function/${value.length}`];
+    if (typeof value !== "object" || value === null) return [`${path}: ${typeof value}`];
+    return Object.entries(value).flatMap(([key, child]) => shape(child, `${path}.${key}`));
+  }
+
+  it.each(["uk", "fr", "it"] as const)("%s has the same messages as en", (locale) => {
+    expect(shape(getMessages(locale)).sort()).toEqual(shape(getMessages("en")).sort());
+  });
+
+  it.each([
+    ["en", /signature/i, /exactly as typed/i],
+    ["uk", /підпис/i, /точно як/i],
+    ["fr", /signature/i, /exactement/i],
+    ["it", /firma/i, /esattamente/i],
+  ] as const)("%s says what plaintext leaves out", (locale, signature, oldClaim) => {
+    const { plaintextGuidance } = getMessages(locale).renderGuidance;
+    expect(plaintextGuidance).toMatch(signature);
+    expect(JSON.stringify(getMessages(locale))).not.toMatch(oldClaim);
+  });
+});

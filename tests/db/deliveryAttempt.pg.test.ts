@@ -19,6 +19,7 @@ import {
 import { setLogger } from "../../src/utils/logger.js";
 import { metricsRegistry, resetMetricsForTests } from "../../src/observability/metrics.js";
 import type { SendResult, SendPhotosResult } from "../../src/telegram/sender.js";
+import { RETRY_TEXT_WAIT_BUDGET_MS, WaitBudget } from "../../src/telegram/waitBudget.js";
 import type { DeliveryPhoto } from "../../src/email/deliveryAttachments.js";
 import { describeSendError, type TelegramSendFailure } from "../../src/telegram/errorClassifier.js";
 
@@ -43,11 +44,19 @@ const ACCEPTED_MONTH = "2026-10";
 const CURRENT_MONTH = "2026-11";
 
 function failure(code: number, description: string, migrateToChatId: bigint | null = null) {
-  const f: TelegramSendFailure = { code, description, transient: false, migrateToChatId };
+  const f: TelegramSendFailure = {
+    code,
+    description,
+    transient: false,
+    migrateToChatId,
+    retryAfter: null,
+  };
   return { ok: false, error: description, failure: f } satisfies SendResult;
 }
 const RETRYABLE = failure(400, "Bad Request: message is too long");
 const BLOCKED = failure(403, "Forbidden: bot was blocked by the user");
+const TOPIC_DELETED = failure(400, "Bad Request: message thread not found");
+const KICKED = failure(403, "Forbidden: bot was kicked from the supergroup chat");
 // Built from the error grammY actually throws, so the sender -> classifier ->
 // repair chain sees the real shape rather than a convenient stand-in.
 const MIGRATED_FAILURE = describeSendError(
@@ -72,7 +81,19 @@ const MIGRATED = {
 const getChat = vi.fn(() =>
   Promise.resolve({ id: Number(NEW_CHAT), type: "supergroup", title: "Upgraded" }),
 );
-const fakeApi = { getChat } as unknown as Api;
+// The dead-route path: the probe reads the bot's own membership, then the DM.
+const getChatMember = vi.fn(
+  (): Promise<{ status: string }> => Promise.resolve({ status: "kicked" }),
+);
+const sendMessage = vi.fn(
+  (..._args: unknown[]): Promise<unknown> => Promise.resolve({ message_id: 1 }),
+);
+const fakeApi = {
+  getChat,
+  getMe: () => Promise.resolve({ id: 1 }),
+  getChatMember,
+  sendMessage,
+} as unknown as Api;
 
 // Events the modules log through the global logger (refund, repair), in order
 // with the hooks' own entries.
@@ -175,7 +196,7 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
       log: logger as unknown as Logger,
       deliveryLog: log,
       aliasId: alias.id,
-      route: { chatId: OLD_CHAT, threadId: null },
+      route: { chatId: OLD_CHAT, threadId: null, routingVersion: 0 },
       attemptNo: 1,
       message: { text: "hello", parseMode: undefined, richMessagesEnabled: true },
       privacyMode: false,
@@ -251,20 +272,24 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
 
     const result = await attempt({
       ...photoInputs([photo]),
-      route: { chatId: OLD_CHAT, threadId: 9n },
+      route: { chatId: OLD_CHAT, threadId: 9n, routingVersion: 0 },
       attemptNo: 2,
       afterCommit,
     });
 
     expect(result).toBe("delivered");
     expect(mockSendTelegramMessage).toHaveBeenCalledTimes(1);
-    expect(mockSendTelegramMessage).toHaveBeenCalledWith(fakeApi, {
-      chatId: OLD_CHAT,
-      threadId: 9n,
-      text: "hello",
-      parseMode: undefined,
-      richMessagesEnabled: true,
-    });
+    expect(mockSendTelegramMessage).toHaveBeenCalledWith(
+      fakeApi,
+      {
+        chatId: OLD_CHAT,
+        threadId: 9n,
+        text: "hello",
+        parseMode: undefined,
+        richMessagesEnabled: true,
+      },
+      expect.any(WaitBudget),
+    );
     const [row] = await attemptRows();
     expect(row).toMatchObject({
       attemptNo: 2,
@@ -277,17 +302,32 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
     });
     expect((await readDeliveryLog(t.db, log.id)).finalStatus).toBe("delivered");
     expect(await firstDeliveredAt()).toBeInstanceOf(Date);
-    expect(mockSendTelegramPhotos).toHaveBeenCalledWith(fakeApi, {
-      chatId: OLD_CHAT,
-      threadId: 9n,
-      replyToMessageId: 42,
-      photos: [expect.objectContaining({ id: photo.id, storagePath: photo.storagePath })],
-    });
+    // One wait budget covers the whole attempt.
+    expect(mockSendTelegramPhotos).toHaveBeenCalledWith(
+      fakeApi,
+      {
+        chatId: OLD_CHAT,
+        threadId: 9n,
+        replyToMessageId: 42,
+        photos: [expect.objectContaining({ id: photo.id, storagePath: photo.storagePath })],
+      },
+      mockSendTelegramMessage.mock.calls[0]?.[2],
+    );
     expect(afterCommit).toHaveBeenCalledWith(
       expect.objectContaining({ attemptNo: 2, status: "delivered", errorClass: null }),
     );
     expect(await latencyCount("initial")).toBe(1);
     expect(await usage(ACCEPTED_MONTH)).toBe(1);
+  });
+
+  it("lets a retry's text wait only the normal backoff, and its photos the full budget", async () => {
+    const photo = await seedPhoto("cat");
+    await attempt({ ...photoInputs([photo]), path: "retry" });
+
+    expect(mockSendTelegramMessage.mock.calls[0]?.[2]).toEqual(
+      new WaitBudget(RETRY_TEXT_WAIT_BUDGET_MS),
+    );
+    expect(mockSendTelegramPhotos.mock.calls[0]?.[2]).toEqual(new WaitBudget());
   });
 
   it("observes latency on the caller's path, from receivedAt to the text's acceptance", async () => {
@@ -517,6 +557,211 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
     );
     expect(mockSendTelegramPhotos).toHaveBeenCalledTimes(1);
     expect((await readDeliveryLog(t.db, log.id)).finalStatus).toBe("delivered");
+  });
+
+  describe("attachments lost after the text", () => {
+    const lost = (path: string): Promise<number> =>
+      metricValue("email_to_telegram_attachments_lost_total", { path });
+
+    it("counts photos that got neither to the chat nor into a link message", async () => {
+      const photos = [await seedPhoto("a"), await seedPhoto("b")];
+      mockSendTelegramPhotos.mockResolvedValue({
+        ok: false,
+        failedPhotos: photos.map(photoItem),
+        failure: RETRYABLE.failure,
+      });
+      mockSendTelegramMessage
+        .mockResolvedValueOnce({ ok: true, telegramMessageId: 42 })
+        .mockResolvedValueOnce(RETRYABLE);
+
+      expect(await attempt({ ...photoInputs(photos), path: "retry" })).toBe("delivered");
+
+      expect(await lost("retry")).toBe(2);
+      expect(await lost("initial")).toBe(0);
+      // The text arrived, so the mail itself is not a lost delivery.
+      expect(await metricValue("email_to_telegram_deliveries_lost_total")).toBe(0);
+    });
+
+    it("counts photos when the attachment phase throws", async () => {
+      const photo = await seedPhoto("cat");
+      mockSendTelegramPhotos.mockRejectedValue(new Error("disk gone"));
+      await attempt(photoInputs([photo]));
+      expect(await lost("initial")).toBe(1);
+    });
+
+    it("counts nothing when the photos or their links arrive", async () => {
+      const photo = await seedPhoto("cat");
+      await attempt(photoInputs([photo]));
+      mockSendTelegramPhotos.mockResolvedValue({
+        ok: false,
+        failedPhotos: [photoItem(photo)],
+        failure: RETRYABLE.failure,
+      });
+      await attempt({ ...photoInputs([photo]), attemptNo: 2 });
+      expect(await lost("initial")).toBe(0);
+    });
+
+    it("counts nothing when a migration sends the whole mail again", async () => {
+      const photo = await seedPhoto("cat");
+      mockSendTelegramPhotos.mockResolvedValue({
+        ok: false,
+        failedPhotos: [photoItem(photo)],
+        failure: MIGRATED.failure,
+      });
+      expect(await attempt(photoInputs([photo]))).toBe("chat_migrated");
+      expect(await lost("initial")).toBe(0);
+    });
+  });
+
+  describe("dead route", () => {
+    const inTopic = { chatId: OLD_CHAT, threadId: 9n, routingVersion: 0 };
+
+    async function aliasRow(): Promise<schema.EmailAddress> {
+      const [row] = await t.db
+        .select()
+        .from(schema.emailAddresses)
+        .where(eq(schema.emailAddresses.id, alias.id));
+      return row;
+    }
+
+    beforeEach(async () => {
+      await t.db
+        .update(schema.emailAddresses)
+        .set({ messageThreadId: 9n })
+        .where(eq(schema.emailAddresses.id, alias.id));
+    });
+
+    it.each(["initial", "retry"] as const)(
+      "pauses the alias of a deleted topic on the %s path and DMs its owner once",
+      async (path) => {
+        mockSendTelegramMessage.mockResolvedValue(TOPIC_DELETED);
+
+        expect(await attempt({ path, route: inTopic })).toBe("send_failed");
+
+        expect(await aliasRow()).toMatchObject({
+          status: "paused",
+          // Never re-routed to General.
+          chatId: OLD_CHAT,
+          messageThreadId: 9n,
+          routingVersion: 0,
+        });
+        expect(sendMessage).toHaveBeenCalledOnce();
+        const [chatId, text] = sendMessage.mock.calls[0] as [string, string];
+        expect(chatId).toBe(OWNER.toString());
+        expect(text).toContain(alias.fullAddress);
+        // The chat is alive, so it needs no probe.
+        expect(getChatMember).not.toHaveBeenCalled();
+      },
+    );
+
+    it("acts only after the refund and the caller's hooks", async () => {
+      mockSendTelegramMessage.mockResolvedValue(TOPIC_DELETED);
+      await attempt({
+        route: inTopic,
+        afterCommit: () => timeline.push("afterCommit"),
+        afterFailure: () => timeline.push("afterFailure"),
+      });
+      expect(timeline).toEqual([
+        "afterCommit",
+        "usage.refund.permanent_failure",
+        "afterFailure",
+        "alias.dead_route.notice_sent",
+      ]);
+      expect(await usage(ACCEPTED_MONTH)).toBe(0);
+    });
+
+    it("sends one DM when several mails fail on the same route at once", async () => {
+      mockSendTelegramMessage.mockResolvedValue(TOPIC_DELETED);
+      const others = await Promise.all(
+        [1, 2, 3].map(() => seedDeliveryLog(t.db, alias, { receivedAt: RECEIVED_AT })),
+      );
+      await Promise.all(
+        [log, ...others].map((deliveryLog) => attempt({ deliveryLog, route: inTopic })),
+      );
+      expect((await aliasRow()).status).toBe("paused");
+      expect(sendMessage).toHaveBeenCalledOnce();
+    });
+
+    it("pauses when a fresh probe confirms that the bot was removed", async () => {
+      mockSendTelegramMessage.mockResolvedValue(KICKED);
+      await attempt();
+      expect(getChatMember).toHaveBeenCalledOnce();
+      expect((await aliasRow()).status).toBe("paused");
+      expect(sendMessage).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      ["the bot is a member again", () => Promise.resolve({ status: "member" })],
+      ["the probe itself fails", () => Promise.reject(new Error("fetch failed"))],
+    ])("does not pause after a kick when %s", async (_name, probe) => {
+      mockSendTelegramMessage.mockResolvedValue(KICKED);
+      getChatMember.mockImplementationOnce(probe);
+      await attempt();
+      expect(getChatMember).toHaveBeenCalledOnce();
+      expect((await aliasRow()).status).toBe("active");
+      expect(sendMessage).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["another 403", failure(403, "Forbidden: not enough rights to send text messages")],
+      ["a closed topic", failure(400, "Bad Request: TOPIC_CLOSED")],
+      ["a retryable failure", RETRYABLE],
+      ["a migration", MIGRATED],
+    ])("does not pause on %s", async (_name, result) => {
+      mockSendTelegramMessage.mockResolvedValue(result);
+      await attempt({ route: inTopic });
+      expect((await aliasRow()).status).toBe("active");
+      expect(getChatMember).not.toHaveBeenCalled();
+      expect(sendMessage).not.toHaveBeenCalled();
+    });
+
+    it("does not pause an alias that delivers to the owner's own DM", async () => {
+      await t.db
+        .update(schema.emailAddresses)
+        .set({ chatId: OWNER, messageThreadId: null })
+        .where(eq(schema.emailAddresses.id, alias.id));
+      mockSendTelegramMessage.mockResolvedValue(failure(400, "Bad Request: chat not found"));
+      await attempt({ route: { chatId: OWNER, threadId: null, routingVersion: 0 } });
+      expect((await aliasRow()).status).toBe("active");
+      expect(getChatMember).not.toHaveBeenCalled();
+      expect(sendMessage).not.toHaveBeenCalled();
+    });
+
+    it("leaves an alias alone that was re-routed while the mail was being sent", async () => {
+      mockSendTelegramMessage.mockImplementation(async () => {
+        await t.db
+          .update(schema.emailAddresses)
+          .set({ messageThreadId: 10n, routingVersion: 1 })
+          .where(eq(schema.emailAddresses.id, alias.id));
+        return TOPIC_DELETED;
+      });
+      await attempt({ route: inTopic });
+      expect(await aliasRow()).toMatchObject({ status: "active", messageThreadId: 10n });
+      expect(sendMessage).not.toHaveBeenCalled();
+    });
+
+    it("lets a move during the probe win over the pause", async () => {
+      mockSendTelegramMessage.mockResolvedValue(KICKED);
+      getChatMember.mockImplementationOnce(async () => {
+        await t.db
+          .update(schema.emailAddresses)
+          .set({ chatId: NEW_CHAT, routingVersion: 1 })
+          .where(eq(schema.emailAddresses.id, alias.id));
+        return { status: "kicked" };
+      });
+      await attempt();
+      expect(await aliasRow()).toMatchObject({ status: "active", chatId: NEW_CHAT });
+      expect(sendMessage).not.toHaveBeenCalled();
+    });
+
+    it("keeps the pause and the settled delivery when the DM fails", async () => {
+      mockSendTelegramMessage.mockResolvedValue(TOPIC_DELETED);
+      sendMessage.mockRejectedValueOnce(new Error("Forbidden: bot was blocked by the user"));
+      expect(await attempt({ route: inTopic })).toBe("send_failed");
+      expect((await aliasRow()).status).toBe("paused");
+      expect((await readDeliveryLog(t.db, log.id)).finalStatus).toBe("permanently_failed");
+      expect(timeline).toContain("alias.dead_route.notice_failed");
+    });
   });
 
   describe("persistence", () => {

@@ -6,6 +6,9 @@
  *   left `failed`, and one retry-worker run delivers it as attempt 2. The
  *   mail is charged once, at acceptance.
  * - Bot kicked (403): permanent at once, no retry, and the charge refunded.
+ * - Dead route (deleted topic, or a kick the probe confirms): the alias is
+ *   paused, its owner gets one DM, and further mail is rejected. Any other
+ *   403, or an alias on the owner's own DM, stays active.
  * - Chat migrated (400 migrate_to_chat_id): the alias is re-pointed to the
  *   new chat and the retry delivers there.
  */
@@ -17,6 +20,7 @@ import {
   ALIAS_CHAT,
   ALLOWED_DOMAIN,
   ALLOWED_SENDER,
+  OWNER,
   SCENARIO_TEST_TIMEOUT_MS,
   envelopeFor,
   useScenarioHarness,
@@ -140,6 +144,86 @@ describe.skipIf(!hasTestDatabase)(
       expect(await h.attempts(logId)).toHaveLength(1);
       expect(h.telegram.callsTo("sendMessage", ALIAS_CHAT)).toHaveLength(1);
       expect((await h.usage()).delivered).toBe(0);
+    });
+
+    async function aliasStatus(aliasId: string): Promise<string> {
+      const [row] = await h.query<{ status: string }>(
+        "select status from email_addresses where id = $1",
+        [aliasId],
+      );
+      return row.status;
+    }
+
+    it("pauses an alias whose topic was deleted, DMs the owner once and rejects later mail", async () => {
+      const alias = await h.seedAlias();
+      await h.query("update email_addresses set message_thread_id = 77 where id = $1", [alias.id]);
+      h.telegram.failNext("sendMessage", TELEGRAM_ERRORS.topicDeleted, {
+        chatId: ALIAS_CHAT,
+        times: 10,
+      });
+
+      await acceptMail("Deleted topic");
+
+      expect((await h.deliveryLogs())[0].final_status).toBe("permanently_failed");
+      expect((await h.usage()).delivered).toBe(0);
+      expect(await aliasStatus(alias.id)).toBe("paused");
+      // One send into the topic, and nothing into General.
+      const sends = h.telegram.callsTo("sendMessage", ALIAS_CHAT);
+      expect(sends).toHaveLength(1);
+      expect(sends[0].payload["message_thread_id"]).toBe(77);
+      const notices = h.telegram.callsTo("sendMessage", OWNER);
+      expect(notices).toHaveLength(1);
+      expect(String(notices[0].payload["text"])).toContain(ALIAS_ADDRESS);
+      expect(JSON.stringify(notices[0].payload["reply_markup"])).toContain(alias.id);
+
+      expect((await h.preflight(envelope)).json()).toMatchObject({ accept: false });
+      await retryWhenDue();
+      expect(h.telegram.callsTo("sendMessage", ALIAS_CHAT)).toHaveLength(1);
+      expect(h.telegram.callsTo("sendMessage", OWNER)).toHaveLength(1);
+    });
+
+    it("pauses after a kick that the membership probe confirms", async () => {
+      const alias = await h.seedAlias();
+      h.telegram.failNext("sendMessage", TELEGRAM_ERRORS.botKicked, { chatId: ALIAS_CHAT });
+      h.telegram.failNext("getChatMember", TELEGRAM_ERRORS.botKicked, { chatId: ALIAS_CHAT });
+
+      await acceptMail("Kicked for good");
+
+      expect(await aliasStatus(alias.id)).toBe("paused");
+      expect(h.telegram.callsTo("sendMessage", OWNER)).toHaveLength(1);
+      expect((await h.preflight(envelope)).json()).toMatchObject({ accept: false });
+    });
+
+    it("keeps the alias active after a 403 that does not mean the chat is gone", async () => {
+      const alias = await h.seedAlias();
+      h.telegram.failNext("sendMessage", TELEGRAM_ERRORS.noRights, { chatId: ALIAS_CHAT });
+
+      await acceptMail("No rights");
+
+      expect((await h.deliveryLogs())[0].final_status).toBe("permanently_failed");
+      expect(await aliasStatus(alias.id)).toBe("active");
+      expect(h.telegram.callsTo("getChatMember")).toHaveLength(0);
+      expect(h.telegram.callsTo("sendMessage", OWNER)).toHaveLength(0);
+      expect((await h.preflight(envelope)).json()).toEqual({ accept: true });
+    });
+
+    it("keeps an alias on the owner's own DM active when that chat is unreachable", async () => {
+      const alias = await h.seedAlias();
+      await h.query("update email_addresses set chat_id = $2 where id = $1", [
+        alias.id,
+        OWNER.toString(),
+      ]);
+      h.telegram.failNext(
+        "sendMessage",
+        { error_code: 400, description: "Bad Request: chat not found" },
+        { chatId: OWNER },
+      );
+
+      await acceptMail("Own DM");
+
+      expect((await h.deliveryLogs())[0].final_status).toBe("permanently_failed");
+      expect(await aliasStatus(alias.id)).toBe("active");
+      expect(h.telegram.callsTo("sendMessage", OWNER)).toHaveLength(1);
     });
 
     it("re-points the alias when the chat migrated and delivers there on retry", async () => {
