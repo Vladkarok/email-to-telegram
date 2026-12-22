@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { Context, GrammyError, InlineKeyboard } from "grammy";
+import { Bot, Context, GrammyError, InlineKeyboard } from "grammy";
 import { createMockCtx } from "../../helpers/mockContext.js";
 import { getMessages } from "../../../src/i18n/index.js";
 
@@ -163,6 +163,8 @@ const {
   assertHostedAliasReady,
   assertHostedChatReady,
 } = await import("../../../src/telegram/bot.js");
+const { newemailHandler } = await import("../../../src/telegram/commands/newemail.js");
+const { ACCOUNT_COMMANDS } = await import("../../../src/telegram/groupInteraction.js");
 const { destroySessionStore, markPromptEnded } = await import("../../../src/telegram/session.js");
 const { metricsRegistry } = await import("../../../src/observability/metrics.js");
 
@@ -268,6 +270,13 @@ function markupEdits(ctx: ReturnType<typeof createMockCtx>): unknown[][] {
   return (ctx.api.editMessageReplyMarkup as ReturnType<typeof vi.fn>).mock.calls;
 }
 
+afterAll(() => {
+  mockAnswerCallbackQuery.mockRestore();
+  mockEditMessageText.mockRestore();
+  mockReply.mockRestore();
+  mockDeleteMessage.mockRestore();
+});
+
 describe("pending text flow", () => {
   const next = vi.fn().mockResolvedValue(undefined);
 
@@ -298,13 +307,6 @@ describe("pending text flow", () => {
     mockUpdateAliasStatus.mockResolvedValue(true);
     mockUpdateAliasLabel.mockResolvedValue(true);
     mockRemoveAllowRuleById.mockResolvedValue(true);
-  });
-
-  afterAll(() => {
-    mockAnswerCallbackQuery.mockRestore();
-    mockEditMessageText.mockRestore();
-    mockReply.mockRestore();
-    mockDeleteMessage.mockRestore();
   });
 
   it("leaves text from another chat to the other handlers", async () => {
@@ -2042,6 +2044,198 @@ describe("pending text flow", () => {
         { normalized: "github.com", matchType: "domain" },
       );
     });
+  });
+});
+
+describe("free text outside a prompt", () => {
+  type Keyboard = { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    destroySessionStore();
+    mockGetPending.mockReset().mockReturnValue(undefined);
+    mockAnswerCallbackQuery.mockResolvedValue(true);
+    mockEditMessageText.mockResolvedValue({} as never);
+    mockReply.mockResolvedValue({} as never);
+    mockCanManageChat.mockResolvedValue(true);
+    mockHasActiveHostedOrganization.mockResolvedValue(true);
+    mockFindChatById.mockResolvedValue({ id: 123n, title: "Test (DM)" });
+  });
+
+  async function send(
+    text: string,
+    {
+      chat = { id: 123, type: "private" },
+      languageCode,
+      bot = createInitializedBot(),
+    }: {
+      chat?: { id: number; type: "private" | "group" | "supergroup" };
+      languageCode?: string;
+      bot?: Bot;
+    } = {},
+  ): Promise<void> {
+    const command = /^\/\w+/.exec(text)?.[0];
+    bot.api.config.use(() => Promise.resolve({ ok: true, result: true } as never));
+    await bot.handleUpdate({
+      update_id: 3,
+      message: {
+        message_id: 7,
+        date: Math.floor(Date.now() / 1000),
+        chat,
+        from: { id: 123, is_bot: false, first_name: "Test", language_code: languageCode },
+        text,
+        ...(command
+          ? { entities: [{ type: "bot_command", offset: 0, length: command.length }] }
+          : {}),
+      },
+    } as never);
+  }
+
+  function sentButtons(): Array<{ text: string; callback_data: string }> {
+    const options = mockReply.mock.calls[0]?.[1] as { reply_markup: Keyboard };
+    return options.reply_markup.inline_keyboard.flat();
+  }
+
+  it.each(["en", "uk", "fr", "it"] as const)("in a DM answers in %s with buttons", async (l) => {
+    await send("hello?", { languageCode: l });
+
+    const messages = getMessages(l);
+    expect(mockReply).toHaveBeenCalledOnce();
+    expect(mockReply.mock.calls[0]?.[0]).toBe(messages.freeText.hint);
+    expect(sentButtons()).toEqual([
+      { text: messages.chatMenu.newEmailButton, callback_data: "cn:123" },
+      { text: messages.chatMenu.listEmailsButton, callback_data: "cl:123" },
+      { text: messages.freeText.allChatsButton, callback_data: "cs" },
+    ]);
+  });
+
+  it("answers a burst of messages once, and the next message after it again", async () => {
+    vi.useFakeTimers();
+    try {
+      const bot = createInitializedBot();
+      for (const part of ["one", "two", "three"]) await send(part, { bot });
+      expect(mockReply).toHaveBeenCalledOnce();
+
+      vi.advanceTimersByTime(6_000);
+      await send("four", { bot });
+      expect(mockReply).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("every button reaches its handler", async () => {
+    await send("hello?");
+    const [create, list, chats] = sentButtons();
+    const tap = (data: string): Promise<void> =>
+      createInitializedBot().handleUpdate(buildCallbackUpdate(data) as never);
+
+    await tap(create.callback_data);
+    expect(mockPromptForEmailAliasName).toHaveBeenCalledWith(
+      expect.anything(),
+      123n,
+      "Test (DM)",
+      null,
+      "edit",
+    );
+    await tap(list.callback_data);
+    expect(mockEditAliasListMenu).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      123n,
+      "Test (DM)",
+    );
+    mockEditMessageText.mockClear();
+    mockGetAccessibleChats.mockResolvedValueOnce([]);
+    await tap(chats.callback_data);
+    expect(mockEditMessageText).toHaveBeenCalledWith(getMessages("en").chatMenu.noChatsEdit);
+  });
+
+  it.each(["group", "supergroup"] as const)("stays silent in a %s", async (type) => {
+    await send("hello all", { chat: { id: GROUP_CHAT, type } });
+
+    expect(mockReply).not.toHaveBeenCalled();
+  });
+
+  it("leaves commands to their handlers, and unknown ones unanswered", async () => {
+    await send("/newemail");
+    expect(newemailHandler).toHaveBeenCalledOnce();
+
+    await send("/nosuchcommand");
+    expect(mockReply).not.toHaveBeenCalled();
+  });
+
+  it("leaves an answer to the open prompt", async () => {
+    mockCreateEmailAlias.mockResolvedValue({ kind: "created" });
+    useSessionStore({ action: "newemail", chatId: 123n, chatTitle: "DM", promptChatId: 123 });
+
+    await send("shop");
+
+    expect(mockCreateEmailAlias).toHaveBeenCalledOnce();
+    expect(mockReply).not.toHaveBeenCalled();
+  });
+
+  it("answers in the DM while a prompt is open in a group, and keeps that prompt", async () => {
+    const session = useSessionStore({
+      action: "newemail",
+      chatId: BigInt(GROUP_CHAT),
+      chatTitle: "Team",
+      promptChatId: GROUP_CHAT,
+    });
+
+    await send("hello?");
+
+    expect(mockReply).toHaveBeenCalledOnce();
+    expect(session.current()).toBeDefined();
+  });
+
+  const closedPrompt = (promptChatId: number) => ({
+    action: "newemail",
+    chatId: 123n,
+    chatTitle: "DM",
+    promptChatId,
+    rejections: 1,
+    retryUntil: Date.now() - 1,
+  });
+
+  it("ends a prompt past its retry window, then answers in a DM", async () => {
+    const session = useSessionStore(closedPrompt(123));
+
+    await send("thanks");
+
+    expect(session.current()).toBeUndefined();
+    expect(mockCreateEmailAlias).not.toHaveBeenCalled();
+    expect(mockReply).toHaveBeenCalledOnce();
+    expect(mockReply.mock.calls[0]?.[0]).toBe(getMessages("en").freeText.hint);
+  });
+
+  it("ends a prompt past its retry window silently in a group", async () => {
+    const session = useSessionStore(closedPrompt(GROUP_CHAT));
+
+    await send("thanks", { chat: { id: GROUP_CHAT, type: "supergroup" } });
+
+    expect(session.current()).toBeUndefined();
+    expect(mockReply).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing to a user the auth middleware stopped", async () => {
+    mockAuthMiddleware.mockImplementationOnce(() => Promise.resolve());
+
+    await send("hello?");
+
+    expect(mockReply).not.toHaveBeenCalled();
+  });
+});
+
+describe("ACCOUNT_COMMANDS", () => {
+  it("lists every command registered after auth", () => {
+    const command = vi.spyOn(Bot.prototype, "command");
+    createBot("test-token");
+    const registered = command.mock.calls.map(([name]) => name);
+    command.mockRestore();
+
+    const preAuth = ["start", "privacy", "delete_me", "export_me"];
+    expect(registered.sort()).toEqual([...preAuth, ...ACCOUNT_COMMANDS].sort());
   });
 });
 

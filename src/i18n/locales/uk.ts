@@ -60,6 +60,10 @@ export const uk = {
     backButton: "⬅️ Назад",
     managing: (chatTitle: string) => `Керування: <b>${chatTitle}</b>`,
   },
+  freeText: {
+    hint: "Не знаю, що робити з цим повідомленням. Скористайтеся кнопками нижче або надішліть /help, щоб побачити всі команди.",
+    allChatsButton: "👥 Усі чати",
+  },
   help: {
     support: (contact: string, issuesUrl: string) =>
       `Проблеми чи ідеї? Напишіть ${contact} або відкрийте issue: ${issuesUrl}`,
