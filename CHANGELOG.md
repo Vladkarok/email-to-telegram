@@ -18,6 +18,61 @@ that has been running in production.
 
 ## [Unreleased]
 
+## [1.19.0] — 2026-12-22
+
+Delivery reliability and recovery hardening, a 10-minute repeat window for
+attachment and view links, better operator failure visibility, and cleaner
+Telegram group/DM handling.
+
+### Upgrade notes
+
+- **No database migrations are required.**
+- **Standalone Docker Compose (`docs/examples/docker-compose.standalone.yml`):**
+  documented commands now pass `--env-file .env`, so `PGDATA_VOLUME` in `.env`
+  now takes effect. Check `PGDATA_VOLUME` in `.env` before running the updated
+  command on an existing standalone install so Compose attaches to your
+  existing Postgres volume.
+
+### Changed & Fixed
+
+- **Dead-route auto-pause and owner notice:** automatically pause an alias via
+  `routing_version` CAS when a target forum topic is deleted or a fresh probe
+  confirms a removed bot / unreachable chat, and send a single localized DM to
+  the owner linking back to the alias card (`/listemail`) without redirecting
+  mail into General (#237).
+- **Telegram rate-limit handling:** respect `retry_after` within a bounded wait
+  budget, allow one photo retry on explicit `429` by re-opening the attachment
+  stream, and track post-text attachment losses in
+  `email_to_telegram_attachments_lost_total` (#237).
+- **Safer plaintext cleaning:** strip only trailing `>` quote blocks and their
+  attribution line, preserve inline quotes and forwarded messages, require
+  strict RFC 3676 `-- ` with at most 10 trailing lines for signatures, append a
+  `[… N quoted lines hidden]` note when lines are removed, and align plaintext
+  copy across all four locales (#237).
+- **Recovery crash and age bounds:** stop retrying pending raw emails after 3
+  crashes or once older than `RAW_EMAIL_TTL_HOURS`, recording `recovery_crash`
+  and `recovery_expired` loss stages (#237).
+- **10-minute link repeat window and hardened `/view`:** keep `/dl` and `/view`
+  links reusable for 10 minutes after first open (non-sliding, egress charged
+  per served request), disable `HEAD` on `/dl`, refund egress on pre-response
+  disconnects, bound HTML size and tag nesting in `/view`, and show the error
+  page on parse failure before charging egress (#238).
+- **Operator visibility and resilience:** trip inbound health on
+  `invalid_signature` at `/inbound/preflight` (cleared by any valid signature),
+  write 4 KiB in the disk health probe, add uptime checks for lost mail,
+  stalled pending files, and nightly backups, normalize inbound alias lookup to
+  lowercase, unwrap Drizzle Postgres error causes (`23505` duplicate handling),
+  and warn instead of aborting startup on missing sample attachment files after
+  a DB-only restore (#238).
+- **Hosted group auth and DM guidance:** ignore passive group chatter and other
+  bots' commands in hosted group auth so bystanders do not create accounts or
+  consume signup limits; reply with a rate-limited hint and action buttons to
+  stray free text in private DMs (#240).
+- **Standalone Compose and CI hygiene:** require `POSTGRES_PASSWORD` in
+  `docs/examples/docker-compose.standalone.yml`, pass `--env-file .env` in
+  standalone docs, and push CI images to GHCR with the workflow `github.token`
+  (#239).
+
 ## [1.18.1] — 2026-12-22
 
 Security hardening of inbound mail handling. Self-hosters should upgrade.
@@ -1030,7 +1085,8 @@ Planned scope for the first public-tagged release:
 - Hosted-service draft policies (acceptable use, pricing direction,
   privacy and data requests) under `docs/hosted/`.
 
-[Unreleased]: https://github.com/Vladkarok/email-to-telegram/compare/v1.18.1...HEAD
+[Unreleased]: https://github.com/Vladkarok/email-to-telegram/compare/v1.19.0...HEAD
+[1.19.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.18.1...v1.19.0
 [1.18.1]: https://github.com/Vladkarok/email-to-telegram/compare/v1.18.0...v1.18.1
 [1.18.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.17.0...v1.18.0
 [1.17.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.16.0...v1.17.0
