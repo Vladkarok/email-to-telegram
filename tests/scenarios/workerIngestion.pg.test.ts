@@ -7,15 +7,20 @@
  * entrypoint (`cloudflare-worker/src/worker.ts`) and its WebCrypto HMAC
  * signing, verifying that the Worker and VPS wire/signature contract agree.
  */
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import workerModule from "../../cloudflare-worker/src/worker.ts";
+import { overwritePendingRawEmailMeta, writeRawEmail } from "../../src/storage/disk.js";
 import { hasTestDatabase } from "../helpers/pgTestDb.js";
-import { getPlanDefinition } from "./entrypoints.js";
+import { getPlanDefinition, markBotHealthy } from "./entrypoints.js";
 import {
   ALIAS_ADDRESS,
   ALIAS_CHAT,
   ALLOWED_DOMAIN,
   ALLOWED_SENDER,
+  HOSTED_DOMAIN,
+  LOCAL_PART,
   OWNER,
   PUBLIC_BASE_URL,
   SCENARIO_TEST_TIMEOUT_MS,
@@ -201,6 +206,61 @@ describe.skipIf(!hasTestDatabase)(
       expect(await h.deliveryLogs()).toHaveLength(0);
       expect(await h.rawFiles()).toEqual([]);
       expect((await h.usage()).rejected).toBe(1);
+    });
+
+    describe("a mail with too many lines", () => {
+      const tooManyLines = () =>
+        buildMail({
+          from: ALLOWED_SENDER,
+          to: ALIAS_ADDRESS,
+          subject: "Many lines",
+          text: "\r\n".repeat(500_001),
+        });
+
+      async function expectNothingKept(): Promise<void> {
+        // Neither the .eml nor its metadata file next to it.
+        expect(await h.rawFiles()).toEqual([]);
+        expect(await h.deliveryLogs()).toHaveLength(0);
+        expect(await h.usage()).toEqual({ delivered: 0, rejected: 0, egressBytes: 0 });
+        expect(h.telegram.calls).toEqual([]);
+      }
+
+      it("is rejected permanently and leaves no file when uploaded", async () => {
+        await h.seedAlias();
+        const { env, paths } = wireWorkerFetch();
+        const message = createWorkerMessage(await tooManyLines());
+
+        await emailWorker.email(message, env, createWorkerContext());
+
+        expect(paths).toEqual(["/inbound/preflight", "/inbound/raw"]);
+        // The Worker's answer to a 413.
+        expect(message.setReject).toHaveBeenCalledWith(
+          "Message size exceeds fixed maximum message size",
+        );
+        await expectNothingKept();
+      });
+
+      it("is discarded by raw recovery when an earlier request left it behind", async () => {
+        await h.seedAlias();
+        const rawEmailPath = join(h.rawEmailDir, "2026-01-01", `${randomUUID()}.eml`);
+        await writeRawEmail(rawEmailPath, await tooManyLines());
+        await overwritePendingRawEmailMeta({
+          rawEmailPath,
+          localPart: LOCAL_PART,
+          recipientDomain: HOSTED_DOMAIN,
+          envelopeFrom: ALLOWED_SENDER,
+          rawEmailEncryptionMode: "none",
+          rawEmailWrappedDek: null,
+          rawEmailKekKeyId: null,
+          createdAt: new Date(Date.now() - 10 * 60_000).toISOString(),
+        });
+        expect(await h.rawFiles()).toHaveLength(2);
+
+        markBotHealthy();
+        await h.runRetryWorker();
+
+        await expectNothingKept();
+      });
     });
 
     it("permanently rejects at preflight when hosted inbound blocklist matches, without uploading raw mail", async () => {

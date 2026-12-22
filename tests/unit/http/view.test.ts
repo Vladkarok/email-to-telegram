@@ -230,7 +230,8 @@ describe("/view/:token", () => {
     mockReadRawEmail.mockResolvedValue(
       Buffer.concat([
         Buffer.from("From: sender@example.com\r\nTo: alerts@example.com\r\nSubject: Big\r\n\r\n"),
-        Buffer.alloc(16 * 1024 * 1024, 0x61),
+        // Each byte is escaped to five in the page.
+        Buffer.alloc(5 * 1024 * 1024, "&"),
       ]),
     );
     const app = await buildApp();

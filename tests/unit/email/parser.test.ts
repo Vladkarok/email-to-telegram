@@ -7,6 +7,7 @@ import {
   sanitizeAttachmentContentType,
   sanitizeAttachmentFilename,
 } from "../../../src/email/parser.js";
+import { renderEmail } from "../../../src/email/renderer.js";
 
 function fixture(name: string) {
   return readFileSync(join(import.meta.dirname, "../../fixtures", name));
@@ -245,5 +246,163 @@ describe("attachment metadata limits", () => {
     expect(att?.filename).toBe("n".repeat(251) + ".txt");
     expect(att?.contentType).toBe("application/" + "x".repeat(115));
     expect(att?.content.toString()).toBe("hello");
+  });
+});
+
+describe("parseEmail field bounds", () => {
+  function mail(headers: string[], body = "body"): Buffer {
+    return Buffer.from([...headers, "", body].join("\r\n"));
+  }
+
+  it.each([
+    ["a@example.com", "example.com"],
+    ['"x@other.example"@example.com', "example.com"],
+    ['"x\\"@other.example"@example.com', "example.com"],
+    ["a@other.example@example.com", null],
+  ])("takes the From domain of %s as %s", async (from, domain) => {
+    const raw = mail([`From: ${from}`]);
+    expect((await parseEmail(raw, raw.length)).headerFromDomain).toBe(domain);
+  });
+
+  it("keeps a Message-ID of 998 bytes and hashes a longer one", async () => {
+    const parse = async (length: number) => {
+      const id = `<${"m".repeat(length - 2)}>`;
+      const raw = mail(["From: a@example.com", `Message-ID: ${id}`]);
+      return { id, messageId: (await parseEmail(raw, raw.length)).messageId };
+    };
+    const kept = await parse(998);
+    expect(kept.messageId).toBe(kept.id);
+
+    const hashed = await parse(999);
+    const digest = createHash("sha256").update(hashed.id).digest("hex");
+    expect(hashed.messageId).toBe(`<sha256:${digest}>`);
+    expect((await parse(999)).messageId).toBe(hashed.messageId);
+    expect((await parse(1000)).messageId).not.toBe(hashed.messageId);
+  });
+
+  it("removes NUL characters from the stored fields", async () => {
+    const raw = mail([
+      "From: =?utf-8?q?Na=00me?= <a@example.com>",
+      "Subject: =?utf-8?q?Hel=00lo?=",
+      "Message-ID: =?utf-8?q?<i=00d@example.com>?=",
+    ]);
+    const result = await parseEmail(raw, raw.length);
+    expect(result.subject).toBe("Hello");
+    expect(result.headerFrom).toBe('"Name" <a@example.com>');
+    expect(result.headerFromDisplay).toBe("Name <a@example.com>");
+    expect(result.messageId).toBe("<id@example.com>");
+    expect(JSON.stringify(result)).not.toContain("\\u0000");
+  });
+
+  it("caps an oversized From at 320 whole characters", async () => {
+    const name = Buffer.from("\u{1F600}".repeat(400)).toString("base64");
+    const raw = mail([`From: =?utf-8?b?${name}?= <${"a".repeat(400)}@example.com>`]);
+    const result = await parseEmail(raw, raw.length);
+    expect(Array.from(result.headerFrom ?? "")).toHaveLength(320);
+    expect(result.headerFrom).not.toMatch(/\p{Cs}/u);
+    expect(result.envelopeFrom).toBe("a".repeat(320));
+    // The identity allow rules match is not cut.
+    expect(result.headerFromEmail).toBe(`${"a".repeat(400)}@example.com`);
+  });
+
+  it("hashes a large HTML-only body as it is", async () => {
+    const html = `<p>${"x".repeat(1_000_000)}</p>`;
+    const raw = mail(["From: a@example.com", "Content-Type: text/html"], html);
+    const result = await parseEmail(raw, raw.length);
+    expect(result.textBody).toBeNull();
+    expect(result.htmlBody).toBe(html);
+    expect(result.bodySha256).toBe(createHash("sha256").update(html).digest("hex"));
+  });
+
+  it("has no author when there is more than one From field", async () => {
+    const raw = mail(["From: a@example.com", "From: b@example.com"]);
+    const result = await parseEmail(raw, raw.length);
+    expect(result.headerFromEmail).toBeNull();
+    expect(result.headerFromDomain).toBeNull();
+  });
+});
+
+describe("mail with both HTML and text parts", () => {
+  const FOOTER = "You get this mail because you subscribed.";
+
+  function multipart(subtype: string, ...parts: [type: string, body: string][]) {
+    const raw = Buffer.from(
+      [
+        "From: a@example.com",
+        `Content-Type: multipart/${subtype}; boundary=b`,
+        "",
+        ...parts.flatMap(([type, body]) => ["--b", `Content-Type: ${type}`, "", body]),
+        "--b--",
+        "",
+      ].join("\r\n"),
+    );
+    return parseEmail(raw, raw.length);
+  }
+
+  const news = (text: string) => `<h1>News</h1>${`<p>${text}</p>`.repeat(50_000)}`;
+
+  it("keeps a large HTML body above a short text footer in both render modes", async () => {
+    const email = await multipart(
+      "mixed",
+      ["text/html", news("first story")],
+      ["text/plain", FOOTER],
+    );
+    expect(email.htmlBody).toContain("first story");
+    expect(email.htmlBody).toContain(FOOTER);
+    for (const mode of ["plaintext", "html"] as const) {
+      expect(renderEmail(email, mode, "alerts@example.com", [])).toContain("first story");
+    }
+  });
+
+  it("shows a short HTML part and the text footer in both render modes", async () => {
+    const email = await multipart("mixed", ["text/html", "<p>Hello</p>"], ["text/plain", FOOTER]);
+    for (const mode of ["plaintext", "html"] as const) {
+      const text = renderEmail(email, mode, "alerts@example.com", []);
+      expect(text).toMatch(new RegExp(`Hello\\s+${FOOTER}$`));
+    }
+  });
+
+  it("uses the text alternative in plaintext mode", async () => {
+    const email = await multipart(
+      "alternative",
+      ["text/plain", "Plain hello"],
+      ["text/html", "<p>HTML hello</p>"],
+    );
+    expect(renderEmail(email, "plaintext", "alerts@example.com", [])).toContain("Plain hello");
+  });
+
+  it("shows an HTML part after a text part in both render modes", async () => {
+    const email = await multipart("mixed", ["text/plain", "Intro"], ["text/html", "<p>Hello</p>"]);
+    for (const mode of ["plaintext", "html"] as const) {
+      const text = renderEmail(email, mode, "alerts@example.com", []);
+      expect(text).toMatch(/Intro\s+Hello$/);
+    }
+  });
+
+  describe("body hash", () => {
+    const hash = async (subtype: string, html: string, text = FOOTER) =>
+      (await multipart(subtype, ["text/plain", text], ["text/html", html])).bodySha256;
+
+    it("is that of the text when the text is a full version of the mail", async () => {
+      const expected = createHash("sha256").update(FOOTER).digest("hex");
+      expect(await hash("alternative", '<img src="https://example.com/1">')).toBe(expected);
+      expect(await hash("alternative", '<img src="https://example.com/2">')).toBe(expected);
+    });
+
+    it("covers HTML that has no text version", async () => {
+      expect(await hash("mixed", news("one"))).toBe(await hash("mixed", news("one")));
+      expect(await hash("mixed", news("one"))).not.toBe(await hash("mixed", news("two")));
+      expect(await hash("mixed", news("one"))).not.toBe(await hash("mixed", news("one"), "Other"));
+    });
+
+    it("is missing for HTML that shows nothing", async () => {
+      const htmlOnly = async (html: string) => {
+        const raw = Buffer.from(`Content-Type: text/html\r\n\r\n${html}`);
+        return (await parseEmail(raw, raw.length)).bodySha256;
+      };
+      expect(await htmlOnly("<html><body> </body></html>")).toBeNull();
+      expect(await htmlOnly('<img src="https://example.com/1">')).not.toBeNull();
+      expect(await htmlOnly("<p>Hi</p>")).not.toBeNull();
+    });
   });
 });
