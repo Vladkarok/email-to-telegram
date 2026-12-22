@@ -1,17 +1,21 @@
 # Updating an install made from this file, from the repository root after
 # `git pull`: build the new image, apply its migrations while the old app
-# keeps serving, then replace the app container.
+# keeps serving, then replace the app container. Every command with
+# `-f` and this file needs `--env-file .env`: Compose looks for .env next to
+# this file, not in the repository root, and refuses to run without
+# POSTGRES_PASSWORD.
 #
-#   docker compose -f docs/examples/docker-compose.standalone.yml build app
-#   docker compose -f docs/examples/docker-compose.standalone.yml run --rm --no-deps -T app node dist/index.js --migrate-only
-#   docker compose -f docs/examples/docker-compose.standalone.yml up -d
+#   docker compose --env-file .env -f docs/examples/docker-compose.standalone.yml build app
+#   docker compose --env-file .env -f docs/examples/docker-compose.standalone.yml run --rm --no-deps -T app node dist/index.js --migrate-only
+#   docker compose --env-file .env -f docs/examples/docker-compose.standalone.yml up -d
 #
 # Once, when updating from v1.13 or earlier (Postgres 16) to v1.14 or later,
 # move the database into the Postgres 18 volume before the steps above, and
-# start the database on it before the migration (README, "Postgres 18"):
+# start the database on it before the migration (README, "Postgres 18"). With
+# COMPOSE_FILE set instead of -f, Compose does read the repository root's .env:
 #
 #   COMPOSE_FILE=docs/examples/docker-compose.standalone.yml bash scripts/pg-major-upgrade.sh --yes
-#   docker compose -f docs/examples/docker-compose.standalone.yml up -d --force-recreate postgres
+#   docker compose --env-file .env -f docs/examples/docker-compose.standalone.yml up -d --force-recreate postgres
 #
 # Do not create that volume by hand on an existing install: Postgres would
 # start on an empty database.
@@ -90,7 +94,7 @@ services:
     environment:
       POSTGRES_DB: emailtelegram
       POSTGRES_USER: emailtelegram
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env, passed with --env-file .env}
     volumes:
       # Postgres 18 keeps its data in /var/lib/postgresql/18/docker.
       - pgdata18:/var/lib/postgresql
