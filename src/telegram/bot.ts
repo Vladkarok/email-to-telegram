@@ -101,6 +101,7 @@ import {
   CB_DELETE_ME_CONFIRM,
   CB_DELETE_ME_CANCEL,
 } from "./callbacks.js";
+import { createFreeTextFallback } from "./freeTextFallback.js";
 import { chatMemberHandler } from "./handlers/chatMember.js";
 import { migrateToChatIdHandler, migrateFromChatIdHandler } from "./chatMigration.js";
 import {
@@ -260,6 +261,9 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
   bot.command("usage", usageHandler);
   bot.command("billing", billingHandler);
   bot.command("donate", donateHandler);
+
+  // Text that no command and no open prompt took: a hint with buttons in a DM
+  bot.on("message:text", createFreeTextFallback());
 
   // lang:{locale} — set bot language
   bot.callbackQuery(CB_LANGUAGE_SET.pattern, languageCallbackHandler);

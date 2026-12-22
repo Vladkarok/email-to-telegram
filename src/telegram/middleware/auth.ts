@@ -10,6 +10,7 @@ import {
 } from "../../abuse/hostedOnboarding.js";
 import { RateLimiter } from "../../utils/rateLimit.js";
 import { getMessages, localeFromTelegram } from "../../i18n/index.js";
+import { isPassiveGroupUpdate } from "../groupInteraction.js";
 
 // 30 commands per minute per user; sweep idle keys every 60 s to prevent memory growth
 const limiter = new RateLimiter(30, 60_000);
@@ -17,6 +18,12 @@ limiter.startSweep();
 
 export async function authMiddleware(ctx: Context, next: NextFunction): Promise<void> {
   if (!ctx.from) return;
+
+  // Hosted: a member who only chats in a group gets no account and takes
+  // nothing from the shared signup cap. Checked before the rate limit, whose
+  // reply would land in the group's conversation.
+  const hosted = getConfig().appMode === "hosted";
+  if (hosted && isPassiveGroupUpdate(ctx)) return;
 
   if (!limiter.check(String(ctx.from.id))) {
     await ctx.reply(
@@ -32,7 +39,7 @@ export async function authMiddleware(ctx: Context, next: NextFunction): Promise<
     locale: localeFromTelegram(ctx.from.language_code),
   };
 
-  if (getConfig().appMode === "hosted") {
+  if (hosted) {
     try {
       await ensureUserWithOnboardingLimit(db, userData);
     } catch (err: unknown) {

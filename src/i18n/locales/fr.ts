@@ -54,6 +54,10 @@ export const fr = {
     backButton: "⬅️ Retour",
     managing: (chatTitle: string) => `Gestion : <b>${chatTitle}</b>`,
   },
+  freeText: {
+    hint: "Je ne sais pas quoi faire de ce message. Utilisez les boutons ci-dessous ou envoyez /help pour voir toutes les commandes.",
+    allChatsButton: "👥 Tous les chats",
+  },
   help: {
     support: (contact: string, issuesUrl: string) =>
       `Un problème ou une idée ? Écrivez à ${contact} ou ouvrez une issue : ${issuesUrl}`,
