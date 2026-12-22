@@ -263,6 +263,57 @@ describe("renderEmail", () => {
     });
   });
 
+  describe("plaintext mode for HTML-only mail", () => {
+    const render = (htmlBody: string) =>
+      renderEmailForDelivery(
+        { ...BASE, textBody: null, htmlBody },
+        "plaintext",
+        "a@example.com",
+        [],
+      );
+    const body = (htmlBody: string) => render(htmlBody).text.split("\n\n").slice(1).join("\n\n");
+
+    it("removes the quoted reply and the signature, as it does for a text part", () => {
+      expect(body("<p>Yes</p><blockquote>Shall we?<br>Bob</blockquote><p>See you</p>")).toBe(
+        "Yes\n\n\nSee you",
+      );
+      expect(
+        body(
+          '<div>Yes</div><div>On Monday Bob &lt;<a href="mailto:bob@example.com">bob@example.com</a>&gt; wrote:<br>' +
+            "</div><blockquote>Shall we?</blockquote>",
+        ),
+      ).toBe("Yes");
+      expect(body("<div>Yes<br>-- <br>Alice</div>")).toBe("Yes");
+    });
+
+    it("keeps mail that is only a quote", () => {
+      expect(body("<blockquote>Forwarded text</blockquote>")).toBe("> Forwarded text");
+    });
+
+    it("builds the links of the rich version from the known destinations", () => {
+      const { text, richHtml } = render(
+        '<p><a href="https://example.com/?t=1">https://example.com/?t=1</a>(valid for a day)</p>' +
+          '<p><a href="https://real.example/">https://decoy.example</a></p>',
+      );
+      expect(text).toContain("https://example.com/?t=1(valid for a day)");
+      expect(text).not.toMatch(/[\ufdd0\ufdd1]/);
+      expect(richHtml).toContain(
+        '<p><a href="https://example.com/?t=1">https://example.com/?t=1</a>(valid for a day)</p>' +
+          '<p>https://decoy.example [<a href="https://real.example/">https://real.example/</a>]</p>',
+      );
+    });
+  });
+
+  it("keeps line breaks when a formatted message has to be cut", () => {
+    const email = { ...BASE, htmlBody: "<p>line</p>".repeat(550), textBody: null };
+    const long = { ...email, htmlBody: `<div>${"line<br>".repeat(2_000)}</div>` };
+    for (const each of [email, long]) {
+      const text = renderEmail(each, "html", "a@example.com", []);
+      expect(text).toContain("line\n");
+      expect(text).not.toContain("line line");
+    }
+  });
+
   describe("delivery rendering", () => {
     it("renders a Veeam-style report as native tables plus a mobile-first fallback", () => {
       const htmlBody = readFileSync(
@@ -396,6 +447,27 @@ describe("renderEmail", () => {
         expect(rendered.richHtml).toBeUndefined();
         expect(rendered.richIneligibleReason).toBe(reason);
       });
+
+      it.each(["html", "plaintext"] as const)(
+        "handles a text body of ten million short lines in %s mode",
+        (mode) => {
+          const textBody = `first\r\n${"\r".repeat(10_000_000)}last`;
+          const start = performance.now();
+          const rendered = renderEmailForDelivery(
+            { ...BASE, textBody },
+            mode,
+            "alerts@example.com",
+            [],
+          );
+
+          expect(performance.now() - start).toBeLessThan(2_000);
+          expect(rendered.text).toContain("first");
+          expect(rendered.text).toContain("[... truncated]");
+          // What is left would fit a rich message, but "last" was never read.
+          expect(rendered.richHtml).toBeUndefined();
+          expect(rendered.richIneligibleReason).toBe("input_limit");
+        },
+      );
 
       it("reports the first limit hit in check order", () => {
         const rendered = reasonFor({
@@ -866,5 +938,68 @@ describe("renderPrivacyAlert", () => {
 
   it("shows unknown sender for an empty From", async () => {
     expect(await alertLines("")).toContain("Sender: unknown sender");
+  });
+});
+
+describe("HTML bodies in plaintext mode", () => {
+  const render = (htmlBody: string) =>
+    renderEmail({ ...BASE, textBody: null, htmlBody }, "plaintext", "alerts@example.com", []);
+
+  it("shows where links lead", () => {
+    const text = render(
+      '<p>Please <b><a href="https://example.com/confirm?a=1&amp;b=2">confirm</a> it</b> today.</p>' +
+        '<ul><li><a href="https://example.com/help">Help</a></li></ul>' +
+        '<table><tr><td>Order</td><td><a href="https://example.com/o/1">1</a></td></tr></table>',
+    );
+    expect(text).toContain("Please confirm [https://example.com/confirm?a=1&b=2] it today.");
+    expect(text).toContain("• Help [https://example.com/help]");
+    expect(text).toContain("Order: 1 [https://example.com/o/1]");
+  });
+
+  it("does not repeat a destination that the label already shows", () => {
+    expect(
+      render(
+        '<p><a href="https://example.com/">https://example.com</a> ' +
+          '<a href="mailto:a@example.com">a@example.com</a> <a href="javascript:x">plain</a></p>',
+      ),
+    ).toMatch(/\n\nhttps:\/\/example\.com a@example\.com plain$/);
+  });
+});
+
+describe("messages cut at the length limit", () => {
+  it.each(["plaintext", "html"] as const)("keeps characters whole in %s mode", (mode) => {
+    // Two lengths, so that a cut falls inside a pair in one of them.
+    for (const prefix of ["", "x"]) {
+      const textBody = prefix + "\u{1F600}".repeat(4_000);
+      const text = renderEmail({ ...BASE, textBody }, mode, "alerts@example.com", []);
+      expect(text.length).toBeLessThanOrEqual(4096);
+      expect(text).toContain("[... truncated]");
+      expect(text).not.toMatch(/\p{Cs}/u);
+    }
+  });
+
+  it("keeps the header, the notice and all attachment links around cut markup", () => {
+    const links = ["a", "b"].map((name) => ({
+      filename: `${name}.pdf`,
+      sizeBytes: 1,
+      url: `https://relay.example/d/${name}`,
+    }));
+    const item = (i: number) =>
+      `<p><b>Heading ${i}</b> text <a href="https://example.com/${"q".repeat(60)}/${i}">More</a></p>`;
+    const items = Array.from({ length: 60 }, (_, i) => item(i)).join("");
+    for (const body of [items, `<p><b>${"word &amp; ".repeat(1_000)}</b></p>`]) {
+      for (let padding = 0; padding < 150; padding++) {
+        const htmlBody = `<p>${"x".repeat(padding)}</p>${body}`;
+        const email = { ...BASE, textBody: null, htmlBody };
+        for (const attachments of [[], links]) {
+          const text = renderEmail(email, "html", "alerts@example.com", attachments);
+          expect(text.length).toBeLessThanOrEqual(4096);
+          expect(text.startsWith("<blockquote><b>From:</b>")).toBe(true);
+          expect(text).toContain("[... truncated]");
+          for (const { url } of attachments) expect(text).toContain(`<a href="${url}">`);
+          expect(text.split("</blockquote>")[1]).not.toMatch(/&lt;|&amp;a/);
+        }
+      }
+    }
   });
 });

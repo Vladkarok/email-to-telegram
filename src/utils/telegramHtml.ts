@@ -1,14 +1,13 @@
 import { renderStructuredEmailHtml } from "./structuredEmailHtml.js";
 
-/** Render untrusted email HTML into Telegram's classic HTML subset. */
+/** Close and clean up Telegram's classic HTML, for a message that had to be cut. */
 export function sanitizeTelegramHtml(html: string): string {
-  return renderStructuredEmailHtml(html).classicHtml;
+  return renderStructuredEmailHtml(html, { preserveLines: true }).classicHtml;
 }
 
-/** Render untrusted email HTML as readable plain text. */
-export function stripHtml(html: string): string {
-  return renderStructuredEmailHtml(html).plainText;
-}
-
-export { renderStructuredEmailHtml } from "./structuredEmailHtml.js";
+export {
+  markedLinksToHtml,
+  renderStructuredEmailHtml,
+  withoutLinkMarks,
+} from "./structuredEmailHtml.js";
 export type { StructuredHtmlResult, StructuredHtmlStats } from "./structuredEmailHtml.js";
