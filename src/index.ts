@@ -17,7 +17,7 @@ import { upsertAllowedUser } from "./db/repos/users.js";
 import { createRetryRunner, runRetryWorker } from "./email/retry.js";
 import { reconcileActivationMarkers, runCleanup } from "./storage/cleanup.js";
 import { shutdownActivationNotices } from "./activation/notice.js";
-import { runUptimeCheck } from "./utils/uptime.js";
+import { noteBackupResult, runUptimeCheck } from "./utils/uptime.js";
 import { pipelineTracker } from "./utils/inFlight.js";
 import { startSessionSweep, destroySessionStore } from "./telegram/session.js";
 import { configureStorageEncryption } from "./security/encryption.js";
@@ -161,6 +161,9 @@ async function main() {
         healthchecksUrl: config.healthchecksUrl,
         alertChatId: config.alertChatId,
         probeDirs: [config.attachmentDir, config.rawEmailDir],
+        rawEmailDir: config.rawEmailDir,
+        backupDir: config.backupDir,
+        ignoreRecipientSideLosses: config.appMode === "hosted",
       }).catch((err: unknown) => {
         logger.error({ err }, "uptime check error");
       });
@@ -191,6 +194,7 @@ async function main() {
             [config.backupDir!],
             { env: { ...process.env, DATABASE_URL: config.databaseUrl } },
             (err, stdout, stderr) => {
+              noteBackupResult(!err);
               if (err) {
                 logger.error({ err, stderr }, "backup failed");
               } else {

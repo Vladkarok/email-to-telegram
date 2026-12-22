@@ -1,10 +1,21 @@
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { eq, isNull, and, lt } from "drizzle-orm";
+import { eq, gt, isNull, and, lt, or, sql } from "drizzle-orm";
 import { attachmentLinks, attachments, deliveryLogs } from "../schema.js";
 import type * as schema from "../schema.js";
 import { hashStoredToken } from "../../utils/tokens.js";
 
 type Db = NodePgDatabase<typeof schema>;
+
+/**
+ * How long a download or view link keeps working after its first use. Counted
+ * from the first use only: a repeat never extends it.
+ */
+export const LINK_REPEAT_WINDOW_MS = 10 * 60 * 1000;
+
+/** True once a link's repeat window is over; an unused link has none yet. */
+export function isLinkUsedUp(firstUsedAt: Date | null, now: Date): boolean {
+  return firstUsedAt !== null && firstUsedAt.getTime() + LINK_REPEAT_WINDOW_MS <= now.getTime();
+}
 
 export interface AttachmentLinkWithAttachment {
   id: string;
@@ -71,9 +82,9 @@ export async function findAttachmentLinkByToken(
 }
 
 /**
- * Atomically marks the link as downloaded only if it hasn't been already.
- * Returns true if this call claimed the download, false if already consumed
- * (concurrent request beat us to it).
+ * Atomically claims one download. The first claim stamps `downloaded_at`; a
+ * repeat inside the window succeeds and leaves the stamp as it is. False when
+ * the link has expired or its window is over.
  */
 export async function markLinkDownloaded(
   db: Db,
@@ -82,17 +93,33 @@ export async function markLinkDownloaded(
 ): Promise<boolean> {
   const rows = await db
     .update(attachmentLinks)
-    .set({ downloadedAt: claimedAt })
-    .where(and(eq(attachmentLinks.id, linkId), isNull(attachmentLinks.downloadedAt)))
+    .set({
+      downloadedAt: sql`coalesce(${attachmentLinks.downloadedAt}, ${sql.param(claimedAt, attachmentLinks.downloadedAt)})`,
+    })
+    .where(
+      and(
+        eq(attachmentLinks.id, linkId),
+        gt(attachmentLinks.expiresAt, claimedAt),
+        or(
+          isNull(attachmentLinks.downloadedAt),
+          gt(attachmentLinks.downloadedAt, new Date(claimedAt.getTime() - LINK_REPEAT_WINDOW_MS)),
+        ),
+      ),
+    )
     .returning({ id: attachmentLinks.id });
   return rows.length > 0;
 }
 
 /**
- * Undoes a claim made by markLinkDownloaded when the file could not be served
- * at all, so the one-time link stays usable. Matches on the claim's own
- * timestamp: only the request that made the claim can release it, never a
- * claim some other request holds. Returns true if the claim was released.
+ * Undoes the first claim made by markLinkDownloaded when the file could not be
+ * served at all, so the repeat window does not start. Matches on the claim's
+ * own timestamp: a repeat, or any other request, never releases the first
+ * claim. Returns true if the claim was released.
+ *
+ * A repeat leaves no trace of its own, so if one was served while the first
+ * request was still failing, the release makes the link count as unused again.
+ * That takes a transient failure in the same moment, and `expires_at` still
+ * ends the link.
  */
 export async function releaseLinkDownload(
   db: Db,

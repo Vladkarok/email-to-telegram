@@ -1,7 +1,8 @@
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { and, eq, gt, isNull, lt } from "drizzle-orm";
+import { and, eq, gt, isNull, lt, or, sql } from "drizzle-orm";
 import { deliveryLogs, deliveryViewLinks } from "../schema.js";
 import type * as schema from "../schema.js";
+import { LINK_REPEAT_WINDOW_MS } from "./attachmentLinks.js";
 
 type Db = NodePgDatabase<typeof schema>;
 
@@ -122,15 +123,25 @@ export async function deleteExpiredDeliveryViewLinks(db: Db, now: Date): Promise
   return (result as unknown as { rowCount?: number }).rowCount ?? 0;
 }
 
+/**
+ * Atomically claims one view. The first claim stamps `viewed_at`; a repeat
+ * inside the window succeeds and leaves the stamp as it is. False when the
+ * link has expired or its window is over.
+ */
 export async function markDeliveryViewLinkViewed(db: Db, id: string, now: Date): Promise<boolean> {
   const rows = await db
     .update(deliveryViewLinks)
-    .set({ viewedAt: new Date() })
+    .set({
+      viewedAt: sql`coalesce(${deliveryViewLinks.viewedAt}, ${sql.param(now, deliveryViewLinks.viewedAt)})`,
+    })
     .where(
       and(
         eq(deliveryViewLinks.id, id),
-        isNull(deliveryViewLinks.viewedAt),
         gt(deliveryViewLinks.expiresAt, now),
+        or(
+          isNull(deliveryViewLinks.viewedAt),
+          gt(deliveryViewLinks.viewedAt, new Date(now.getTime() - LINK_REPEAT_WINDOW_MS)),
+        ),
       ),
     )
     .returning({ id: deliveryViewLinks.id });

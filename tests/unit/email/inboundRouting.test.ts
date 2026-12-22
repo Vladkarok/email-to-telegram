@@ -44,6 +44,39 @@ describe("inbound routing", () => {
     expect(mockFindInboundDomainByDomain).not.toHaveBeenCalled();
   });
 
+  it("matches the local part case-insensitively outside hosted mode", async () => {
+    mockFindAliasByLocalPart.mockResolvedValueOnce({ id: "alias-1" });
+
+    await expect(findAliasForInbound({} as never, { localPart: " Alerts " })).resolves.toEqual({
+      id: "alias-1",
+    });
+
+    expect(mockFindAliasByLocalPart).toHaveBeenCalledWith(expect.anything(), "alerts");
+  });
+
+  it("matches the local part and the domain case-insensitively in hosted mode", async () => {
+    process.env["APP_MODE"] = "hosted";
+    mockFindInboundDomainByDomain.mockResolvedValueOnce({ id: "domain-1", status: "active" });
+    mockFindAliasByLocalPartAndDomainId.mockResolvedValueOnce({ id: "alias-1" });
+
+    await expect(
+      findAliasForInbound({} as never, {
+        localPart: "ALERTS",
+        recipientDomain: " Inbox.Example.COM ",
+      }),
+    ).resolves.toEqual({ id: "alias-1" });
+
+    expect(mockFindInboundDomainByDomain).toHaveBeenCalledWith(
+      expect.anything(),
+      "inbox.example.com",
+    );
+    expect(mockFindAliasByLocalPartAndDomainId).toHaveBeenCalledWith(
+      expect.anything(),
+      "alerts",
+      "domain-1",
+    );
+  });
+
   it("uses active inbound domain routing in hosted mode", async () => {
     process.env["APP_MODE"] = "hosted";
     mockFindInboundDomainByDomain.mockResolvedValueOnce({

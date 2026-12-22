@@ -580,18 +580,56 @@ Application logs hold identifiers (Telegram user and chat IDs, IP addresses, ali
 ## Operator alerts (Telegram)
 
 The app pushes critical alerts straight to `ALERT_CHAT_ID` from the 5-minute
-uptime check (`src/utils/uptime.ts`). The message lists the failing
-dimensions: `db`, `disk`, `telegram`, `inbound`.
+uptime check (`src/utils/uptime.ts`). A dimension alerts after two failing
+checks in a row, again every hour while it fails, and once when it recovers.
+The message lists the failing dimensions; the app log has the details:
 
-- **`inbound`** means the app is up but no mail can get in: the Cloudflare
-  Worker → `/inbound/raw` contract is failing (signature version/secret/replay
-  rejections) with **zero accepted inbound** in the last hour. A correctly
-  deployed Worker never trips this. When it fires, check that the prod Worker
-  is deployed and on the v2 signature scheme — it is deployed separately from
-  the VPS app via `wrangler deploy --env production` (see
-  `cloudflare-worker/`). This alert exists because a v1.2.0 app change went
-  v2-only while the prod Worker was still on v1, and inbound was silently down
-  for ~9 days.
+| Dimension      | Fails when                                                                              |
+| -------------- | --------------------------------------------------------------------------------------- |
+| `db`           | `SELECT 1` fails                                                                        |
+| `disk`         | writing and deleting a 4 KiB file in `ATTACHMENT_DIR` or `RAW_EMAIL_DIR` fails          |
+| `telegram`     | `getMe` fails twice                                                                     |
+| `inbound`      | no mail can get in: the Worker's requests fail authentication                           |
+| `lost_mail`    | three or more deliveries were permanently lost in the last hour                         |
+| `pending_mail` | a raw email has waited over 60 minutes to be queued                                     |
+| `backup`       | the last nightly backup failed, or the newest dump in `BACKUP_DIR` is over 26 hours old |
+
+- **`inbound`** means the app is up but no mail can get in. Either the
+  Cloudflare Worker → `/inbound/raw` contract is failing (signature
+  version/secret/replay rejections) with **zero accepted inbound** in the last
+  hour, or the latest signed request to `/inbound/preflight` in the last hour had
+  an invalid signature. A valid preflight signature clears the second case even
+  when the alias is then rejected, because it proves `WORKER_SECRET` matches. A
+  correctly deployed Worker never trips this, and requests without a signature
+  (internet scanners) are ignored. Both signals lapse after an hour without a
+  new failure, so on a quiet instance `recovered (inbound)` proves nothing until
+  a mail arrives. When it fires, check that the prod Worker is deployed and on
+  the v2 signature scheme — it is deployed separately from the VPS app via
+  `wrangler deploy --env production` (see `cloudflare-worker/`). This alert
+  exists because a v1.2.0 app change went v2-only while the prod Worker was
+  still on v1, and inbound was silently down for ~9 days.
+- **`lost_mail`** counts delivery logs closed as `permanently_failed` that
+  arrived or had their last send attempt in the past hour. Mail refused at the
+  door (unknown alias, sender not allowed, quota, duplicate, hourly cap) has no
+  delivery log and is not counted. In hosted mode, mail lost because the
+  recipient blocked the bot, removed it from the chat, took away its right to
+  post or closed the topic is left out too. Mail
+  closed by cleanup when its raw email expired is only seen if it was attempted
+  within the hour; `email_to_telegram_deliveries_lost_total` counts every loss.
+  The check is skipped while `db` fails.
+- **`pending_mail`** reads the `*.eml.pending.json` files under
+  `RAW_EMAIL_DIR`. They belong to mail that was stored but not yet queued, and
+  the retry worker normally clears them within minutes. With old ones, look for
+  a stuck worker, an unreachable Telegram (it skips its runs then), or the
+  worker's log lines, which name the file and the reason it was kept: an alias
+  over its hourly cap, a DNS failure while authenticating the sender, a file it
+  cannot read, or a rejected mail it cannot delete.
+- **`backup`** is checked only with `BACKUP_DIR` set. A failed run is remembered
+  until a newer dump exists or the process restarts; the age of the newest dump
+  then takes over. It also catches a run that hangs and a process that was down
+  at 02:00 UTC. A new install gets 26 hours for its first dump. This covers the
+  local dump only; see [Backup freshness](#backup-freshness) for the off-site
+  copy.
 
 ### External heartbeat (healthchecks.io)
 

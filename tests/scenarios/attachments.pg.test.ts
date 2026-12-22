@@ -1,7 +1,7 @@
 /**
  * Scenario 1: a signed mail with an image and a PDF goes through preflight,
- * raw upload and delivery; the PDF's one-time download link serves the
- * stored bytes once and charges egress.
+ * raw upload and delivery; the PDF's download link serves the stored bytes,
+ * repeats for 10 minutes from the first download and charges egress each time.
  *
  * Scenario 1b: the same mail arrives while the in-flight cap is full, so the
  * route only queues it; the retry worker stores and delivers both
@@ -35,7 +35,7 @@ describe.skipIf(!hasTestDatabase)(
   () => {
     const h = useScenarioHarness();
 
-    it("delivers the text, the photo and a download link that serves the file once", async () => {
+    it("delivers the text, the photo and a download link that repeats for 10 minutes", async () => {
       const alias = await h.seedAlias();
       const mail = await buildMail({
         from: `Alerts <${ALLOWED_SENDER}>`,
@@ -125,18 +125,47 @@ describe.skipIf(!hasTestDatabase)(
       expect(await readFile(log.raw_email_path ?? "")).toEqual(mail);
       expect(await h.rawFiles()).toHaveLength(1);
 
-      // The link serves the exact bytes once and charges them as egress.
+      const { pathname } = new URL(link);
+      const downloadedAt = async (): Promise<string | null> => {
+        const [row] = await h.query<{ at: string | null }>(
+          "select downloaded_at::text as at from attachment_links where attachment_id = $1",
+          [pdf.id],
+        );
+        return row.at;
+      };
       const egressBefore = (await h.usage()).egressBytes;
+
+      // A HEAD (link preview, download manager) neither claims nor charges.
+      expect((await h.app.inject({ method: "HEAD", url: pathname })).statusCode).toBe(404);
+      expect(await downloadedAt()).toBeNull();
+      expect((await h.usage()).egressBytes).toBe(egressBefore);
+
+      // The link serves the exact bytes and charges them as egress.
       const download = await h.download(link);
       expect(download.statusCode).toBe(200);
       expect(download.rawPayload).toEqual(PDF_BYTES);
       expect(download.headers["content-disposition"]).toContain('filename="report.pdf"');
       expect((await h.usage()).egressBytes).toBe(egressBefore + PDF_BYTES.length);
 
+      // A repeat 9 minutes later serves and charges again, and does not move
+      // the first use; one minute later the link is gone.
+      await h.query(
+        "update attachment_links set downloaded_at = downloaded_at - interval '9 minutes'",
+      );
+      const firstUse = await downloadedAt();
+      const repeat = await h.download(link);
+      expect(repeat.statusCode).toBe(200);
+      expect(repeat.rawPayload).toEqual(PDF_BYTES);
+      expect((await h.usage()).egressBytes).toBe(egressBefore + 2 * PDF_BYTES.length);
+      expect(await downloadedAt()).toBe(firstUse);
+
+      await h.query(
+        "update attachment_links set downloaded_at = downloaded_at - interval '1 minute'",
+      );
       const reuse = await h.download(link);
       expect(reuse.statusCode).toBe(410);
       expect(reuse.json()).toEqual({ error: "link expired or already used" });
-      expect((await h.usage()).egressBytes).toBe(egressBefore + PDF_BYTES.length);
+      expect((await h.usage()).egressBytes).toBe(egressBefore + 2 * PDF_BYTES.length);
 
       // Nothing was sent anywhere but the alias's chat.
       expect(h.telegram.calls.every((call) => call.chatId === ALIAS_CHAT.toString())).toBe(true);

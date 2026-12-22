@@ -32,54 +32,100 @@ export function buildPrivacyAttachmentExpiry(
 
 // ─── Email body renderer ──────────────────────────────────────────────────────
 
-export function renderEmailBodyHtml(parsed: Awaited<ReturnType<typeof parseEmail>>): string {
-  if (parsed.htmlBody) {
-    const sanitized = sanitizeHtml(parsed.htmlBody, {
-      allowedTags: [
-        "a",
-        "b",
-        "blockquote",
-        "br",
-        "code",
-        "del",
-        "div",
-        "em",
-        "h1",
-        "h2",
-        "h3",
-        "h4",
-        "h5",
-        "h6",
-        "hr",
-        "i",
-        "li",
-        "ol",
-        "p",
-        "pre",
-        "s",
-        "strong",
-        "table",
-        "tbody",
-        "td",
-        "th",
-        "thead",
-        "tr",
-        "u",
-        "ul",
-      ],
-      allowedAttributes: { a: ["href"] },
-      allowedSchemes: ["http", "https", "mailto"],
-      disallowedTagsMode: "discard",
-    }).trim();
+const MAX_HTML_BODY_CHARACTERS = 1_000_000;
+// Deeper tags are left out of the page, their text stays.
+const MAX_RENDERED_NESTING = 256;
+// nestingLimit only shapes the output: the parser still tracks every open
+// element, at a cost that grows with the square of the depth. Parsing stops here.
+const MAX_OPEN_ELEMENTS = 512;
 
-    if (sanitized) return sanitized;
+const TRUNCATED_NOTE = '<p class="muted">(message truncated)</p>';
+const TOO_COMPLEX_NOTE = '<p class="muted">(formatting too complex to display)</p>';
+const EMPTY_NOTE = '<p class="muted">(empty body)</p>';
+
+const ALLOWED_TAGS = [
+  "a",
+  "b",
+  "blockquote",
+  "br",
+  "code",
+  "del",
+  "div",
+  "em",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "hr",
+  "i",
+  "li",
+  "ol",
+  "p",
+  "pre",
+  "s",
+  "strong",
+  "table",
+  "tbody",
+  "td",
+  "th",
+  "thead",
+  "tr",
+  "u",
+  "ul",
+];
+
+class HtmlTooDeepError extends Error {}
+
+export function renderEmailBodyHtml(parsed: Awaited<ReturnType<typeof parseEmail>>): string {
+  let emptyNote = EMPTY_NOTE;
+  if (parsed.htmlBody) {
+    const input = truncateHtml(parsed.htmlBody);
+    const truncated = input.length < parsed.htmlBody.length;
+    const sanitized = sanitizeEmailHtml(input);
+    if (sanitized) return truncated ? `${sanitized}\n${TRUNCATED_NOTE}` : sanitized;
+    if (sanitized === null) emptyNote = TOO_COMPLEX_NOTE;
+    else if (truncated) emptyNote = TRUNCATED_NOTE;
   }
 
   if (parsed.textBody) {
     return `<pre>${escapeHtml(parsed.textBody)}</pre>`;
   }
 
-  return '<p class="muted">(empty body)</p>';
+  return emptyNote;
+}
+
+function truncateHtml(html: string): string {
+  if (html.length <= MAX_HTML_BODY_CHARACTERS) return html;
+  // Do not cut a surrogate pair in half.
+  const last = html.charCodeAt(MAX_HTML_BODY_CHARACTERS - 1);
+  const splitsPair = last >= 0xd800 && last <= 0xdbff;
+  return html.slice(0, splitsPair ? MAX_HTML_BODY_CHARACTERS - 1 : MAX_HTML_BODY_CHARACTERS);
+}
+
+/** Returns null when the markup is nested too deeply to render. */
+function sanitizeEmailHtml(html: string): string | null {
+  let openElements = 0;
+  try {
+    return sanitizeHtml(html, {
+      allowedTags: ALLOWED_TAGS,
+      allowedAttributes: { a: ["href"] },
+      allowedSchemes: ["http", "https", "mailto"],
+      disallowedTagsMode: "discard",
+      nestingLimit: MAX_RENDERED_NESTING,
+      onOpenTag: () => {
+        openElements++;
+        if (openElements > MAX_OPEN_ELEMENTS) throw new HtmlTooDeepError();
+      },
+      onCloseTag: () => {
+        openElements--;
+      },
+    }).trim();
+  } catch (err: unknown) {
+    if (err instanceof HtmlTooDeepError) return null;
+    throw err;
+  }
 }
 
 // ─── Page templates ───────────────────────────────────────────────────────────
@@ -97,8 +143,8 @@ export function renderPrivacyGatePage(token: string): string {
   <body style="font:16px/1.5 Georgia,serif;background:#f7f4ee;color:#1d1917;padding:32px;">
     <main style="max-width:680px;margin:0 auto;background:#fffdf9;border:1px solid #ddd2c3;border-radius:16px;padding:24px;">
       <h1 style="margin-top:0;">Open Private Email</h1>
-      <p>This privacy link opens the email body once in the browser instead of storing it in Telegram.</p>
-      <p>The email will only be marked as viewed after you confirm below.</p>
+      <p>This privacy link opens the email body in the browser instead of storing it in Telegram.</p>
+      <p>It stops working 10 minutes after the email is first opened. The email will only be marked as viewed after you confirm below.</p>
       <form method="post" action="/view/${encodeURIComponent(token)}">
         <button type="submit" style="background:#8b5e34;color:#fff;border:0;border-radius:999px;padding:12px 18px;font:inherit;cursor:pointer;">Open email</button>
       </form>
@@ -204,7 +250,7 @@ export function renderPrivacyPage(input: PrivacyPageInput): string {
     <main>
       <div class="panel">
         <h1>Email View</h1>
-        <p class="muted">Opened from a one-time privacy-mode link. This page is not stored in Telegram history.</p>
+        <p class="muted">Opened from a privacy-mode link that stops working 10 minutes after the first open. This page is not stored in Telegram history.</p>
         <dl>
           <div class="meta-row">
             <dt>From</dt>

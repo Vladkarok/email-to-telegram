@@ -1,7 +1,8 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { PgDialect, getTableConfig } from "drizzle-orm/pg-core";
 import {
   NON_FINAL_DELIVERY_STATUSES,
+  createDeliveryLog,
   monthStart,
   nextMonthStart,
 } from "../../../../src/db/repos/deliveryLogs.js";
@@ -17,6 +18,27 @@ describe("idx_log_backlog_received", () => {
     const predicate = new PgDialect().sqlToQuery(where!).sql;
     const statuses = [...predicate.matchAll(/'([a-z_]+)'/g)].map((match) => match[1]);
     expect(statuses.sort()).toEqual([...NON_FINAL_DELIVERY_STATUSES].sort());
+  });
+});
+
+describe("createDeliveryLog", () => {
+  function insertFailingWith(err: unknown): Parameters<typeof createDeliveryLog>[0] {
+    const returning = vi.fn().mockRejectedValue(err);
+    return {
+      insert: () => ({ values: () => ({ returning }) }),
+    } as unknown as Parameters<typeof createDeliveryLog>[0];
+  }
+  const failedQuery = (code: string): Error =>
+    new Error("Failed query", { cause: Object.assign(new Error("pg"), { code }) });
+  const row = { emailAddressId: "alias-1", finalStatus: "received" } as const;
+
+  it("returns null for a unique violation wrapped by drizzle", async () => {
+    expect(await createDeliveryLog(insertFailingWith(failedQuery("23505")), row)).toBeNull();
+  });
+
+  it("rethrows any other query error", async () => {
+    const err = failedQuery("23503");
+    await expect(createDeliveryLog(insertFailingWith(err), row)).rejects.toBe(err);
   });
 });
 

@@ -35,7 +35,8 @@ const mockFindLink = vi.fn();
 const mockMarkDownloaded = vi.fn();
 const mockReleaseLinkDownload = vi.fn();
 const mockDisposeOpened = vi.fn();
-vi.mock("../../../src/db/repos/attachmentLinks.js", () => ({
+vi.mock("../../../src/db/repos/attachmentLinks.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../src/db/repos/attachmentLinks.js")>()),
   findAttachmentLinkByToken: (...args: unknown[]): unknown => mockFindLink(...args),
   markLinkDownloaded: (...args: unknown[]): unknown => mockMarkDownloaded(...args),
   releaseLinkDownload: (...args: unknown[]): unknown => mockReleaseLinkDownload(...args),
@@ -125,12 +126,44 @@ describe("GET /dl/:token", () => {
     expect(res.statusCode).toBe(404);
   });
 
-  it("returns 410 when token has already been downloaded", async () => {
+  it("serves and charges a repeat within 10 minutes of the first download", async () => {
+    const { token, expiresAt } = generateDownloadToken("attach-repeat");
+    const firstUse = new Date(Date.now() - 10 * 60 * 1000 + 5_000);
+    mockFindLink.mockResolvedValue({
+      ...ownedLink("link-repeat", "attach-repeat", expiresAt, 4),
+      downloadedAt: firstUse,
+    });
+    mockMarkDownloaded.mockResolvedValue(true);
+    mockOpenAttachment.mockResolvedValue({ stream: Readable.from(Buffer.from("data")), size: 4 });
+
+    const app = await buildApp();
+    const res = await app.inject({ method: "GET", url: `/dl/${token}` });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toBe("data");
+    const charge = (await mockChargeEgress.mock.results[0].value) as { egressBytes: bigint };
+    expect(charge.egressBytes).toBe(4n);
+  });
+
+  it("does not claim or charge anything on HEAD", async () => {
+    const { token, expiresAt } = generateDownloadToken("attach-head");
+    mockFindLink.mockResolvedValue(ownedLink("link-head", "attach-head", expiresAt, 4));
+
+    const app = await buildApp();
+    const res = await app.inject({ method: "HEAD", url: `/dl/${token}` });
+
+    expect(res.statusCode).toBe(404);
+    expect(mockChargeEgress).not.toHaveBeenCalled();
+    expect(mockMarkDownloaded).not.toHaveBeenCalled();
+    expect(mockOpenAttachment).not.toHaveBeenCalled();
+  });
+
+  it("returns 410 once 10 minutes have passed since the first download", async () => {
     const { token, expiresAt } = generateDownloadToken("attach-uuid-2");
     mockFindLink.mockResolvedValue({
       id: "link-1",
       expiresAt,
-      downloadedAt: new Date(), // already downloaded
+      downloadedAt: new Date(Date.now() - 10 * 60 * 1000),
       attachment: {
         storagePath: "/data/attachments/file.pdf",
         originalFilename: "file.pdf",
@@ -237,7 +270,7 @@ describe("GET /dl/:token", () => {
     }
   });
 
-  it("returns 410 when a concurrent request already claimed the token", async () => {
+  it("returns 410 when the claim is refused", async () => {
     const attachmentId = "attach-uuid-5";
     const { token, expiresAt } = generateDownloadToken(attachmentId);
 
@@ -259,7 +292,7 @@ describe("GET /dl/:token", () => {
       size: 3,
       dispose: mockDisposeOpened,
     });
-    mockMarkDownloaded.mockResolvedValue(false); // another request beat us
+    mockMarkDownloaded.mockResolvedValue(false); // the window closed since the lookup
 
     const app = await buildApp();
     const res = await app.inject({ method: "GET", url: `/dl/${token}` });
@@ -518,6 +551,13 @@ describe("GET /dl/:token", () => {
       finishOpen();
 
       await vi.waitFor(() => expect(mockDisposeOpened).toHaveBeenCalledOnce());
+      // Nothing was served, so the whole charge goes back, once.
+      expect(mockDecrementUserUsageMonth).toHaveBeenCalledOnce();
+      expect(mockDecrementUserUsageMonth).toHaveBeenCalledWith(expect.anything(), {
+        userId: 1n,
+        month: CHARGE_MONTH,
+        egressBytes: 5n,
+      });
     });
 
     it.each([

@@ -78,4 +78,58 @@ describe("renderEmailBodyHtml", () => {
     } as never);
     expect(result).toBe("<pre>fallback text</pre>");
   });
+
+  it.each([
+    ["allowed tags", "<b>".repeat(320_000)],
+    ["other tags", "<x>".repeat(320_000)],
+    ["closed tags", `${"<b>".repeat(130_000)}x${"</b>".repeat(130_000)}`],
+    ["tags inside an iframe", `<iframe>${"<b>".repeat(320_000)}`],
+  ])("falls back to text quickly for very deep nesting: %s", (_name, htmlBody) => {
+    const started = performance.now();
+    const result = renderEmailBodyHtml({ htmlBody, textBody: "text", attachments: [] } as never);
+    // Takes a few ms; without the depth cap these inputs take seconds.
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(result).toBe("<pre>text</pre>");
+  });
+
+  it("shows a note instead of an empty body when deep nesting has no text version", () => {
+    const result = renderEmailBodyHtml({
+      htmlBody: `${"<div>".repeat(600)}hello`,
+      textBody: null,
+      attachments: [],
+    } as never);
+    expect(result).toBe('<p class="muted">(formatting too complex to display)</p>');
+  });
+
+  it("keeps the text and drops only the deepest tags for moderate nesting", () => {
+    const result = renderEmailBodyHtml({
+      htmlBody: `${"<div>".repeat(300)}hello${"</div>".repeat(300)}`,
+      textBody: null,
+      attachments: [],
+    } as never);
+    expect(result).toBe(`${"<div>".repeat(256)}hello${"</div>".repeat(256)}`);
+  });
+
+  it("does not count closed or void elements as nesting", () => {
+    const htmlBody = "<p>line<br />next</p>".repeat(2_000);
+    const result = renderEmailBodyHtml({ htmlBody, textBody: null, attachments: [] } as never);
+    expect(result).toBe(htmlBody);
+  });
+
+  it("renders a body of exactly 1,000,000 characters without a note", () => {
+    const htmlBody = "a".repeat(1_000_000);
+    const result = renderEmailBodyHtml({ htmlBody, textBody: null, attachments: [] } as never);
+    expect(result).toBe(htmlBody);
+  });
+
+  it("cuts a longer body between characters and adds a note", () => {
+    // The emoji takes two UTF-16 units and sits across the limit.
+    const kept = "a".repeat(999_996);
+    const result = renderEmailBodyHtml({
+      htmlBody: `<b>${kept}\u{1F600}tail</b>`,
+      textBody: null,
+      attachments: [],
+    } as never);
+    expect(result).toBe(`<b>${kept}</b>\n<p class="muted">(message truncated)</p>`);
+  });
 });

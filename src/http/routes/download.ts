@@ -4,6 +4,7 @@ import { chargeEgress } from "../../billing/egressCharge.js";
 import { getDb } from "../../db/client.js";
 import {
   findAttachmentLinkByToken,
+  isLinkUsedUp,
   markLinkDownloaded,
   releaseLinkDownload,
 } from "../../db/repos/attachmentLinks.js";
@@ -15,7 +16,12 @@ import { verifyDownloadToken } from "../../utils/tokens.js";
 export function downloadRoute(app: FastifyInstance): void {
   app.get(
     "/dl/:token",
-    { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } },
+    {
+      config: { rateLimit: { max: 30, timeWindow: "1 minute" } },
+      // Fastify would answer HEAD with this handler, so a link preview or a
+      // download manager's probe would claim the link and be charged for it.
+      exposeHeadRoute: false,
+    },
     async (req, reply) => {
       const { token } = req.params as { token: string };
 
@@ -26,7 +32,7 @@ export function downloadRoute(app: FastifyInstance): void {
       }
 
       const now = new Date();
-      if (link.expiresAt <= now || link.downloadedAt) {
+      if (link.expiresAt <= now || isLinkUsedUp(link.downloadedAt, now)) {
         await reply.status(410).send({ error: "link expired or already used" });
         return;
       }
@@ -81,8 +87,8 @@ export function downloadRoute(app: FastifyInstance): void {
         opened = await openAttachmentStream(link.attachment);
       } catch {
         await releaseReservedEgress();
-        // Nothing was served, so hand the one-time link back instead of
-        // leaving it answering 410. Only this request's own claim is released.
+        // Nothing was served, so the repeat window must not start. Only this
+        // request's own first claim is released, never an earlier one.
         await releaseLinkDownload(getDb(), link.id, claimedAt).catch((err: unknown) => {
           getLogger().error({ err, linkId: link.id }, "failed to release download claim");
         });
@@ -169,7 +175,7 @@ function trackReservedEgressUsage(
   reply.raw.once("finish", () => {
     completed = true;
   });
-  reply.raw.once("close", () => {
+  const releaseUnserved = (): void => {
     if (completed) return;
     const rollbackBytes = egressBytes > observedBytes ? egressBytes - observedBytes : 0n;
     if (rollbackBytes <= 0n) return;
@@ -190,6 +196,10 @@ function trackReservedEgressUsage(
         "failed to release reserved egress usage",
       );
     });
-  });
+  };
+  // The client may have left before this point; "close" has then already fired
+  // and would never reach a listener added now.
+  if (reply.raw.destroyed) releaseUnserved();
+  else reply.raw.once("close", releaseUnserved);
   return stream.pipe(meter);
 }

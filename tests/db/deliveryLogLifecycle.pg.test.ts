@@ -6,7 +6,8 @@
  * a statement touches.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type * as schema from "../../src/db/schema.js";
+import { count } from "drizzle-orm";
+import * as schema from "../../src/db/schema.js";
 import { createPgTestDatabase, hasTestDatabase, type PgTestDatabase } from "../helpers/pgTestDb.js";
 import {
   DELIVERY_RAW_PATH as RAW_PATH,
@@ -20,6 +21,7 @@ import {
   claimDeliveryLogForRetry,
   closeDeliveryLogOnRawExpiry,
   closeDeliveryLogPermanentlyFailed,
+  countRecentlyLostDeliveries,
   createDeliveryLog,
   findLogsNeedingRetry,
   markDeliveryLogProcessing,
@@ -73,6 +75,99 @@ describe.skipIf(!hasTestDatabase)("delivery-log lifecycle on real Postgres", () 
       finalStatus: "received",
     });
     expect((await readLog(log!.id)).finalStatus).toBe("received");
+  });
+
+  it.each([
+    ["Message-ID", { messageIdHeader: "<dup@example.com>" }],
+    ["body hash", { bodySha256: "a".repeat(64), bodyDedupApplied: true }],
+  ])("returns null when the %s is already logged for the alias", async (_name, key) => {
+    const row = {
+      emailAddressId: alias.id,
+      userId: OWNER,
+      finalStatus: "received",
+      ...key,
+    } as const;
+    expect(await createDeliveryLog(t.db, row)).not.toBeNull();
+    expect(await createDeliveryLog(t.db, row)).toBeNull();
+
+    // As the queue does it: the duplicate ends the transaction it aborted.
+    const inTransaction = t.db.transaction(
+      async (tx) => (await createDeliveryLog(tx, row)) === null,
+    );
+    expect(await inTransaction).toBe(true);
+    const [rows] = await t.db.select({ n: count() }).from(schema.deliveryLogs);
+    expect(rows.n).toBe(1);
+  });
+
+  it("rethrows a violation that is not a duplicate", async () => {
+    await expect(
+      createDeliveryLog(t.db, {
+        emailAddressId: "00000000-0000-4000-8000-000000000000",
+        userId: OWNER,
+        finalStatus: "received",
+      }),
+    ).rejects.toThrow();
+  });
+
+  describe("countRecentlyLostDeliveries", () => {
+    const HOUR_MS = 60 * 60 * 1000;
+    const ago = (hours: number): Date => new Date(Date.now() - hours * HOUR_MS);
+
+    async function seedLoss(
+      receivedHoursAgo: number,
+      attempts: Array<{
+        hoursAgo: number;
+        errorClass: string | null;
+        errorText?: string | null;
+      }> = [],
+      finalStatus: DeliveryLogStatus = "permanently_failed",
+    ): Promise<void> {
+      const log = await seedDeliveryLog(t.db, alias, {
+        finalStatus,
+        receivedAt: ago(receivedHoursAgo),
+      });
+      for (const [i, { hoursAgo, errorClass, errorText }] of attempts.entries()) {
+        await t.db.insert(schema.deliveryAttempts).values({
+          deliveryLogId: log.id,
+          attemptNo: i + 1,
+          targetChatId: OWNER,
+          status: "failed",
+          errorClass,
+          errorText,
+          createdAt: ago(hoursAgo),
+        });
+      }
+    }
+
+    it("counts only permanently failed logs that arrived or were attempted since", async () => {
+      for (const status of [...NON_FINAL_DELIVERY_STATUSES, "delivered"] as const) {
+        await seedLoss(0.5, [{ hoursAgo: 0.5, errorClass: "server" }], status);
+      }
+      await seedLoss(5);
+      await seedLoss(5, [{ hoursAgo: 4, errorClass: "bad_request" }]);
+      expect(await countRecentlyLostDeliveries(t.db, ago(1))).toBe(0);
+
+      await seedLoss(0.5);
+      // Two recent attempts of one old log are one loss.
+      await seedLoss(5, [
+        { hoursAgo: 0.6, errorClass: "server" },
+        { hoursAgo: 0.5, errorClass: null },
+      ]);
+      expect(await countRecentlyLostDeliveries(t.db, ago(1))).toBe(2);
+    });
+
+    it("leaves out logs that failed in an ignored way", async () => {
+      const recent = (errorClass: string | null, errorText: string | null) =>
+        seedLoss(0.5, [{ hoursAgo: 0.5, errorClass, errorText }]);
+      await recent("forbidden", "Forbidden: bot was blocked by the user");
+      await recent("bad_request", "Bad Request: TOPIC_CLOSED");
+      await recent("bad_request", "Bad Request: can't parse entities");
+      await recent(null, null);
+      await seedLoss(0.5);
+      expect(await countRecentlyLostDeliveries(t.db, ago(1))).toBe(5);
+      const ignored = { errorClasses: ["forbidden"], errorTextPattern: "nothing|topic_closed" };
+      expect(await countRecentlyLostDeliveries(t.db, ago(1), ignored)).toBe(3);
+    });
   });
 
   it("marks a log processing and stamps processing_started_at", async () => {

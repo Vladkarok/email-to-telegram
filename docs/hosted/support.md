@@ -124,14 +124,17 @@ and `/listemail` to see how many you have. Delete unused aliases with
 **Message is too large.** Every plan has a maximum incoming email size shown in
 `/plan` (on the free tier, whole emails over 5 MiB are rejected). Supported
 images up to 10 MiB are sent directly as Telegram photos; all other attachments
-are stored on the server and delivered as **one-time download links**.
+are stored on the server and delivered as **short-lived download links**.
 
-**Link has expired or was already used.** Every attachment download link is
-single-use and expires after its TTL (or when your plan retention ends). In a
-group chat, the first person who downloads a file consumes that link for
-everyone else. Alias privacy-mode "View in browser" links (enabled per alias
-via `/settings <alias>`) are also single-use. Once a link expires or is used,
-it cannot be re-opened — ask the sender to resend if you still need the file.
+**Link has expired or was already used.** An attachment download link stops
+working 10 minutes after its first download, or when its TTL or your plan
+retention ends, whichever comes first. Within those 10 minutes you can download
+the file again; repeats do not extend the time, and each one counts toward your
+monthly download quota. In a group chat, the first download starts the
+10 minutes for everyone. Alias privacy-mode "View in browser" links (enabled per
+alias via `/settings <alias>`) work the same way, counted from the first time
+the email is opened. After that the link cannot be re-opened — ask the sender to
+resend if you still need the file.
 
 **Storage or download quota exhausted.** Check with `/usage`. When storage
 quota is full, new incoming mail bounces back to its sender; when monthly

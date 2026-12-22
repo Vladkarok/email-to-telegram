@@ -12,7 +12,7 @@ import {
   markDeliveryViewLinkViewed,
 } from "../../../db/repos/deliveryViewLinks.js";
 import { listAttachmentsByDeliveryLogId } from "../../../db/repos/attachments.js";
-import { createAttachmentLink } from "../../../db/repos/attachmentLinks.js";
+import { createAttachmentLink, isLinkUsedUp } from "../../../db/repos/attachmentLinks.js";
 import { decrementUserUsageMonth } from "../../../db/repos/usage.js";
 import { parseEmail } from "../../../email/parser.js";
 import { readRawEmail } from "../../../storage/disk.js";
@@ -36,6 +36,8 @@ export function deliveryViewRoute(
   app: FastifyInstance,
   config: { publicBaseUrl: string; attachmentTtlHours: number; rawEmailTtlHours: number },
 ): void {
+  // Only the confirmation page: GET (and the HEAD Fastify adds for it) never
+  // claims the link, the POST below does.
   app.get(
     "/view/:token",
     { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } },
@@ -104,7 +106,22 @@ export function deliveryViewRoute(
         return;
       }
 
-      const parsed = await parseEmail(rawEmail, rawEmail.length);
+      let parsed;
+      let bodyHtml;
+      try {
+        parsed = await parseEmail(rawEmail, rawEmail.length);
+        bodyHtml = renderEmailBodyHtml(parsed);
+      } catch (err: unknown) {
+        // The link is not claimed yet, so it can be opened again.
+        getLogger().error({ err, deliveryLogId: link.deliveryLog.id }, "failed to parse raw email");
+        await sendHtml(
+          reply,
+          500,
+          renderErrorPage("View failed", "The server could not prepare this email view."),
+        );
+        return;
+      }
+
       let deliveryMetadata;
       try {
         deliveryMetadata = await readDeliveryLogMetadata({
@@ -172,7 +189,6 @@ export function deliveryViewRoute(
           ? "unknown"
           : (storedFrom ?? deliveryMetadata.envelopeFrom ?? "unknown"));
       const subject = deliveryMetadata.subject ?? parsed.subject ?? "(no subject)";
-      const bodyHtml = renderEmailBodyHtml(parsed);
       const ownerUserId = link.deliveryLog.userId;
       const charge = await chargeEgress(getDb(), {
         ownerUserId,
@@ -262,7 +278,7 @@ export function deliveryViewRoute(
     if (!link) return { status: "not_found" };
 
     const now = new Date();
-    if (link.expiresAt <= now || link.viewedAt) return { status: "expired" };
+    if (link.expiresAt <= now || isLinkUsedUp(link.viewedAt, now)) return { status: "expired" };
     if (!verifyDeliveryViewToken(token, link.deliveryLogId, link.expiresAt)) {
       return { status: "invalid" };
     }
@@ -299,7 +315,7 @@ function trackReservedEgressUsage(
   reply.raw.once("finish", () => {
     completed = true;
   });
-  reply.raw.once("close", () => {
+  const releaseUnserved = (): void => {
     if (completed) return;
     const rollbackBytes = egressBytes > observedBytes ? egressBytes - observedBytes : 0n;
     if (rollbackBytes <= 0n) return;
@@ -320,7 +336,11 @@ function trackReservedEgressUsage(
         "failed to release reserved egress usage",
       );
     });
-  });
+  };
+  // The client may have left before this point; "close" has then already fired
+  // and would never reach a listener added now.
+  if (reply.raw.destroyed) releaseUnserved();
+  else reply.raw.once("close", releaseUnserved);
   return source.pipe(meter);
 }
 
