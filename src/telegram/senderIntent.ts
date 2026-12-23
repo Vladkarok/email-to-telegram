@@ -1,8 +1,7 @@
 import { InlineKeyboard, type Context } from "grammy";
-import { addAllowRuleForOwner } from "../aliases/allowRules.js";
+import { addAllowRulesForOwner } from "../aliases/allowRules.js";
 import type { getDb } from "../db/client.js";
-import { bounceAwaitsResend } from "../db/repos/aliasActivation.js";
-import { removeAllowRule } from "../db/repos/allowRules.js";
+import { bounceAwaitsResend, FIRST_MAIL_WINDOW_MINUTES } from "../db/repos/aliasActivation.js";
 import { findChatById } from "../db/repos/chats.js";
 import type { EmailAddress } from "../db/schema.js";
 import {
@@ -25,8 +24,8 @@ import {
 import { replyForAllowRuleLimitFailure } from "./commands/allow.js";
 
 /**
- * "Who will send to this address?", one tap from the alias-created message. A new alias
- * rejects all mail until it has an allow rule; each answer asks for the one
+ * "Who will send to this address?", one tap from the alias-created message. An alias
+ * without an allow rule accepts at most its first mail; each answer asks for the one
  * value it needs and saves the rules, so the user leaves with a working
  * address and, for an own or Gmail address, a test they can send right away.
  */
@@ -42,14 +41,21 @@ const GMAIL_CONFIRMATION_DOMAIN: ParsedAllowValue = {
 /**
  * The next step of an alias that allows no sender yet: wait for the first
  * mail, or open the question below for someone who knows the sender.
+ * `waiting` is for an alias that waits already: the button waits longer.
  */
 export function buildNewAliasKeyboard(
   aliasId: string,
   locale: Locale = DEFAULT_LOCALE,
+  { waiting = false }: { waiting?: boolean } = {},
 ): InlineKeyboard {
   const messages = getMessages(locale);
   return new InlineKeyboard()
-    .text(messages.firstMail.acceptButton, CB_FIRST_MAIL_OPEN.build(aliasId))
+    .text(
+      waiting
+        ? messages.firstMail.waitAgainButton(FIRST_MAIL_WINDOW_MINUTES)
+        : messages.firstMail.acceptButton,
+      CB_FIRST_MAIL_OPEN.build(aliasId),
+    )
     .row()
     .text(messages.firstMail.nameSenderButton, CB_SENDER_INTENT_BACK.build(aliasId))
     .row()
@@ -104,9 +110,8 @@ export function parseSenderIntentAnswer(
 /**
  * Saves the answer as allow rules (a Gmail answer adds google.com too) and
  * says what to do next. A rule that already exists counts as saved. Both
- * Gmail rules or neither: when the plan's rule limit stops the second, the
- * first is taken back. False when the limit stopped it; the limit reply is
- * sent.
+ * Gmail rules or neither. False when the plan's rule limit stopped it; the
+ * limit reply is sent.
  */
 export async function saveSenderIntent(
   ctx: Context,
@@ -116,17 +121,10 @@ export async function saveSenderIntent(
   answer: ParsedAllowValue,
 ): Promise<boolean> {
   const rules = intent === "gmail" ? [answer, GMAIL_CONFIRMATION_DOMAIN] : [answer];
-  const added: ParsedAllowValue[] = [];
-  for (const rule of rules) {
-    const outcome = await addAllowRuleForOwner(db, alias, rule);
-    if (outcome.kind === "limit") {
-      for (const done of added) {
-        await removeAllowRule(db, { emailAddressId: alias.id, matchValue: done.normalized });
-      }
-      await replyForAllowRuleLimitFailure(ctx, alias.fullAddress, outcome.limit);
-      return false;
-    }
-    if (outcome.kind === "added") added.push(rule);
+  const outcome = await addAllowRulesForOwner(db, alias, rules);
+  if (outcome.kind === "limit") {
+    await replyForAllowRuleLimitFailure(ctx, alias.fullAddress, outcome.limit);
+    return false;
   }
   recordSenderIntent(intent, "saved");
 
@@ -143,7 +141,8 @@ export async function saveSenderIntent(
         : messages.senderIntent.appSaved(address, sender, where);
   // As for any rule added by hand: mail it would have let through may have
   // bounced already. The hint is optional; a failed lookup must not stop the reply.
-  const resend = added.length > 0 && (await bounceAwaitsResend(db, alias.id).catch(() => false));
+  const resend =
+    outcome.kind === "added" && (await bounceAwaitsResend(db, alias.id).catch(() => false));
   const keyboard = new InlineKeyboard()
     .text(messages.senderIntent.addSenderButton, CB_ADD_RULE.build(alias.id))
     .row()

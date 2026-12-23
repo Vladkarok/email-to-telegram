@@ -22,6 +22,7 @@ import {
 } from "../../src/aliases/creation.js";
 import {
   addAllowRuleForOwner,
+  addAllowRulesForOwner,
   insertAllowRule,
   removeAllowRuleFromAlias,
 } from "../../src/aliases/allowRules.js";
@@ -35,6 +36,7 @@ import {
   toggleAliasPrivacyMode,
 } from "../../src/aliases/settings.js";
 import { softDeleteAliasWithCas } from "../../src/db/repos/aliasRouting.js";
+import { isFirstMailWindowOpen, openFirstMailWindow } from "../../src/db/repos/aliasActivation.js";
 import { updateAliasLabel, updateAliasStatus } from "../../src/db/repos/aliases.js";
 import { listAllowRules, removeAllowRuleById } from "../../src/db/repos/allowRules.js";
 import { reserveHostedAliasCreateAttempt } from "../../src/abuse/hostedAliasCreation.js";
@@ -338,6 +340,16 @@ describe.skipIf(!hasTestDatabase)("alias creation on Postgres", () => {
       expect(await ownerAliases()).toEqual([]);
     });
 
+    it("waits for a first mail from the start", async () => {
+      const result = await create({ requestedName: "alerts" }, SELF_HOSTED);
+      if (result.kind !== "created") throw new Error(`unexpected ${result.kind}`);
+      const { rows } = await pgdb.db.execute(sql`
+        select round(extract(epoch from accept_first_until - now()) / 60)::int as minutes
+        from alias_activation where alias_id = ${result.alias.id}
+      `);
+      expect(rows).toEqual([{ minutes: 15 }]);
+    });
+
     it("propagates an unexpected insert failure instead of answering with a result", async () => {
       // No users row for this owner: the insert violates the created_by
       // foreign key, which is not a name conflict.
@@ -634,6 +646,34 @@ describe.skipIf(!hasTestDatabase)("allow-rule insertion on Postgres", () => {
       expect(await rules()).toEqual(["github.com"]);
     });
 
+    it("adds all rules or none, and a refusal leaves the wait for a first mail", async () => {
+      expect(await openFirstMailWindow(pgdb.db, alias)).toBe(true);
+
+      expect(await addAllowRulesForOwner(pgdb.db, alias, [github, gitlab])).toMatchObject({
+        kind: "limit",
+      });
+      expect(await rules()).toEqual([]);
+      expect(await isFirstMailWindowOpen(pgdb.db, alias.id)).toBe(true);
+
+      applyPlanLimitOverrides({ free: { allowRules: 2 } });
+      expect(await addAllowRulesForOwner(pgdb.db, alias, [github, gitlab])).toEqual({
+        kind: "added",
+      });
+      expect(await rules()).toEqual(["github.com", "gitlab.com"]);
+      expect(await isFirstMailWindowOpen(pgdb.db, alias.id)).toBe(false);
+      expect(await addAllowRulesForOwner(pgdb.db, alias, [github, gitlab])).toEqual({
+        kind: "duplicate",
+      });
+    });
+
+    it("a refusal keeps a rule the alias already had", async () => {
+      await addAllowRuleForOwner(pgdb.db, alias, github);
+      expect(await addAllowRulesForOwner(pgdb.db, alias, [github, gitlab])).toMatchObject({
+        kind: "limit",
+      });
+      expect(await rules()).toEqual(["github.com"]);
+    });
+
     it("two inserts at the limit edge under the owner lock: exactly one is added", async () => {
       const results = await Promise.all([
         addAllowRuleForOwner(pgdb.db, alias, github),
@@ -654,6 +694,21 @@ describe.skipIf(!hasTestDatabase)("allow-rule insertion on Postgres", () => {
 
       expect(await addAllowRuleForOwner(pgdb.db, alias, gitlab)).toEqual({ kind: "added" });
       expect(await rules()).toEqual(["github.com", "gitlab.com"]);
+    });
+
+    it("adds a rule under the owner lock, as the inbound queue decides", async () => {
+      const holder = await pgdb.client();
+      try {
+        await holder.query("begin");
+        await holder.query("select pg_advisory_xact_lock($1)", [OWNER.toString()]);
+        const adding = addAllowRuleForOwner(pgdb.db, alias, github);
+        await waitForAdvisoryLockWaiters(holder, 1);
+        expect(await rules()).toEqual([]);
+        await holder.query("commit");
+        expect(await adding).toEqual({ kind: "added" });
+      } finally {
+        await holder.end();
+      }
     });
 
     it("with `expected`, writes nothing when the alias no longer matches the snapshot", async () => {

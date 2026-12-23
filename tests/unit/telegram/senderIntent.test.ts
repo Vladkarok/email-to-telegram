@@ -2,9 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockCtx } from "../../helpers/mockContext.js";
 import { getMessages } from "../../../src/i18n/index.js";
 
-const mockAddAllowRuleForOwner = vi.fn();
+const mockAddAllowRules = vi.fn();
 vi.mock("../../../src/aliases/allowRules.js", () => ({
-  addAllowRuleForOwner: (...args: unknown[]): unknown => mockAddAllowRuleForOwner(...args),
+  addAllowRulesForOwner: (...args: unknown[]): unknown => mockAddAllowRules(...args),
 }));
 const mockReplyForLimit = vi.fn();
 vi.mock("../../../src/telegram/commands/allow.js", () => ({
@@ -14,10 +14,6 @@ vi.mock("../../../src/telegram/commands/allow.js", () => ({
 const mockBounceAwaitsResend = vi.fn().mockResolvedValue(false);
 vi.mock("../../../src/db/repos/aliasActivation.js", () => ({
   bounceAwaitsResend: (...args: unknown[]): unknown => mockBounceAwaitsResend(...args),
-}));
-const mockRemoveAllowRule = vi.fn();
-vi.mock("../../../src/db/repos/allowRules.js", () => ({
-  removeAllowRule: (...args: unknown[]): unknown => mockRemoveAllowRule(...args),
 }));
 const mockFindChatById = vi.fn();
 vi.mock("../../../src/db/repos/chats.js", () => ({
@@ -79,7 +75,7 @@ describe("parseSenderIntentAnswer", () => {
 describe("saveSenderIntent", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockAddAllowRuleForOwner.mockResolvedValue({ kind: "added" });
+    mockAddAllowRules.mockResolvedValue({ kind: "added" });
     mockBounceAwaitsResend.mockResolvedValue(false);
     mockFindChatById.mockResolvedValue({ id: ALIAS.chatId, title: "Test (DM)" });
   });
@@ -91,7 +87,7 @@ describe("saveSenderIntent", () => {
 
     await expect(saveSenderIntent(ctx, db, ALIAS, "own", answer)).resolves.toBe(true);
 
-    expect(mockAddAllowRuleForOwner.mock.calls).toEqual([[db, ALIAS, answer]]);
+    expect(mockAddAllowRules.mock.calls).toEqual([[db, ALIAS, [answer]]]);
     const reply = lastReply(ctx);
     expect(reply.text).toBe(
       en.senderIntent.ownSaved("alerts@mail.example", "me@proton.me", "this chat"),
@@ -108,9 +104,8 @@ describe("saveSenderIntent", () => {
 
     await saveSenderIntent(ctx, db, ALIAS, "gmail", answer);
 
-    expect(mockAddAllowRuleForOwner.mock.calls.map((c): unknown => c[2])).toEqual([
-      answer,
-      { normalized: "google.com", matchType: "domain" },
+    expect(mockAddAllowRules.mock.calls).toEqual([
+      [db, ALIAS, [answer, { normalized: "google.com", matchType: "domain" }]],
     ]);
     expect(lastReply(ctx).text).toBe(
       en.senderIntent.gmailSaved("alerts@mail.example", "me@gmail.com", "this chat"),
@@ -118,7 +113,7 @@ describe("saveSenderIntent", () => {
   });
 
   it("a rule that already exists counts as saved", async () => {
-    mockAddAllowRuleForOwner.mockResolvedValue({ kind: "duplicate" });
+    mockAddAllowRules.mockResolvedValue({ kind: "duplicate" });
     const ctx = createMockCtx({ chatType: "private" });
 
     await expect(
@@ -130,11 +125,9 @@ describe("saveSenderIntent", () => {
     );
   });
 
-  it("the plan's rule limit on google.com takes back the Gmail address too", async () => {
+  it("the plan's rule limit gets the limit reply and saves nothing", async () => {
     const limit = { ok: false, code: "allow_rule_limit", limit: 10, used: 10 };
-    mockAddAllowRuleForOwner
-      .mockResolvedValueOnce({ kind: "added" })
-      .mockResolvedValueOnce({ kind: "limit", limit });
+    mockAddAllowRules.mockResolvedValueOnce({ kind: "limit", limit });
     const before = await savedCount("gmail");
     const ctx = createMockCtx({ chatType: "private" });
 
@@ -145,28 +138,9 @@ describe("saveSenderIntent", () => {
       }),
     ).resolves.toBe(false);
 
-    expect(mockRemoveAllowRule).toHaveBeenCalledWith(db, {
-      emailAddressId: ALIAS.id,
-      matchValue: "me@gmail.com",
-    });
     expect(mockReplyForLimit).toHaveBeenCalledWith(ctx, "alerts@mail.example", limit);
     expect(ctx.reply).not.toHaveBeenCalled();
     expect(await savedCount("gmail")).toBe(before);
-  });
-
-  it("a rule the user already had is not taken back on the limit", async () => {
-    const limit = { ok: false, code: "allow_rule_limit", limit: 10, used: 10 };
-    mockAddAllowRuleForOwner
-      .mockResolvedValueOnce({ kind: "duplicate" })
-      .mockResolvedValueOnce({ kind: "limit", limit });
-    const ctx = createMockCtx({ chatType: "private" });
-
-    await saveSenderIntent(ctx, db, ALIAS, "gmail", {
-      normalized: "me@gmail.com",
-      matchType: "exact_email",
-    });
-
-    expect(mockRemoveAllowRule).not.toHaveBeenCalled();
   });
 
   it("names the delivery chat when the answer came from another chat", async () => {
@@ -194,7 +168,7 @@ describe("saveSenderIntent", () => {
       `${en.senderIntent.appSaved("alerts@mail.example", "github.com", "this chat")}\n\n${en.allowCommand.resendHint}`,
     );
 
-    mockAddAllowRuleForOwner.mockResolvedValue({ kind: "duplicate" });
+    mockAddAllowRules.mockResolvedValue({ kind: "duplicate" });
     const again = createMockCtx({ chatType: "private" });
     await saveSenderIntent(again, db, ALIAS, "app", app);
 

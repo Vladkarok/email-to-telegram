@@ -1515,7 +1515,7 @@
       "id": 50,
       "type": "timeseries",
       "title": "Who will send to it? per hour",
-      "description": "Answers to the question on the alias-created message, by choice: own (my own address), gmail (Gmail forwarding) or app (a service or app). picked: the button was tapped and its prompt shown. saved: the answer was saved as allow rules. Saved over picked per choice shows where people drop out before finishing.",
+      "description": "Answers to the question on the alias-created message, by choice: own (my own address), gmail (Gmail forwarding) or app (a service or app), plus first (accept the first mail). picked: the button was tapped. offered (first only): a mail came in and its sender was offered. saved: allow rules were added. Saved over picked shows where people drop out before finishing. For first use saved over offered: a new alias waits without a tap, so picked misses most waits.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

@@ -1,8 +1,9 @@
 /**
- * "Accept the first mail": a new alias rejects everything until it has an
- * allow rule, and typing the right sender is where most people stop. The
- * button opens a short window in which one authenticated mail gets in without
- * a rule; under that mail the bot offers to allow its sender with one tap.
+ * "Accept the first mail": an alias rejects everything until it has an allow
+ * rule, and typing the right sender is where most people stop. A new alias, or
+ * the button on an older one, opens a short window in which one authenticated
+ * mail gets in without a rule; under that mail the bot offers to allow its
+ * sender with one tap.
  *
  * The window itself is checked and closed by the queue stage
  * (email/inboundAdmission/queue.ts), with the mail's delivery log.
@@ -27,16 +28,10 @@ import type { DeliveryRoute } from "../email/deliveryRoute.js";
 import { DEFAULT_LOCALE, getMessages, normalizeLocale, resolveLocale } from "../i18n/index.js";
 import { recordSenderIntent } from "../observability/metrics.js";
 import { parseAllowValue, type ParsedAllowValue } from "../telegram/allowValue.js";
-import {
-  CB_ADD_RULE,
-  CB_ALIAS_DETAIL,
-  CB_FIRST_MAIL_ALLOW,
-  CB_FIRST_MAIL_OPEN,
-  CB_SENDER_INTENT_BACK,
-} from "../telegram/callbacks.js";
+import { CB_ADD_RULE, CB_ALIAS_DETAIL, CB_FIRST_MAIL_ALLOW } from "../telegram/callbacks.js";
 import { replyForAllowRuleLimitFailure } from "../telegram/commands/allow.js";
 import { assertAliasAccess, assertHostedAliasReady } from "../telegram/middleware/authorization.js";
-import { deliveryChatName } from "../telegram/senderIntent.js";
+import { buildNewAliasKeyboard, deliveryChatName } from "../telegram/senderIntent.js";
 import { clearPendingOnMessage, promptEnded } from "../telegram/session.js";
 import { escapeHtml } from "../utils/html.js";
 
@@ -70,15 +65,7 @@ export async function firstMailOpenCallback(ctx: CallbackQueryContext<Context>):
       messages.firstMail.waiting(escapeHtml(alias.fullAddress), FIRST_MAIL_WINDOW_MINUTES, where),
       {
         parse_mode: "HTML",
-        reply_markup: new InlineKeyboard()
-          .text(
-            messages.firstMail.waitAgainButton(FIRST_MAIL_WINDOW_MINUTES),
-            CB_FIRST_MAIL_OPEN.build(aliasId),
-          )
-          .row()
-          .text(messages.firstMail.nameSenderButton, CB_SENDER_INTENT_BACK.build(aliasId))
-          .row()
-          .text(messages.newemail.manageAliasButton, CB_ALIAS_DETAIL.build(aliasId)),
+        reply_markup: buildNewAliasKeyboard(aliasId, locale, { waiting: true }),
       },
     )
     // A second tap leaves the text as it is, which Telegram reports as an error.

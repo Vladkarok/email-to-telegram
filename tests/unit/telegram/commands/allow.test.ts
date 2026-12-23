@@ -27,8 +27,10 @@ vi.mock("../../../../src/db/repos/aliases.js", () => ({
 }));
 
 const mockBounceAwaitsResend = vi.fn().mockResolvedValue(false);
+const mockWindowOpen = vi.fn().mockResolvedValue(false);
 vi.mock("../../../../src/db/repos/aliasActivation.js", () => ({
   bounceAwaitsResend: (...args: unknown[]): unknown => mockBounceAwaitsResend(...args),
+  isFirstMailWindowOpen: (...args: unknown[]): unknown => mockWindowOpen(...args),
 }));
 
 vi.mock("../../../../src/db/repos/allowRules.js", () => ({

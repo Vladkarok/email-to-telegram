@@ -2,6 +2,8 @@ import { InlineKeyboard } from "grammy";
 import type { Context } from "grammy";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type * as schema from "../../db/schema.js";
+import type { EmailAddress } from "../../db/schema.js";
+import { isFirstMailWindowOpen } from "../../db/repos/aliasActivation.js";
 import { findAliasById } from "../../db/repos/aliases.js";
 import { listAllowRules } from "../../db/repos/allowRules.js";
 import { escapeHtml } from "../../utils/html.js";
@@ -26,12 +28,17 @@ function buildAllowRulesKeyboard(
   return keyboard;
 }
 
-function buildHeader(address: string, ruleCount: number, locale: Locale): string {
+async function buildHeader(
+  db: Db,
+  alias: Pick<EmailAddress, "id" | "fullAddress" | "status">,
+  ruleCount: number,
+  locale: Locale,
+): Promise<string> {
   const messages = getMessages(locale);
-  if (ruleCount === 0) {
-    return messages.allowRulesMenu.headerEmpty(escapeHtml(address));
-  }
-  return messages.allowRulesMenu.headerWithRules(escapeHtml(address), ruleCount);
+  const address = escapeHtml(alias.fullAddress);
+  if (ruleCount > 0) return messages.allowRulesMenu.headerWithRules(address, ruleCount);
+  const waiting = alias.status === "active" && (await isFirstMailWindowOpen(db, alias.id));
+  return messages.allowRulesMenu.headerEmpty(address, waiting);
 }
 
 export async function sendAllowRulesMenu(ctx: Context, db: Db, aliasId: string): Promise<void> {
@@ -40,7 +47,7 @@ export async function sendAllowRulesMenu(ctx: Context, db: Db, aliasId: string):
   const locale = await resolveLocale(ctx, db);
   const rules = await listAllowRules(db, aliasId);
   const keyboard = buildAllowRulesKeyboard(rules, aliasId, locale);
-  await ctx.reply(buildHeader(alias.fullAddress, rules.length, locale), {
+  await ctx.reply(await buildHeader(db, alias, rules.length, locale), {
     parse_mode: "HTML",
     reply_markup: keyboard,
   });
@@ -56,7 +63,7 @@ export async function editAllowRulesMenu(ctx: Context, db: Db, aliasId: string):
   }
   const rules = await listAllowRules(db, aliasId);
   const keyboard = buildAllowRulesKeyboard(rules, aliasId, locale);
-  await ctx.editMessageText(buildHeader(alias.fullAddress, rules.length, locale), {
+  await ctx.editMessageText(await buildHeader(db, alias, rules.length, locale), {
     parse_mode: "HTML",
     reply_markup: keyboard,
   });

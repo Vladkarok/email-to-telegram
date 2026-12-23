@@ -2,6 +2,7 @@ import { InlineKeyboard } from "grammy";
 import type { Context } from "grammy";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type * as schema from "../../db/schema.js";
+import { isFirstMailWindowOpen } from "../../db/repos/aliasActivation.js";
 import { listAliasesByChat, findAliasById } from "../../db/repos/aliases.js";
 import { findChatById } from "../../db/repos/chats.js";
 import { listAllowRules, countAllowRulesByAliasIds } from "../../db/repos/allowRules.js";
@@ -120,7 +121,9 @@ async function buildAliasDetailMenu(
   const rulesText =
     rules.length > 0
       ? rules.map((r) => `• ${allowRuleIcon()} ${escapeHtml(r.matchValue)}`).join("\n")
-      : messages.aliasMenu.allowRulesEmpty;
+      : alias.status === "active" && (await isFirstMailWindowOpen(db, alias.id))
+        ? messages.aliasMenu.allowRulesWaiting
+        : messages.aliasMenu.allowRulesEmpty;
 
   const detailText = messages.aliasMenu.detailLines({
     label: alias.label ? escapeHtml(alias.label) : null,

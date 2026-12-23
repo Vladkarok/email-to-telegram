@@ -12,11 +12,12 @@ Read this in: [Українська](README.uk.md) · [中文](README.zh-CN.md) 
 ## Two ways to use it
 
 **Use the hosted bot.** Open [@tgemails_Bot](https://t.me/tgemails_Bot), send
-`/start` and tap **Create my first address**, or send `/newemail`. A new address
-rejects all mail until you allow a sender. Tap **Accept the first mail** to let
-one mail in and then allow its sender, or enter the sender yourself. You need no
-domain, no server and no Cloudflare account. There is a free tier; `/plan` in the bot shows its current
-limits. If your workflow needs more, message [@yolovlad](https://t.me/yolovlad).
+`/start` and tap **Create my first address**, or send `/newemail`. For 15
+minutes a new address accepts one mail from any verified sender; allow that
+sender with one tap under the mail, or enter a sender yourself. All other mail
+is rejected. You need no domain, no server and no Cloudflare account. There is a
+free tier; `/plan` in the bot shows its current limits. If your workflow needs
+more, message [@yolovlad](https://t.me/yolovlad).
 
 The hosted bot's documentation is on the
 [project site](https://vladkarok.github.io/email-to-telegram/). If something
@@ -288,8 +289,9 @@ then be forwarded to the VPS over HTTPS.
 /allow add alerts github.com
 ```
 
-Without an allow rule, all mail to that alias is rejected. If you do not know the
-sender's address yet, tap **Accept the first mail** in the bot instead.
+If you do not know the sender's address yet, use the first 15 minutes instead: a
+new alias accepts one mail from any verified sender and offers to allow it. All
+other mail is rejected until an allow rule matches its sender.
 
 ### 12. Send a real test message
 

@@ -13,9 +13,9 @@ un gruppo o in un topic del forum.
 
 **Il bot ospitato.** Apri [@tgemails_Bot](https://t.me/tgemails_Bot), invia
 `/start` e tocca **Crea il mio primo indirizzo**, oppure invia direttamente
-`/newemail`. Un nuovo indirizzo rifiuta tutta la posta finché non autorizzi un
-mittente. Tocca **Accetta la prima email** per far entrare una sola email e poi
-autorizzarne il mittente, oppure inserisci tu il mittente. Non servono dominio,
+`/newemail`. Per 15 minuti un nuovo indirizzo accetta una sola email da
+qualsiasi mittente verificato; sotto l'email lo autorizzi con un tocco. Oppure
+inserisci tu il mittente. Ogni altra email viene rifiutata. Non servono dominio,
 server o account Cloudflare. C'è un piano gratuito: `/plan` nel bot ne mostra i
 limiti attuali. Se ti serve di più, scrivi a [@yolovlad](https://t.me/yolovlad).
 

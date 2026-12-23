@@ -18,6 +18,23 @@ that has been running in production.
 
 ## [Unreleased]
 
+## [1.22.0] — 2026-12-23
+
+A new address takes its first mail without a tap. No migrations or configuration
+changes.
+
+### Changed & Fixed
+
+- **A new alias waits for its first mail at once:** for 15 minutes it accepts one
+  mail from any sender whose domain authenticates it, and offers to allow that
+  sender under the mail. The button to wait 15 more minutes stays. Adding an
+  allow rule yourself, pausing the alias or moving it to another chat ends the
+  wait.
+- **An allow rule added on a self-hosted instance ends the wait in the same
+  transaction,** so no other mail can get in between.
+- **The Gmail answer that hits the rule limit changes nothing:** it used to end
+  the wait although no rule was saved.
+
 ## [1.21.0] — 2026-12-23
 
 A new address can now take its first mail before you know who will send it, and

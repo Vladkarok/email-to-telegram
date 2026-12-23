@@ -3,7 +3,7 @@
  * atomicity (TEST_DATABASE_URL, see tests/helpers/pgTestDb.ts).
  */
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as schema from "../../src/db/schema.js";
 import {
@@ -14,6 +14,7 @@ import {
   setAliasTopicWithCas,
   softDeleteAliasWithCas,
 } from "../../src/db/repos/aliasRouting.js";
+import { isFirstMailWindowOpen, openFirstMailWindow } from "../../src/db/repos/aliasActivation.js";
 import {
   createPgTestDatabase,
   hasTestDatabase,
@@ -154,6 +155,27 @@ describe.skipIf(!hasTestDatabase)("aliasRouting version-CAS (postgres)", () => {
       routingVersion: 0,
       status: "active",
     });
+  });
+
+  it("counts the wait for a first mail from its statement, not its transaction", async () => {
+    await testDb.db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_sleep(0.1)`);
+      await openFirstMailWindow(tx, { id: aliasId, chatId: CHAT_A, routingVersion: 0 });
+      const { rows } = await tx.execute(sql`
+        select accept_first_until >= now() + interval '15 minutes 100 milliseconds' as full
+        from alias_activation
+      `);
+      expect(rows).toEqual([{ full: true }]);
+    });
+  });
+
+  it("ends the wait for a first mail on a move", async () => {
+    const alias = { id: aliasId, chatId: CHAT_A, routingVersion: 0 };
+    expect(await openFirstMailWindow(testDb.db, alias)).toBe(true);
+
+    expect((await moveAliasWithCas(testDb.db, moveParams(0, CHAT_B))).ok).toBe(true);
+
+    expect(await isFirstMailWindowOpen(testDb.db, aliasId)).toBe(false);
   });
 
   it("rolls back the routing update when the audit insert fails", async () => {

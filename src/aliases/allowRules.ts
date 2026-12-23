@@ -8,17 +8,13 @@
  * value, while the rules menu's delete button removes a specific row by
  * primary key via `removeAllowRuleById`.
  */
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type * as schema from "../db/schema.js";
 import { emailAddresses, type EmailAddress } from "../db/schema.js";
 import { closeFirstMailWindow } from "../db/repos/aliasActivation.js";
 import { addAllowRule, findAllowRuleByMatch, removeAllowRule } from "../db/repos/allowRules.js";
-import {
-  checkAllowRuleCreateLimit,
-  withUserQuotaLock,
-  type LimitResult,
-} from "../billing/limits.js";
+import { checkAllowRuleCreateLimit, type LimitResult } from "../billing/limits.js";
 import type { ParsedAllowValue } from "../telegram/allowValue.js";
 
 type Db = NodePgDatabase<typeof schema>;
@@ -38,7 +34,7 @@ export type AllowRuleInsertResult =
 /**
  * Adds one allow rule: duplicate check, plan limit, insert. Runs on the
  * caller's handle, so the caller decides the transaction and the locks (the
- * owner's quota lock in hosted mode). With `expected`, the alias row is
+ * owner's lock). With `expected`, the alias row is
  * locked first (`FOR UPDATE`) and nothing is written unless the alias is
  * still active, owned by `ownerId`, and on that chat and routing version.
  *
@@ -96,21 +92,53 @@ export async function insertAllowRule(
   return { kind: "added" };
 }
 
+/** Undoes the rules saved before the one the plan's limit refused. */
+class AllowRulesRefused extends Error {
+  constructor(readonly refusal: Exclude<AllowRuleInsertResult, { kind: "added" | "duplicate" }>) {
+    super(refusal.kind);
+  }
+}
+
 /**
- * The ordinary add (`/allow add`, quick-add, text reply): `insertAllowRule`
- * under the owner's quota lock. That lock is a pass-through outside hosted
- * mode, so self-hosted adds run on `db` itself with no transaction or owner
- * lock, as they always have. Without `expected` there is no snapshot check,
- * so the result is never `stale`.
+ * Adds all of `rules` or none: `insertAllowRule` for each, in one transaction
+ * under the owner's lock, which the inbound queue takes too, in every mode. So
+ * no mail gets in between the new rule and the end of the wait for a first
+ * mail, and a refusal leaves that wait as it was. `duplicate` when the alias
+ * had them all; never `stale`, there is no snapshot check.
  */
+export async function addAllowRulesForOwner(
+  db: Db,
+  alias: Pick<EmailAddress, "id" | "createdBy">,
+  rules: ParsedAllowValue[],
+): Promise<AllowRuleInsertResult> {
+  try {
+    return await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(${alias.createdBy})`);
+      let result: AllowRuleInsertResult = { kind: "duplicate" };
+      for (const rule of rules) {
+        const one = await insertAllowRule(tx, {
+          aliasId: alias.id,
+          ownerId: alias.createdBy,
+          rule,
+        });
+        if (one.kind === "limit" || one.kind === "stale") throw new AllowRulesRefused(one);
+        if (one.kind === "added") result = one;
+      }
+      return result;
+    });
+  } catch (err) {
+    if (err instanceof AllowRulesRefused) return err.refusal;
+    throw err;
+  }
+}
+
+/** The ordinary add of one rule (`/allow add`, quick-add, text reply). */
 export async function addAllowRuleForOwner(
   db: Db,
   alias: Pick<EmailAddress, "id" | "createdBy">,
   rule: ParsedAllowValue,
 ): Promise<AllowRuleInsertResult> {
-  return withUserQuotaLock(db, alias.createdBy, (tx) =>
-    insertAllowRule(tx, { aliasId: alias.id, ownerId: alias.createdBy, rule }),
-  );
+  return addAllowRulesForOwner(db, alias, [rule]);
 }
 
 export type AllowRuleRemoveResult = { kind: "removed" } | { kind: "not_found" };

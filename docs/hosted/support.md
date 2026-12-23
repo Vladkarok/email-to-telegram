@@ -15,15 +15,16 @@ Five things that commonly go wrong, and how to fix them.
 
 **Most likely cause: no allow rule matches the sender.**
 
-Every new alias starts with no allow rules. Mail from a sender that no rule
-allows bounces back to that sender. Right after creation the bot offers two ways
-to add a rule:
+Every new alias starts with no allow rules. Apart from its first mail, mail from
+a sender that no rule allows bounces back to that sender. There are two ways to
+add the first rule:
 
-- **Accept the first mail** waits 15 minutes for one mail from any sender whose
-  domain authenticates it (DKIM or DMARC). The mail is delivered, and a button
-  under it allows the sender: the exact address at a public provider such as
-  Gmail, the whole domain otherwise. Until you tap that button, the sender's
-  next mail is rejected.
+- **Accept the first mail.** A new alias waits 15 minutes for one mail from any
+  sender whose domain authenticates it (DKIM or DMARC). The mail is delivered,
+  and a button under it allows the sender: the exact address at a public
+  provider such as Gmail, the whole domain otherwise. Until you tap that button,
+  the sender's next mail is rejected. A button on the message lets it wait 15
+  more minutes.
 - **Enter a sender** asks who will send to the alias (your own address, Gmail
   forwarding, or a service) and adds the rules for that answer.
 
@@ -164,7 +165,8 @@ ask support about higher limits.
 
 ## 5. Receiving unwanted mail / want to restrict senders
 
-New aliases reject all mail by default, and each allow rule **expands** who can
+A new alias accepts one mail from any verified sender in its first 15 minutes.
+After that only allowed senders get in, and each allow rule **expands** who can
 send to the alias. To stop unwanted mail from a previously allowed sender or
 domain, inspect your rules and remove the overly broad one:
 

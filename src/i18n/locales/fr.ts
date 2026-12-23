@@ -84,7 +84,7 @@ export const fr = {
 ${settingsHelp}
 
 <b>Allow rules</b>
-Seuls les expéditeurs correspondant à une allow rule peuvent envoyer du courrier à un alias. Une règle porte sur l'adresse de la ligne From (De) ; le transfert automatique de Gmail conserve l'expéditeur d'origine.
+Une allow rule permet à un expéditeur d'envoyer du courrier à un alias. Une règle porte sur l'adresse de la ligne From (De) ; le transfert automatique de Gmail conserve l'expéditeur d'origine.
 /allow list &lt;alias&gt;
 /allow add &lt;alias&gt; &lt;email_or_domain&gt;
 /allow remove &lt;alias&gt; &lt;email_or_domain&gt;
@@ -99,7 +99,7 @@ ${billingSection}
 
 ${safetyNotes}
 
-💡 Après avoir créé un alias, ajoutez au moins une allow rule — sinon tout le courrier est rejeté.`,
+💡 Après avoir créé un alias, autorisez un expéditeur. Sans allow rule, il n'accepte au plus que son premier e-mail.`,
   },
   renderGuidance: {
     plaintextGuidance:
@@ -159,8 +159,8 @@ ${safetyNotes}
     nameTaken: "❌ Ce nom est déjà pris. Essayez-en un autre.",
     nameCooldown:
       "❌ Ce nom a été supprimé récemment par un autre utilisateur et est temporairement indisponible. Réessayez plus tard ou choisissez-en un autre.",
-    created: (fullAddress: string, chatNote: string) =>
-      `✅ Alias e-mail créé !\n\n📧 <code>${fullAddress}</code>${chatNote}\n\nCette adresse rejette tout le courrier tant que vous n'autorisez pas d'expéditeur. Le plus rapide : acceptez le premier e-mail, puis autorisez son expéditeur d'un seul geste.`,
+    created: (fullAddress: string, chatNote: string, minutes: number) =>
+      `✅ Alias e-mail créé !\n\n📧 <code>${fullAddress}</code>${chatNote}\n\n⏳ Pendant ${minutes} minutes, l'adresse accepte un e-mail de n'importe quel expéditeur vérifié. Envoyez-en un, ou lancez l'inscription pour laquelle vous avez besoin de l'adresse : sous l'e-mail, vous pourrez autoriser son expéditeur d'un seul geste.\n\nTout autre e-mail est rejeté tant que vous n'autorisez pas son expéditeur.`,
     deliveringTo: (chatTitle: string) => `\nLivraison vers : <b>${chatTitle}</b>`,
     aliasLimitReached: (used: number | undefined, limit: number, more: string) =>
       `📦 Limite du plan atteinte : ${used ?? limit}/${limit} alias utilisés. ${more}`,
@@ -183,7 +183,7 @@ ${safetyNotes}
   },
   senderIntent: {
     question: (fullAddress: string) =>
-      `📧 <code>${fullAddress}</code>\n\nSeuls les expéditeurs que vous autorisez peuvent y écrire. Qui écrira à cette adresse ?`,
+      `📧 <code>${fullAddress}</code>\n\nQui écrira à cette adresse ? Dès que vous ajoutez un expéditeur, seuls ceux que vous autorisez peuvent y écrire.`,
     ownButton: "✉️ Ma propre adresse",
     gmailButton: "↪️ Transfert Gmail",
     appButton: "🌐 Un service ou une appli",
@@ -242,6 +242,7 @@ ${safetyNotes}
     statusDeleted: "supprimé",
     allowRulesHeader: "<b>Allow rules :</b>",
     allowRulesEmpty: "⚠️ Aucune — tout le courrier est rejeté",
+    allowRulesWaiting: "⏳ Aucune pour l'instant — en attente du premier e-mail",
     detailLines: (params: {
       label: string | null;
       address: string;
@@ -319,8 +320,8 @@ ${safetyNotes}
   allowRulesMenu: {
     addRuleButton: "➕ Ajouter une règle",
     backButton: "⬅️ Retour",
-    headerEmpty: (address: string) =>
-      `📋 <b>${address}</b> — Allow Rules\n\n⚠️ Aucune règle — tout le courrier est rejeté.\n\nAjoutez le domaine ou l'e-mail de la ligne From (De) du courrier attendu. Transfert depuis Gmail ? Autorisez d'abord google.com pour le code de confirmation.`,
+    headerEmpty: (address: string, waiting: boolean) =>
+      `📋 <b>${address}</b> — Allow Rules\n\n${waiting ? "⏳ Aucune règle pour l'instant — en attente du premier e-mail." : "⚠️ Aucune règle — tout le courrier est rejeté."}\n\nAjoutez le domaine ou l'e-mail de la ligne From (De) du courrier attendu. Transfert depuis Gmail ? Autorisez d'abord google.com pour le code de confirmation.`,
     headerWithRules: (address: string, count: number) =>
       `📋 <b>${address}</b> — ${count} ${count <= 1 ? "allow rule" : "allow rules"}\n\nTapez ❌ pour supprimer une règle.`,
   },
@@ -401,8 +402,8 @@ Exemples :
   /allow add alerts-ab12cd user@example.com
   /allow list alerts-ab12cd`,
     aliasNotFound: (alias: string) => `❌ Alias <code>${alias}</code> introuvable.`,
-    listEmpty: (alias: string) =>
-      `📋 Aucune allow rule pour <code>${alias}</code>.\n\nTout le courrier est actuellement rejeté.`,
+    listEmpty: (alias: string, waiting: boolean) =>
+      `📋 Aucune allow rule pour <code>${alias}</code>.\n\n${waiting ? "L'alias attend son premier e-mail." : "Tout le courrier est actuellement rejeté."}`,
     listHeader: (alias: string, lines: string) =>
       `📋 Allow rules pour <code>${alias}</code> :\n\n${lines}`,
     removed: (alias: string, value: string) =>
