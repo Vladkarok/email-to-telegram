@@ -153,10 +153,10 @@ const ATTACHMENT_FALLBACK_HEAD =
  * The download links for photos Telegram did not take, in as many plain-text
  * messages as the length limit asks for. Never splits an entry.
  */
-export function splitAttachmentFallback(
-  links: readonly AttachmentLink[],
-): { text: string; links: AttachmentLink[] }[] {
-  const parts: { text: string; links: AttachmentLink[] }[] = [];
+export function splitAttachmentFallback<T extends AttachmentLink>(
+  links: readonly T[],
+): { text: string; links: T[] }[] {
+  const parts: { text: string; links: T[] }[] = [];
   for (const link of links) {
     const entry = `\n${sanitizeHeaderField(link.filename)}: ${link.url}`;
     const last = parts.at(-1);

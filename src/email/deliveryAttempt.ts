@@ -339,6 +339,7 @@ export async function runDeliveryAttempt(
           api,
           {
             photos: missingPhotos,
+            textSentAt: firstMessageAcceptedAt,
             chatId: route.chatId,
             threadId: route.threadId,
             publicBaseUrl: input.publicBaseUrl,
@@ -366,6 +367,7 @@ export async function runDeliveryAttempt(
       path,
       log,
       deliveryLogId: deliveryLog.id,
+      textSentAt: firstMessageAcceptedAt,
       missingIds: missingPhotos.map((photo) => photo.id),
       failure,
       waitBudget,

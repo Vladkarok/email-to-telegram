@@ -157,15 +157,6 @@ export async function findDeliveryLogByRawEmailPath(
   return log ?? null;
 }
 
-/** Unconditional by id, like every transition here except the claim and the two closes. */
-async function setDeliveryLogStatus(
-  db: Db,
-  id: string,
-  finalStatus: DeliveryLogStatus,
-): Promise<void> {
-  await db.update(deliveryLogs).set({ finalStatus }).where(eq(deliveryLogs.id, id));
-}
-
 /** Photos the text's chat still lacks, and when they may be sent as links. */
 export interface PendingPhotos {
   ids: string[];
@@ -297,9 +288,22 @@ export async function reopenDeliveryLogAfterMigration(db: Db, id: string): Promi
     .where(eq(deliveryLogs.id, id));
 }
 
-/** Leaves a log retryable after an unexpected error in a delivery attempt. */
+/**
+ * Leaves a log retryable after an unexpected error in a delivery attempt. A
+ * final log stays final: the error may be a lost answer to the very commit
+ * that settled or closed it, and its storage reservation and refund are then
+ * already given back.
+ */
 export async function resetDeliveryLogAfterError(db: Db, id: string): Promise<void> {
-  await setDeliveryLogStatus(db, id, "failed");
+  await db
+    .update(deliveryLogs)
+    .set({ finalStatus: "failed" satisfies DeliveryLogStatus })
+    .where(
+      and(
+        eq(deliveryLogs.id, id),
+        inArray(deliveryLogs.finalStatus, [...NON_FINAL_DELIVERY_STATUSES]),
+      ),
+    );
 }
 
 /**

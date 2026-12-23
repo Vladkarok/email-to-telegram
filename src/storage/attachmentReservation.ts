@@ -12,6 +12,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type * as schema from "../db/schema.js";
 import { clearAttachmentReservation } from "../db/repos/deliveryLogs.js";
 import { decrementUserStorageUsage, getUserStorageUsage } from "../db/repos/storageUsage.js";
+import { getLogger } from "../utils/logger.js";
 import { deleteDir } from "./disk.js";
 
 type Db = NodePgDatabase<typeof schema>;
@@ -29,7 +30,10 @@ export async function releaseUnpreparedAttachments(
 ): Promise<void> {
   const reservation = await clearAttachmentReservation(tx, deliveryLogId);
   if (!reservation) return;
-  await deleteDir(join(attachmentDir, deliveryLogId));
+  // Best effort: a directory that cannot be removed must not keep the log open.
+  await deleteDir(join(attachmentDir, deliveryLogId)).catch((err: unknown) => {
+    getLogger().warn({ err, deliveryLogId }, "failed to delete leftover attachment files");
+  });
   const { userId, bytes } = reservation;
   if (userId === null || bytes <= 0n) return;
   // No usage row: nothing is charged, so there is nothing to give back.

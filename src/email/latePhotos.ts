@@ -11,11 +11,11 @@
  */
 import type { Api } from "grammy";
 import type { Logger } from "pino";
-import { splitAttachmentFallback, type AttachmentLink } from "./renderer.js";
-import { mintDownloadLink } from "./deliveryAttachments.js";
+import { splitAttachmentFallback } from "./renderer.js";
 import { readAttemptRoute } from "./deliveryRoute.js";
 import type { DeliverySettings } from "./deliverySettings.js";
 import type { Db } from "./pipeline/types.js";
+import { createAttachmentLink } from "../db/repos/attachmentLinks.js";
 import { listAttachmentsByDeliveryLogId } from "../db/repos/attachments.js";
 import { findSucceededAttempt } from "../db/repos/deliveryAttempts.js";
 import {
@@ -35,10 +35,12 @@ import {
   isRecipientSideFailure,
   type TelegramSendFailure,
 } from "../telegram/errorClassifier.js";
+import { isBotHealthy } from "../telegram/health.js";
 import { sendTelegramMessage } from "../telegram/sender.js";
 import { RETRY_TEXT_WAIT_BUDGET_MS, WaitBudget } from "../telegram/waitBudget.js";
 import { getLogger } from "../utils/logger.js";
 import { pipelineTracker } from "../utils/inFlight.js";
+import { generateDownloadToken } from "../utils/tokens.js";
 
 /** How long the holder of owed photos has before another run takes them over. */
 export const PHOTO_PHASE_MAX_MS = 10 * 60 * 1000;
@@ -46,6 +48,10 @@ export const PHOTO_PHASE_MAX_MS = 10 * 60 * 1000;
 const PHOTO_RETRY_DELAY_MS = 2 * 60 * 1000;
 /** Photos still owed this long after their text are given up on. */
 const PHOTO_GIVE_UP_MS = 24 * 60 * 60 * 1000;
+
+function giveUpAt(textSentAt: Date): number {
+  return textSentAt.getTime() + PHOTO_GIVE_UP_MS;
+}
 
 /** What a download link needs to know about a stored photo. */
 export interface OwedPhoto {
@@ -67,6 +73,7 @@ export async function sendPhotoLinks<T extends OwedPhoto>(
   api: Api,
   input: {
     photos: readonly T[];
+    textSentAt: Date;
     chatId: bigint;
     threadId: bigint | null;
     replyToMessageId?: number;
@@ -75,19 +82,25 @@ export async function sendPhotoLinks<T extends OwedPhoto>(
   },
   waitBudget: WaitBudget,
 ): Promise<PhotoLinksResult<T>> {
-  const links = await Promise.all(
-    input.photos.map(async (photo): Promise<AttachmentLink> => {
-      const token = await mintDownloadLink(db, photo.id, input.attachmentTtlHours);
-      return {
-        filename: photo.filename,
-        sizeBytes: photo.sizeBytes,
-        url: `${input.publicBaseUrl}/dl/${token}`,
-      };
-    }),
-  );
+  const links = input.photos.map((photo) => {
+    const { token, expiresAt } = generateDownloadToken(photo.id, input.attachmentTtlHours);
+    return {
+      photoId: photo.id,
+      token,
+      expiresAt,
+      filename: photo.filename,
+      sizeBytes: photo.sizeBytes,
+      url: `${input.publicBaseUrl}/dl/${token}`,
+    };
+  });
 
   let sent = 0;
   for (const part of splitAttachmentFallback(links)) {
+    if (Date.now() >= giveUpAt(input.textSentAt)) return { missing: input.photos.slice(sent) };
+    // Stored only for a message about to go out: a flood limit can refuse many.
+    for (const link of part.links) {
+      await createAttachmentLink(db, link.photoId, link.token, link.expiresAt);
+    }
     const result = await sendTelegramMessage(
       api,
       {
@@ -120,6 +133,7 @@ export async function settleOwedPhotos(
     path: DeliveryPath;
     log: Logger;
     deliveryLogId: string;
+    textSentAt: Date;
     missingIds: string[];
     failure: TelegramSendFailure | undefined;
     waitBudget: WaitBudget;
@@ -136,7 +150,8 @@ export async function settleOwedPhotos(
       const delayMs = Math.max(PHOTO_RETRY_DELAY_MS, input.waitBudget.floodLeftMs);
       await setPendingPhotos(db, deliveryLogId, {
         ids: missingIds,
-        dueAt: new Date(Date.now() + delayMs),
+        // No later than the time to give up, so a loss is reported then.
+        dueAt: new Date(Math.min(Date.now() + delayMs, giveUpAt(input.textSentAt))),
       });
     }
   } catch (err: unknown) {
@@ -144,7 +159,11 @@ export async function settleOwedPhotos(
   }
 }
 
-/** The retry worker's pass over owed photos, one log at a time. */
+/**
+ * The retry worker's pass over owed photos, one log at a time. Ends when
+ * Telegram does not answer: every further mail would wait out the timeouts
+ * too, and hold up the next run's retries.
+ */
 export async function sendDuePhotos(
   db: Db,
   api: Api,
@@ -156,11 +175,18 @@ export async function sendDuePhotos(
       log.info("retry worker: stopping before the next pending photos");
       return;
     }
+    if (!isBotHealthy()) return;
     if (pipelineTracker.isActive(dueLog.id)) continue;
     try {
       const claimed = await claimDuePhotos(db, dueLog, new Date(Date.now() + PHOTO_PHASE_MAX_MS));
       if (!claimed) continue;
-      await pipelineTracker.runFor(dueLog.id, () => sendOwedPhotos(db, api, dueLog, settings));
+      const failure = await pipelineTracker.runFor(dueLog.id, () =>
+        sendOwedPhotos(db, api, dueLog, settings),
+      );
+      if (failure && isTelegramDown(failure)) {
+        log.info("retry worker: leaving pending photos until Telegram answers again");
+        return;
+      }
     } catch (err: unknown) {
       // The claim moved the due time, so a later run tries again.
       log.error({ err, deliveryLogId: dueLog.id }, "retry worker: pending photos failed");
@@ -168,12 +194,18 @@ export async function sendDuePhotos(
   }
 }
 
+/** No answer, or a server error: not about this chat or message. */
+function isTelegramDown(failure: TelegramSendFailure): boolean {
+  return failure.code === null || failure.code >= 500;
+}
+
+/** Returns why Telegram refused or did not answer, if it came to a send that failed. */
 async function sendOwedPhotos(
   db: Db,
   api: Api,
   dueLog: LogWithDuePhotos,
   settings: DeliverySettings,
-): Promise<void> {
+): Promise<TelegramSendFailure | undefined> {
   const log = getLogger();
   const deliveryLogId = dueLog.id;
 
@@ -187,7 +219,12 @@ async function sendOwedPhotos(
   };
 
   const textAttempt = await findSucceededAttempt(db, deliveryLogId);
-  if (!textAttempt || Date.now() - textAttempt.createdAt.getTime() > PHOTO_GIVE_UP_MS) {
+  if (!textAttempt) {
+    // The log is gone (account erasure).
+    await setPendingPhotos(db, deliveryLogId, null);
+    return;
+  }
+  if (Date.now() >= giveUpAt(textAttempt.createdAt)) {
     await giveUp("too_old", false);
     return;
   }
@@ -213,6 +250,7 @@ async function sendOwedPhotos(
     await giveUp("attachments_gone", false);
     return;
   }
+  const gone = owed.size - photos.length;
 
   const { route } = attemptRoute;
   const sameChat =
@@ -223,6 +261,7 @@ async function sendOwedPhotos(
     api,
     {
       photos,
+      textSentAt: textAttempt.createdAt,
       chatId: route.chatId,
       threadId: route.threadId,
       ...(sameChat && textAttempt.telegramMessageId !== null
@@ -241,6 +280,7 @@ async function sendOwedPhotos(
     path: "retry",
     log,
     deliveryLogId,
+    textSentAt: textAttempt.createdAt,
     missingIds: missing.map((photo) => photo.id),
     failure,
     waitBudget,
@@ -249,4 +289,7 @@ async function sendOwedPhotos(
     { deliveryLogId, photos: photos.length, missingPhotos: missing.length },
     "retry worker: tried links for pending photos",
   );
+  // After the settle: the photos without a row are no longer owed from here on.
+  if (gone > 0) recordAttachmentsLost("retry", gone, false);
+  return failure;
 }

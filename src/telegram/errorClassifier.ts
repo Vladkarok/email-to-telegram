@@ -152,9 +152,20 @@ export function isChatGoneFailure(failure: TelegramSendFailure): boolean {
   return CHAT_GONE_PATTERNS.some((pattern) => description.includes(pattern));
 }
 
-/** Telegram answered, and asking again would get the same answer. */
+const PERMANENT_REFUSAL_CLASSES: readonly TelegramErrorClass[] = [
+  "forbidden",
+  "chat_not_found",
+  "bad_request",
+];
+
+/**
+ * Telegram answered about this message or chat, and asking again would get the
+ * same answer. Other coded failures (a 401 while the token is changed) may pass.
+ */
 export function isPermanentRefusal(failure: TelegramSendFailure): boolean {
-  return failure.code !== null && !failure.transient && failure.migrateToChatId === null;
+  return (
+    failure.code !== null && PERMANENT_REFUSAL_CLASSES.includes(classifyTelegramError(failure))
+  );
 }
 
 /**

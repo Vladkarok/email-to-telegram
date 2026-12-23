@@ -295,14 +295,16 @@ describe.skipIf(!hasTestDatabase)("delivery-log lifecycle on real Postgres", () 
     expect(await claimDeliveryLogForRetry(t.db, id)).toBe(true);
   });
 
-  it.each(["retrying", "processing", "delivered"] as const)(
-    "resets a %s log to failed after an unexpected error",
-    async (status) => {
-      const id = await seedLog(status);
-      await resetDeliveryLogAfterError(t.db, id);
-      expect((await readLog(id)).finalStatus).toBe("failed");
-    },
-  );
+  it.each([
+    ["retrying", "failed"],
+    ["processing", "failed"],
+    ["delivered", "delivered"],
+    ["permanently_failed", "permanently_failed"],
+  ] as const)("leaves a %s log %s after an unexpected error", async (status, after) => {
+    const id = await seedLog(status);
+    await resetDeliveryLogAfterError(t.db, id);
+    expect((await readLog(id)).finalStatus).toBe(after);
+  });
 
   describe("closeDeliveryLogOnRawExpiry", () => {
     it.each(RAW_EXPIRY_CLOSABLE_STATUSES)(

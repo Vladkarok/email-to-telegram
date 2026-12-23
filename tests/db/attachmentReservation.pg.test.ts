@@ -143,7 +143,7 @@ describe.skipIf(!hasTestDatabase)("attachment reservation on real Postgres", () 
     expect(existsSync(dir)).toBe(true);
   });
 
-  it("is given back once when a closed log is reopened and closed again", async () => {
+  it("is given back once when an error follows the close", async () => {
     const { id } = await seed();
     const close = (): Promise<boolean> =>
       t.db.transaction(async (tx) => {
@@ -153,8 +153,9 @@ describe.skipIf(!hasTestDatabase)("attachment reservation on real Postgres", () 
       });
 
     expect(await close()).toBe(true);
+    // As after a lost answer to the commit above: the log stays closed.
     await resetDeliveryLogAfterError(t.db, id);
-    expect(await close()).toBe(true);
+    expect(await close()).toBe(false);
 
     expect(await chargedBytes()).toBe(100n);
   });

@@ -17,6 +17,7 @@ import {
 import type { SendOptions, SendResult } from "../../src/telegram/sender.js";
 import type { WaitBudget } from "../../src/telegram/waitBudget.js";
 import type { TelegramSendFailure } from "../../src/telegram/errorClassifier.js";
+import { runCleanup } from "../../src/storage/cleanup.js";
 import { pipelineTracker } from "../../src/utils/inFlight.js";
 import {
   countMailsWithLostAttachments,
@@ -137,7 +138,8 @@ describe.skipIf(!hasTestDatabase)("late photos on real Postgres", () => {
       return null;
     }
     return {
-      inMinutes: Math.round((photosDueAt.getTime() - Date.now()) / MINUTE_MS),
+      // `|| 0`: a due time just past rounds to -0.
+      inMinutes: Math.round((photosDueAt.getTime() - Date.now()) / MINUTE_MS) || 0,
       count: pendingPhotoIds?.length ?? 0,
     };
   }
@@ -194,6 +196,17 @@ describe.skipIf(!hasTestDatabase)("late photos on real Postgres", () => {
     expect(lost()).toBe(0);
   });
 
+  it("reports photos a flood limit holds past the day no later than that", async () => {
+    const id = await seedMail({ textAgeMs: 24 * HOUR_MS - 5 * MINUTE_MS });
+    const flood = failed({ code: 429, description: "Too Many Requests", retryAfter: 3600 });
+    mockSend.mockImplementation((_api, _opts, waitBudget) => {
+      waitBudget.noteFailure(flood.failure!);
+      return Promise.resolve(flood);
+    });
+    await run();
+    expect(await owed(id)).toEqual({ inMinutes: 5, count: 2 });
+  });
+
   it("tries again after an outage, and only what did not arrive", async () => {
     // Two messages: the second one fails.
     const names = Array.from({ length: 30 }, (_, i) => `${i}-${"n".repeat(150)}.png`);
@@ -209,6 +222,10 @@ describe.skipIf(!hasTestDatabase)("late photos on real Postgres", () => {
     const sent = first.split("/dl/").length - 1;
     expect(sent).toBeGreaterThan(0);
     expect(await owed(id)).toEqual({ inMinutes: 2, count: 30 - sent });
+    // A link is stored only once its message is about to go out.
+    const stored = (await t.db.select().from(schema.attachmentLinks)).length;
+    expect(stored).toBeGreaterThan(sent);
+    expect(stored).toBeLessThan(30);
     expect(lost()).toBe(0);
   });
 
@@ -249,6 +266,58 @@ describe.skipIf(!hasTestDatabase)("late photos on real Postgres", () => {
     await run();
     expect(await owed(id)).toBeNull();
     expect(lost()).toBe(1);
+  });
+
+  it("outlive the retention of their mail until the loss is counted", async () => {
+    const id = await seedMail({ dueInMs: HOUR_MS });
+    await t.db.delete(schema.attachments);
+    await t.db
+      .update(schema.deliveryLogs)
+      .set({ rawEmailPath: null, createdAt: new Date(Date.now() - 365 * 24 * HOUR_MS) });
+    const cleanup = (): Promise<void> =>
+      runCleanup(t.db, {
+        attachmentDir: "/nonexistent/att",
+        rawEmailDir: "/nonexistent/raw",
+        attachmentTtlHours: 24,
+        rawEmailTtlHours: 24,
+        deliveryLogRetentionDays: 1,
+      });
+    await cleanup();
+    expect(await owed(id)).toMatchObject({ count: 2 });
+
+    await t.db.update(schema.deliveryLogs).set({ photosDueAt: new Date() });
+    await run();
+    expect(lost()).toBe(1);
+    await cleanup();
+    expect(await t.db.select().from(schema.deliveryLogs)).toHaveLength(0);
+  });
+
+  it("counts a photo whose attachment is gone and sends the rest", async () => {
+    const id = await seedMail();
+    await t.db.delete(schema.attachments).where(eq(schema.attachments.originalFilename, "a.png"));
+    await run();
+    expect(mockSend.mock.calls[0]?.[1].text).toContain("b.png");
+    expect(await owed(id)).toBeNull();
+    expect(lost()).toBe(1);
+  });
+
+  it("keeps the photos over an answer that is not about the mail", async () => {
+    const id = await seedMail();
+    mockSend.mockResolvedValue(
+      failed({ code: 401, description: "Unauthorized", transient: false }),
+    );
+    await run();
+    expect(await owed(id)).toEqual({ inMinutes: 2, count: 2 });
+    expect(lost()).toBe(0);
+  });
+
+  it("ends the pass when Telegram does not answer", async () => {
+    await seedMail({ dueInMs: -5000 });
+    const next = await seedMail();
+    mockSend.mockResolvedValue(failed({}));
+    await run();
+    expect(mockSend).toHaveBeenCalledOnce();
+    expect(await owed(next)).toEqual({ inMinutes: 0, count: 2 });
   });
 
   it("goes on with the next mail after an unexpected error", async () => {

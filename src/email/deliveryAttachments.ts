@@ -267,12 +267,7 @@ async function describeStoredAttachments(
   return { photos, attachmentLinks };
 }
 
-/** A fresh download token for a stored attachment, for one message. */
-export async function mintDownloadLink(
-  db: Db,
-  attachmentId: string,
-  ttlHours: number,
-): Promise<string> {
+async function mintDownloadLink(db: Db, attachmentId: string, ttlHours: number): Promise<string> {
   const { token, expiresAt } = generateDownloadToken(attachmentId, ttlHours);
   await createAttachmentLink(db, attachmentId, token, expiresAt);
   return token;

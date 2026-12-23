@@ -1,7 +1,7 @@
 import { readdir, stat } from "fs/promises";
 import { join } from "path";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { and, eq, isNotNull, isNull, lt, ne, notExists, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, lt, ne, notExists, or, sql } from "drizzle-orm";
 import { deliveryLogs, attachments, users } from "../db/schema.js";
 import type * as schema from "../db/schema.js";
 import { deleteFile, deleteDir } from "./disk.js";
@@ -417,15 +417,16 @@ async function cleanDeliveryLogs(
         continue;
       }
 
-      const result = await db
-        .delete(deliveryLogs)
-        .where(
-          and(
-            eq(deliveryLogs.id, row.id),
-            isNull(deliveryLogs.rawEmailPath),
-            deliveryLogHasNoAttachments(),
-          ),
-        );
+      const result = await db.delete(deliveryLogs).where(
+        and(
+          eq(deliveryLogs.id, row.id),
+          isNull(deliveryLogs.rawEmailPath),
+          deliveryLogHasNoAttachments(),
+          // Photos still owed: the retry worker finds them gone and counts
+          // the loss first.
+          or(isNull(deliveryLogs.photosDueAt), ne(deliveryLogs.finalStatus, "delivered")),
+        ),
+      );
       rows += (result as unknown as { rowCount?: number }).rowCount ?? 0;
     }
     if (rows > 0) {
