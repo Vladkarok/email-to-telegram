@@ -18,6 +18,11 @@ that has been running in production.
 
 ## [Unreleased]
 
+### Changed & Fixed
+
+- **Links to the acceptable use rules:** `/help` of the hosted bot and the message
+  about the weekly limit on new aliases now link to them.
+
 ## [1.22.0] — 2026-12-23
 
 A new address takes its first mail without a tap. No migrations or configuration

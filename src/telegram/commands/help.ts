@@ -5,8 +5,7 @@ import { resolveSupportContact } from "../../billing/selfServe.js";
 import { getDb } from "../../db/client.js";
 import { getMessages, resolveLocale, type Messages } from "../../i18n/index.js";
 import { escapeHtml } from "../../utils/html.js";
-
-const ISSUES_URL = "https://github.com/Vladkarok/email-to-telegram/issues";
+import { ACCEPTABLE_USE_URL, ISSUES_URL } from "../projectLinks.js";
 
 export async function helpHandler(ctx: Context): Promise<void> {
   const config = getConfig();
@@ -21,8 +20,11 @@ export async function helpHandler(ctx: Context): Promise<void> {
     safetyDisclaimerText(locale),
   );
   const support = messages.help.support(escapeHtml(resolveSupportContact(config)), ISSUES_URL);
-  await ctx.reply(`${body}\n\n${support}\n\n${messages.common.languageHint}`, {
+  const rules =
+    config.appMode === "hosted" ? `\n${messages.common.acceptableUse(ACCEPTABLE_USE_URL)}` : "";
+  await ctx.reply(`${body}\n\n${support}${rules}\n\n${messages.common.languageHint}`, {
     parse_mode: "HTML",
+    link_preview_options: { is_disabled: true },
   });
 }
 
