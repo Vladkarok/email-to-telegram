@@ -924,7 +924,8 @@ describe("runRetryWorker", () => {
 
   it.each([
     ["closes privacy mail whose view link has expired", true, 25, 0],
-    ["sends privacy mail while its view link still opens", true, 23, 1],
+    ["closes privacy mail whose view link is about to expire", true, 24 - 4 / 60, 0],
+    ["sends privacy mail while its view link still opens", true, 24 - 6 / 60, 1],
     ["sends other mail whatever its age", false, 25, 1],
   ])("%s", async (_, privacyModeEnabled, ageHours, sends) => {
     const receivedAt = new Date(Date.now() - ageHours * 3_600_000);

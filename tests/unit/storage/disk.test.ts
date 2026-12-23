@@ -73,7 +73,7 @@ describe("pending raw email metadata", () => {
       null: "null",
       list: "[]",
       empty: "{}",
-      partial: '{"rawEmailPath":"/raw/a.eml"}',
+      pathless: '{"localPart":"alerts"}',
     })) {
       await writeFile(join(dayDir, `${name}.eml.pending.json`), text);
     }

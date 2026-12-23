@@ -31,10 +31,13 @@ More memory headroom and two small delivery and recovery fixes.
 - **App memory limit:** the Compose files now allow the app container 512 MB
   instead of 256 MB. This is a ceiling, not a reservation (#245).
 - **Privacy mode retries:** mail that could not be delivered before its view
-  link expired is closed and no longer counts towards the monthly limit,
-  instead of arriving with a link that does not open (#246).
+  link expired (or is about to, within five minutes) is closed and no longer
+  counts towards the monthly limit, instead of arriving with a link that does
+  not open (#246).
 - **Pending mail metadata:** a stored metadata file with unexpected contents is
-  logged and skipped, so it no longer keeps the app from starting (#246).
+  logged and skipped, so it no longer keeps the app from starting. The key
+  rewrap and encryption backfill commands report how many such files they
+  could not read (#246).
 
 ## [1.19.1] — 2026-12-23
 

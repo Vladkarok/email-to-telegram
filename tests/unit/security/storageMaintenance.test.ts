@@ -313,6 +313,9 @@ describe("storage maintenance", () => {
       ],
     });
 
+    await mkdir(join(root, "2026-04-08"));
+    await writeFile(join(root, "2026-04-08", "broken.eml.pending.json"), "null");
+
     const summary = await rewrapStoredEncryptionKeys(db as never, root);
 
     expect(summary).toMatchObject({
@@ -320,6 +323,7 @@ describe("storage maintenance", () => {
       rawEmails: 1,
       metadataLogs: 1,
       pendingRawEmails: 1,
+      unreadablePendingMetadata: 1,
     });
     expect(db._updates.attachments[0]?.values).toMatchObject({ kekKeyId: "current-v2" });
     expect(db._updates.deliveryLogs[0]?.values).toMatchObject({ rawEmailKekKeyId: "current-v2" });
@@ -368,6 +372,7 @@ describe("storage maintenance", () => {
       rawEmails: 1,
       pendingRawEmails: 1,
       skippedMissingFiles: 0,
+      unreadablePendingMetadata: 0,
     });
     await expect(stat(`${attachmentPath}.backfill.json`)).rejects.toThrow();
     await expect(stat(`${rawEmailPath}.backfill.json`)).rejects.toThrow();
@@ -420,6 +425,7 @@ describe("storage maintenance", () => {
       metadataLogs: 0,
       pendingRawEmails: 0,
       skippedMissingFiles: 0,
+      unreadablePendingMetadata: 0,
     });
     expect(db._updates.attachments).toHaveLength(0);
     expect(db._updates.deliveryLogs).toHaveLength(0);
@@ -473,6 +479,7 @@ describe("storage maintenance", () => {
       metadataLogs: 0,
       pendingRawEmails: 0,
       skippedMissingFiles: 2,
+      unreadablePendingMetadata: 0,
     });
     expect(db._updates.attachments).toHaveLength(0);
     expect(db._updates.deliveryLogs).toHaveLength(0);

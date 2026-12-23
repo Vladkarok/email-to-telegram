@@ -268,7 +268,7 @@ describe("runUptimeCheck", () => {
       await mkdir(join(dir, "2026-12-01"), { recursive: true });
       await writeFile(
         join(dir, "2026-12-01", `${name}.eml.pending.json`),
-        JSON.stringify({ rawEmailPath: `${name}.eml`, localPart: "inbox", createdAt }),
+        JSON.stringify({ rawEmailPath: `${name}.eml`, createdAt }),
       );
     }
 

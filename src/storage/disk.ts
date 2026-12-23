@@ -327,11 +327,13 @@ export interface PendingRawEmailScan {
   unreadable: string[];
 }
 
-/** Whether parsed JSON has the fields every reader relies on. The other fields may be missing. */
+/**
+ * Whether parsed JSON has the field no reader can do without. The others may be
+ * missing: such mail is still rewrapped, reported and in time given up on.
+ */
 function isPendingRawEmailMeta(value: unknown): value is PendingRawEmailMeta {
   if (typeof value !== "object" || value === null) return false;
-  const { rawEmailPath, localPart } = value as Partial<PendingRawEmailMeta>;
-  return typeof rawEmailPath === "string" && typeof localPart === "string";
+  return typeof (value as Partial<PendingRawEmailMeta>).rawEmailPath === "string";
 }
 
 export async function scanPendingRawEmails(rawEmailDir: string): Promise<PendingRawEmailScan> {

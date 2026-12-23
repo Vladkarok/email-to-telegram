@@ -69,6 +69,11 @@ const PENDING_RAW_MIN_AGE_MS = 2 * 60 * 1000;
 // given up on, so one mail cannot keep the service in a crash loop.
 const MAX_PENDING_RAW_CRASHES = 3;
 
+// A privacy alert is sent only while its view link has at least this long to
+// live: longer than a retry takes (attachments, flood wait, API timeouts), so
+// the link still opens when the alert arrives.
+const MIN_VIEW_LINK_LIFE_MS = 5 * 60 * 1000;
+
 export interface RetryWorkerOptions {
   settings: DeliverySettings;
   /** Where pending raw emails are recovered from; recovery is skipped without it. */
@@ -438,10 +443,8 @@ async function retryDelivery(
 
   // Plan retention can keep the raw email longer than its view link lives. An
   // alert whose link no longer opens is not a delivery.
-  if (
-    privacyMode &&
-    privacyViewExpiresAt(deliveryLog.receivedAt, settings.rawEmailTtlHours) <= new Date()
-  ) {
+  const viewExpiresAt = privacyViewExpiresAt(deliveryLog.receivedAt, settings.rawEmailTtlHours);
+  if (privacyMode && viewExpiresAt.getTime() - Date.now() < MIN_VIEW_LINK_LIFE_MS) {
     log.warn({ deliveryLogId: deliveryLog.id }, "retry worker: view link expired, giving up");
     await closeUnsent();
     return;
