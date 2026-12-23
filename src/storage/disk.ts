@@ -329,7 +329,7 @@ export interface PendingRawEmailScan {
 
 /**
  * Whether parsed JSON has the field no reader can do without. The others may be
- * missing: such mail is still rewrapped, reported and in time given up on.
+ * missing: such mail still has its key rewrapped and counts as pending.
  */
 function isPendingRawEmailMeta(value: unknown): value is PendingRawEmailMeta {
   if (typeof value !== "object" || value === null) return false;

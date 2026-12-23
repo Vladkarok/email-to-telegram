@@ -940,6 +940,27 @@ describe("runRetryWorker", () => {
     expect(mockCreateDeliveryViewLink).toHaveBeenCalledTimes(privacyModeEnabled ? sends : 0);
   });
 
+  it("closes privacy mail whose view link ran out while the retry prepared it", async () => {
+    const receivedAt = new Date(Date.now() - 23 * 3_600_000);
+    mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n, receivedAt }]);
+    mockFindAliasById.mockResolvedValue({ ...fakeAlias, privacyModeEnabled: true });
+    const clock = vi.spyOn(Date, "now");
+    mockCreateDeliveryViewLink.mockImplementationOnce(() => {
+      clock.mockReturnValue(receivedAt.getTime() + 24 * 3_600_000 - 1000);
+      return Promise.resolve();
+    });
+
+    try {
+      await runRetryWorker(fakeDb, fakeApi, { settings });
+    } finally {
+      clock.mockRestore();
+    }
+
+    expect(mockSendTelegramMessage).not.toHaveBeenCalled();
+    expect(mockCloseLog).toHaveBeenCalledOnce();
+    expect(mockRefundAcceptedEmail).toHaveBeenCalledOnce();
+  });
+
   it("gives reserved attachment storage back when the view link expired before preparation", async () => {
     mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
     mockFindAliasById.mockResolvedValue({ ...fakeAlias, privacyModeEnabled: true });
