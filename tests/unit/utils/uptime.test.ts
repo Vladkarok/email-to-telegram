@@ -245,12 +245,14 @@ describe("runUptimeCheck", () => {
 
     it("alerts on three mails that lost photos in the last hour, not on two", async () => {
       mockCountLost.mockResolvedValue(2);
-      noteAttachmentsLost(false, Date.now() - HOUR_MS - 1000);
-      noteAttachmentsLost(false);
-      noteAttachmentsLost(false);
+      noteAttachmentsLost("log-old", false, Date.now() - HOUR_MS - 1000);
+      noteAttachmentsLost("log-1", false);
+      noteAttachmentsLost("log-2", false);
+      // The same mail again, now for a recipient-side reason: still one.
+      noteAttachmentsLost("log-2", true);
       expect(await alertsFor({})).toEqual([]);
 
-      noteAttachmentsLost(true);
+      noteAttachmentsLost("log-3", true);
       expect(await alertsFor({ ignoreRecipientSideLosses: true })).toEqual([]);
       expect(await alertsFor({})).toEqual([expect.stringContaining("failed (lost_mail)")]);
     });

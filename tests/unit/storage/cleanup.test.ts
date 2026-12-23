@@ -32,6 +32,11 @@ vi.mock("../../../src/storage/disk.js", () => ({
   deleteFile: (...args: unknown[]): unknown => mockDeleteFile(...args),
   deleteDir: vi.fn().mockResolvedValue(undefined),
 }));
+// Runs against Postgres in tests/db/latePhotos.pg.test.ts.
+vi.mock("../../../src/db/repos/deliveryLogs.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../src/db/repos/deliveryLogs.js")>()),
+  findLogsWithDuePhotos: vi.fn().mockResolvedValue([]),
+}));
 // Runs against Postgres in tests/db/attachmentReservation.pg.test.ts.
 vi.mock("../../../src/storage/attachmentReservation.js", () => ({
   releaseUnpreparedAttachments: vi.fn().mockResolvedValue(undefined),

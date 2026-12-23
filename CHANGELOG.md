@@ -1171,7 +1171,7 @@ Planned scope for the first public-tagged release:
 - Hosted-service draft policies (acceptable use, pricing direction,
   privacy and data requests) under `docs/hosted/`.
 
-[Unreleased]: https://github.com/Vladkarok/email-to-telegram/compare/v1.19.2...HEAD
+[Unreleased]: https://github.com/Vladkarok/email-to-telegram/compare/v1.20.0...HEAD
 [1.20.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.19.2...v1.20.0
 [1.19.2]: https://github.com/Vladkarok/email-to-telegram/compare/v1.19.1...v1.19.2
 [1.19.1]: https://github.com/Vladkarok/email-to-telegram/compare/v1.19.0...v1.19.1

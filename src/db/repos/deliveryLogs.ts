@@ -188,13 +188,13 @@ export async function settleDeliveryLogAfterSend(
     .where(eq(deliveryLogs.id, id));
 }
 
-/** Replaces what a delivered log still owes; null once nothing is. */
+/** Replaces what a delivered log still owes; null once nothing is. False when the log is gone. */
 export async function setPendingPhotos(
   db: Db,
   id: string,
   pendingPhotos: PendingPhotos | null,
-): Promise<void> {
-  await db
+): Promise<boolean> {
+  const result = await db
     .update(deliveryLogs)
     .set(
       pendingPhotos
@@ -202,6 +202,7 @@ export async function setPendingPhotos(
         : NO_PENDING_PHOTOS,
     )
     .where(eq(deliveryLogs.id, id));
+  return (result.rowCount ?? 0) > 0;
 }
 
 export type LogWithDuePhotos = Pick<DeliveryLog, "id" | "emailAddressId"> & {
@@ -228,18 +229,19 @@ export async function findLogsWithDuePhotos(db: Db, now: Date): Promise<LogWithD
 }
 
 /**
- * Takes a log's due photos by moving their due time to `nextDueAt`; false when
- * they are no longer due: sent, taken or rescheduled since the selection.
+ * Takes a log's due photos by moving their due time to `nextDueAt`; null drops
+ * them for good. False when they are no longer due: sent, taken or rescheduled
+ * since the selection.
  */
 export async function claimDuePhotos(
   db: Db,
   id: string,
   now: Date,
-  nextDueAt: Date,
+  nextDueAt: Date | null,
 ): Promise<boolean> {
   const result = await db
     .update(deliveryLogs)
-    .set({ photosDueAt: nextDueAt })
+    .set(nextDueAt ? { photosDueAt: nextDueAt } : NO_PENDING_PHOTOS)
     .where(
       and(
         eq(deliveryLogs.id, id),

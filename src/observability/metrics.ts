@@ -557,17 +557,18 @@ export function recordDeliveryLost(stage: DeliveryLostStage): void {
 }
 
 /**
- * One call per mail that lost attachments for good; photos still waiting for
- * a later try are not lost. `recipientSide`: only the recipient could have
+ * Attachments of one mail that are lost for good; photos still waiting for a
+ * later try are not. `recipientSide`: only the recipient could have
  * prevented it.
  */
 export function recordAttachmentsLost(
   path: DeliveryPath,
+  deliveryLogId: string,
   count: number,
   recipientSide: boolean,
 ): void {
   attachmentsLostTotal.inc({ path }, count);
-  noteAttachmentsLost(recipientSide);
+  noteAttachmentsLost(deliveryLogId, recipientSide);
 }
 
 /**

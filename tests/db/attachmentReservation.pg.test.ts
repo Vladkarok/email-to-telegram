@@ -5,7 +5,7 @@
  * the bytes back once, and a prepared log's rows keep theirs.
  */
 import { existsSync } from "fs";
-import { mkdir, mkdtemp, rm, writeFile } from "fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -158,6 +158,26 @@ describe.skipIf(!hasTestDatabase)("attachment reservation on real Postgres", () 
     expect(await close()).toBe(false);
 
     expect(await chargedBytes()).toBe(100n);
+  });
+
+  it("waits for a leftover directory it cannot remove, without holding up other mail", async () => {
+    const log = await seed();
+    const dir = await leaveFile(log.id);
+    const other = await seed({ reservedAttachmentBytes: 0n });
+    await chmod(dir, 0o500);
+    try {
+      await cleanup();
+    } finally {
+      await chmod(dir, 0o700);
+    }
+    expect((await readDeliveryLog(t.db, other.id)).finalStatus).toBe("permanently_failed");
+    expect((await readDeliveryLog(t.db, log.id)).finalStatus).toBe("received");
+    expect(await chargedBytes()).toBe(103n);
+
+    await cleanup();
+    expect((await readDeliveryLog(t.db, log.id)).finalStatus).toBe("permanently_failed");
+    expect(await chargedBytes()).toBe(100n);
+    expect(existsSync(dir)).toBe(false);
   });
 
   it("needs no usage row", async () => {

@@ -18,10 +18,12 @@ import {
   reconcileFirstDeliveredMarkers,
 } from "../db/repos/aliasActivation.js";
 import {
+  claimDuePhotos,
   closeDeliveryLogOnRawExpiry,
+  findLogsWithDuePhotos,
   type ClearedRawEmailColumns,
 } from "../db/repos/deliveryLogs.js";
-import { recordDeliveryLost } from "../observability/metrics.js";
+import { recordAttachmentsLost, recordDeliveryLost } from "../observability/metrics.js";
 import { refundAcceptedEmail } from "../billing/usageRefund.js";
 import { getEffectivePlan } from "../billing/limits.js";
 import { listPlanDefinitions } from "../billing/plans.js";
@@ -68,6 +70,7 @@ export async function runCleanup(db: Db, config: CleanupConfig): Promise<void> {
     now,
     log,
   );
+  await expireOwedPhotos(db, now, log);
   if (markersReconciled) {
     await cleanDeliveryLogs(db, config.deliveryLogRetentionDays, now, log);
   } else {
@@ -325,29 +328,39 @@ async function cleanRawEmails(
         rawEmailKekKeyId: null,
         rawEmailEncryptedAt: null,
       };
-      const outcome = await db.transaction(async (tx) => {
-        // The raw file is the only retry source; once it expires an
-        // undelivered log can never deliver, so close it out.
-        const closed = await closeDeliveryLogOnRawExpiry(tx, row.id, clearedRaw);
-        if (closed) await releaseUnpreparedAttachments(tx, row.id, attachmentDir);
-        // A retry that claimed the log after the selection above keeps its
-        // raw columns: it closes the log itself when the file is gone, and a
-        // later run clears them and gives the storage back.
-        const rowCount = closed
-          ? 1
-          : affectedRows(
-              await tx
-                .update(deliveryLogs)
-                .set(clearedRaw)
-                .where(and(eq(deliveryLogs.id, row.id), ne(deliveryLogs.finalStatus, "retrying"))),
-            );
-        if (rowCount > 0 && row.userId && row.rawSizeBytes != null && row.rawSizeBytes > 0) {
-          await decrementUserStorageUsage(tx, row.userId, {
-            rawEmailBytes: BigInt(row.rawSizeBytes),
-          });
-        }
-        return { rowCount, closed };
-      });
+      const outcome = await db
+        .transaction(async (tx) => {
+          // The raw file is the only retry source; once it expires an
+          // undelivered log can never deliver, so close it out.
+          const closed = await closeDeliveryLogOnRawExpiry(tx, row.id, clearedRaw);
+          if (closed) await releaseUnpreparedAttachments(tx, row.id, attachmentDir);
+          // A retry that claimed the log after the selection above keeps its
+          // raw columns: it closes the log itself when the file is gone, and a
+          // later run clears them and gives the storage back.
+          const rowCount = closed
+            ? 1
+            : affectedRows(
+                await tx
+                  .update(deliveryLogs)
+                  .set(clearedRaw)
+                  .where(
+                    and(eq(deliveryLogs.id, row.id), ne(deliveryLogs.finalStatus, "retrying")),
+                  ),
+              );
+          if (rowCount > 0 && row.userId && row.rawSizeBytes != null && row.rawSizeBytes > 0) {
+            await decrementUserStorageUsage(tx, row.userId, {
+              rawEmailBytes: BigInt(row.rawSizeBytes),
+            });
+          }
+          return { rowCount, closed };
+        })
+        .catch((err: unknown) => {
+          // The next run takes this row again (its file is gone, which is fine);
+          // it must not keep the others waiting.
+          log.error({ err, deliveryLogId: row.id }, "cleanup: raw email close failed");
+          return null;
+        });
+      if (!outcome) continue;
       // Counted and refunded after commit: a rolled-back close lost nothing.
       // The user never received this mail, so its monthly charge goes back,
       // as when the retry worker gives up.
@@ -373,6 +386,31 @@ async function cleanRawEmails(
 
 function affectedRows(result: unknown): number {
   return (result as { rowCount?: number | null }).rowCount ?? 0;
+}
+
+/**
+ * Gives up on photos the retry worker should have sent or given up on a day
+ * ago: it does not run while Telegram is unreachable. A due time is never later
+ * than a day after the text, so these are past their limit.
+ */
+async function expireOwedPhotos(
+  db: Db,
+  now: number,
+  log: ReturnType<typeof getLogger>,
+): Promise<void> {
+  const cutoff = new Date(now - 24 * 60 * 60 * 1000);
+  try {
+    for (const { id, pendingPhotoIds } of await findLogsWithDuePhotos(db, cutoff)) {
+      if (!(await claimDuePhotos(db, id, cutoff, null))) continue;
+      recordAttachmentsLost("retry", id, pendingPhotoIds.length, false);
+      log.warn(
+        { deliveryLogId: id, missingPhotos: pendingPhotoIds.length },
+        "cleanup: gave up on pending photos",
+      );
+    }
+  } catch (err: unknown) {
+    log.error({ err }, "cleanup: expiring pending photos failed");
+  }
 }
 
 /**

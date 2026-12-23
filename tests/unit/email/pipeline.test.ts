@@ -61,7 +61,7 @@ vi.mock("../../../src/db/repos/deliveryLogs.js", () => ({
   // The owed photos are left out: tests/db/latePhotos.pg.test.ts covers them.
   settleDeliveryLogAfterSend: (db: unknown, id: unknown, outcome: unknown): Promise<unknown> =>
     Promise.resolve(mockSettleLog(db, id, outcome)),
-  setPendingPhotos: (): Promise<void> => Promise.resolve(),
+  setPendingPhotos: (): Promise<boolean> => Promise.resolve(true),
   reopenDeliveryLogAfterMigration: (...args: unknown[]): Promise<unknown> =>
     Promise.resolve(mockReopenLog(...args)),
   resetDeliveryLogAfterError: (...args: unknown[]): Promise<unknown> =>

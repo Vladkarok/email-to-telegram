@@ -285,10 +285,12 @@ describe.skipIf(!hasTestDatabase)("late photos on real Postgres", () => {
     await cleanup();
     expect(await owed(id)).toMatchObject({ count: 2 });
 
-    await t.db.update(schema.deliveryLogs).set({ photosDueAt: new Date() });
-    await run();
-    expect(lost()).toBe(1);
+    // The retry worker never came to it: Telegram has been down for a day.
+    await t.db
+      .update(schema.deliveryLogs)
+      .set({ photosDueAt: new Date(Date.now() - 24 * HOUR_MS - 1000) });
     await cleanup();
+    expect(lost()).toBe(1);
     expect(await t.db.select().from(schema.deliveryLogs)).toHaveLength(0);
   });
 
@@ -299,6 +301,26 @@ describe.skipIf(!hasTestDatabase)("late photos on real Postgres", () => {
     expect(mockSend.mock.calls[0]?.[1].text).toContain("b.png");
     expect(await owed(id)).toBeNull();
     expect(lost()).toBe(1);
+  });
+
+  it("counts a mail once when one photo is gone and the rest is refused", async () => {
+    const id = await seedMail();
+    await t.db.delete(schema.attachments).where(eq(schema.attachments.originalFilename, "a.png"));
+    mockSend.mockResolvedValue(failed({ code: 403, description: "Forbidden", transient: false }));
+    await run();
+    expect(await owed(id)).toBeNull();
+    expect(lost()).toBe(1);
+    expect(lost(true)).toBe(1);
+  });
+
+  it("counts no loss for an account erased during the send", async () => {
+    await seedMail();
+    mockSend.mockImplementation(async () => {
+      await t.db.delete(schema.deliveryLogs);
+      return failed({ code: 400, description: "bad", transient: false });
+    });
+    await run();
+    expect(lost()).toBe(0);
   });
 
   it("keeps the photos over an answer that is not about the mail", async () => {

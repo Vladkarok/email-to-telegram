@@ -135,27 +135,38 @@ export async function settleOwedPhotos(
     deliveryLogId: string;
     textSentAt: Date;
     missingIds: string[];
+    /** Owed photos whose attachment no longer exists: lost. */
+    goneCount?: number;
     failure: TelegramSendFailure | undefined;
     waitBudget: WaitBudget;
   },
 ): Promise<void> {
-  const { deliveryLogId, missingIds, failure } = input;
+  const { deliveryLogId, missingIds, failure, goneCount = 0 } = input;
+  const refused = failure !== undefined && isPermanentRefusal(failure);
+  const stillOwed = !refused && missingIds.length > 0;
+  const delayMs = Math.max(PHOTO_RETRY_DELAY_MS, input.waitBudget.floodLeftMs);
   try {
-    if (missingIds.length === 0) {
-      await setPendingPhotos(db, deliveryLogId, null);
-    } else if (failure && isPermanentRefusal(failure)) {
-      await setPendingPhotos(db, deliveryLogId, null);
-      recordAttachmentsLost(input.path, missingIds.length, isRecipientSideFailure(failure));
-    } else {
-      const delayMs = Math.max(PHOTO_RETRY_DELAY_MS, input.waitBudget.floodLeftMs);
-      await setPendingPhotos(db, deliveryLogId, {
-        ids: missingIds,
-        // No later than the time to give up, so a loss is reported then.
-        dueAt: new Date(Math.min(Date.now() + delayMs, giveUpAt(input.textSentAt))),
-      });
-    }
+    const written = await setPendingPhotos(
+      db,
+      deliveryLogId,
+      stillOwed
+        ? {
+            ids: missingIds,
+            // No later than the time to give up, so a loss is reported then.
+            dueAt: new Date(Math.min(Date.now() + delayMs, giveUpAt(input.textSentAt))),
+          }
+        : null,
+    );
+    // No row: the owner's account was erased meanwhile, and nobody lost a photo.
+    if (!written) return;
   } catch (err: unknown) {
     input.log.error({ err, deliveryLogId }, "delivery.pending_photos_persist_failed");
+    return;
+  }
+  const lostCount = goneCount + (refused ? missingIds.length : 0);
+  if (lostCount > 0) {
+    const recipientSide = goneCount === 0 && refused && isRecipientSideFailure(failure);
+    recordAttachmentsLost(input.path, deliveryLogId, lostCount, recipientSide);
   }
 }
 
@@ -212,8 +223,8 @@ async function sendOwedPhotos(
   const deliveryLogId = dueLog.id;
 
   const giveUp = async (reason: string, recipientSide: boolean): Promise<void> => {
-    await setPendingPhotos(db, deliveryLogId, null);
-    recordAttachmentsLost("retry", dueLog.pendingPhotoIds.length, recipientSide);
+    if (!(await setPendingPhotos(db, deliveryLogId, null))) return;
+    recordAttachmentsLost("retry", deliveryLogId, dueLog.pendingPhotoIds.length, recipientSide);
     log.warn(
       { deliveryLogId, missingPhotos: dueLog.pendingPhotoIds.length, reason },
       "retry worker: giving up on pending photos",
@@ -222,8 +233,8 @@ async function sendOwedPhotos(
 
   const textAttempt = await findSucceededAttempt(db, deliveryLogId);
   if (!textAttempt) {
-    // The log is gone (account erasure).
-    await setPendingPhotos(db, deliveryLogId, null);
+    // The log itself is gone (account erasure): then this writes and counts nothing.
+    await giveUp("no_delivered_text", false);
     return;
   }
   if (Date.now() >= giveUpAt(textAttempt.createdAt)) {
@@ -252,7 +263,6 @@ async function sendOwedPhotos(
     await giveUp("attachments_gone", false);
     return;
   }
-  const gone = owed.size - photos.length;
 
   const { route } = attemptRoute;
   const sameChat =
@@ -284,6 +294,7 @@ async function sendOwedPhotos(
     deliveryLogId,
     textSentAt: textAttempt.createdAt,
     missingIds: missing.map((photo) => photo.id),
+    goneCount: owed.size - photos.length,
     failure,
     waitBudget,
   });
@@ -291,7 +302,5 @@ async function sendOwedPhotos(
     { deliveryLogId, photos: photos.length, missingPhotos: missing.length },
     "retry worker: tried links for pending photos",
   );
-  // After the settle: the photos without a row are no longer owed from here on.
-  if (gone > 0) recordAttachmentsLost("retry", gone, false);
   return failure;
 }
