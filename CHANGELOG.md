@@ -18,6 +18,18 @@ that has been running in production.
 
 ## [Unreleased]
 
+## [1.22.0] — 2026-12-23
+
+A new address takes its first mail without a tap. No migrations or configuration
+changes.
+
+### Changed & Fixed
+
+- **A new alias waits for its first mail at once:** for 15 minutes it accepts one
+  mail from any sender whose domain authenticates it, and offers to allow that
+  sender under the mail. The button to wait 15 more minutes stays. Adding an
+  allow rule yourself ends the wait.
+
 ## [1.21.0] — 2026-12-23
 
 A new address can now take its first mail before you know who will send it, and

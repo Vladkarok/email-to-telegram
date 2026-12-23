@@ -142,7 +142,7 @@ describe("/newemail command", () => {
     );
     const [[text, opts]] = replies(ctx);
     expect(text).toBe(
-      en.newemail.created("alerts@tgmail.example.com", en.newemail.deliveringTo("Test Chat")),
+      en.newemail.created("alerts@tgmail.example.com", en.newemail.deliveringTo("Test Chat"), 15),
     );
     expect(opts?.reply_markup?.inline_keyboard.flat().map((b) => b.callback_data)).toContain(
       `am:${ALIAS_ID}`,
@@ -341,16 +341,16 @@ describe("creation result replies", () => {
     ).toEqual([[en.common.aliasCreationUnavailable]]);
   });
 
-  it("created shows the address, the chat and how to let the first mail in", async () => {
+  it("created shows the address, the chat and that it waits for a first mail", async () => {
     const [[text, opts]] = await replyFor(CREATED);
 
     expect(text).toBe(
-      en.newemail.created("alerts@tgmail.example.com", en.newemail.deliveringTo("Test Chat")),
+      en.newemail.created("alerts@tgmail.example.com", en.newemail.deliveringTo("Test Chat"), 15),
     );
-    expect(text).toContain("rejects all mail until you allow a sender");
+    expect(text).toContain("For the next 15 minutes it accepts one mail");
     const keyboard = opts?.reply_markup?.inline_keyboard ?? [];
     expect(keyboard.map((row) => row.map((b) => b.text))).toEqual([
-      [en.firstMail.acceptButton],
+      [en.firstMail.waitAgainButton(15)],
       [en.firstMail.nameSenderButton],
       [en.newemail.manageAliasButton],
     ]);
@@ -378,6 +378,6 @@ describe("creation result replies", () => {
     const ctx = createMockCtx();
     await replyForAliasCreation(ctx, CREATED, undefined, "en");
 
-    expect(replies(ctx)[0]?.[0]).toBe(en.newemail.created("alerts@tgmail.example.com", ""));
+    expect(replies(ctx)[0]?.[0]).toBe(en.newemail.created("alerts@tgmail.example.com", "", 15));
   });
 });

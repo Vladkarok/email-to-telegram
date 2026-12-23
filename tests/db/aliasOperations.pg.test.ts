@@ -338,6 +338,16 @@ describe.skipIf(!hasTestDatabase)("alias creation on Postgres", () => {
       expect(await ownerAliases()).toEqual([]);
     });
 
+    it("waits for a first mail from the start", async () => {
+      const result = await create({ requestedName: "alerts" }, SELF_HOSTED);
+      if (result.kind !== "created") throw new Error(`unexpected ${result.kind}`);
+      const { rows } = await pgdb.db.execute(sql`
+        select round(extract(epoch from accept_first_until - now()) / 60)::int as minutes
+        from alias_activation where alias_id = ${result.alias.id}
+      `);
+      expect(rows).toEqual([{ minutes: 15 }]);
+    });
+
     it("propagates an unexpected insert failure instead of answering with a result", async () => {
       // No users row for this owner: the insert violates the created_by
       // foreign key, which is not a name conflict.

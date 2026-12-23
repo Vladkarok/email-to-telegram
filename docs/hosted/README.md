@@ -21,9 +21,9 @@ are written by the operator and are not legal advice.
 ## Getting started
 
 Open the bot, send `/start` and tap **Create my first address**, or send
-`/newemail`. A new address rejects all mail until you allow a sender. Tap
-**Accept the first mail** to let one mail in and then allow its sender, or enter
-the sender yourself.
+`/newemail`. For 15 minutes a new address accepts one mail from any verified
+sender; allow that sender with one tap under the mail, or enter a sender
+yourself. All other mail is rejected.
 
 `/plan` shows the current limits of the free tier. `/help` lists common commands.
 

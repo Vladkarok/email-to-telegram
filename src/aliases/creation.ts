@@ -16,6 +16,7 @@ import type * as schema from "../db/schema.js";
 import type { EmailAddress } from "../db/schema.js";
 import type { AppConfig } from "../config.js";
 import { isPgErrorCode, PG_UNIQUE_VIOLATION } from "../db/pgError.js";
+import { openFirstMailWindow } from "../db/repos/aliasActivation.js";
 import { createAlias, findRecentAliasTombstone, listAliasesByChat } from "../db/repos/aliases.js";
 import { findChatById } from "../db/repos/chats.js";
 import {
@@ -181,7 +182,7 @@ export async function createAliasForChat(
 
           await reserveHostedAliasCreateAttempt(tx, createdBy);
 
-          return createAlias(tx, {
+          const created = await createAlias(tx, {
             localPart: candidate,
             fullAddress,
             domainId: inboundDomain?.id ?? null,
@@ -193,6 +194,9 @@ export async function createAliasForChat(
             bodyDedupEnabled: false,
             status: "active",
           });
+          // A new alias has no allow rules: it waits for its first mail at once.
+          await openFirstMailWindow(tx, created);
+          return created;
         });
       });
       return { kind: "created", alias };

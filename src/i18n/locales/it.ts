@@ -159,8 +159,8 @@ ${safetyNotes}
     nameTaken: "❌ Questo nome è già in uso. Provane uno diverso.",
     nameCooldown:
       "❌ Questo nome è stato eliminato di recente da un altro utente ed è temporaneamente non disponibile. Riprova più tardi o scegline un altro.",
-    created: (fullAddress: string, chatNote: string) =>
-      `✅ Alias email creato!\n\n📧 <code>${fullAddress}</code>${chatNote}\n\nQuesto indirizzo rifiuta tutta la posta finché non autorizzi un mittente. Il modo più rapido: accetta la prima email, poi autorizza il mittente con un tocco.`,
+    created: (fullAddress: string, chatNote: string, minutes: number) =>
+      `✅ Alias email creato!\n\n📧 <code>${fullAddress}</code>${chatNote}\n\n⏳ Per ${minutes} minuti accetta una sola email da qualsiasi mittente verificato. Inviane una, oppure avvia l'iscrizione per cui ti serve l'indirizzo: sotto l'email potrai autorizzare il mittente con un tocco.\n\nOgni altra email viene rifiutata finché non ne autorizzi il mittente.`,
     deliveringTo: (chatTitle: string) => `\nConsegna a: <b>${chatTitle}</b>`,
     aliasLimitReached: (used: number | undefined, limit: number, more: string) =>
       `📦 Limite del piano raggiunto: ${used ?? limit}/${limit} alias usati. ${more}`,

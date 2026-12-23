@@ -1,7 +1,7 @@
 import { InlineKeyboard, type Context } from "grammy";
 import { addAllowRuleForOwner } from "../aliases/allowRules.js";
 import type { getDb } from "../db/client.js";
-import { bounceAwaitsResend } from "../db/repos/aliasActivation.js";
+import { bounceAwaitsResend, FIRST_MAIL_WINDOW_MINUTES } from "../db/repos/aliasActivation.js";
 import { removeAllowRule } from "../db/repos/allowRules.js";
 import { findChatById } from "../db/repos/chats.js";
 import type { EmailAddress } from "../db/schema.js";
@@ -42,14 +42,21 @@ const GMAIL_CONFIRMATION_DOMAIN: ParsedAllowValue = {
 /**
  * The next step of an alias that allows no sender yet: wait for the first
  * mail, or open the question below for someone who knows the sender.
+ * `waiting` is for an alias that waits already: the button waits longer.
  */
 export function buildNewAliasKeyboard(
   aliasId: string,
   locale: Locale = DEFAULT_LOCALE,
+  { waiting = false }: { waiting?: boolean } = {},
 ): InlineKeyboard {
   const messages = getMessages(locale);
   return new InlineKeyboard()
-    .text(messages.firstMail.acceptButton, CB_FIRST_MAIL_OPEN.build(aliasId))
+    .text(
+      waiting
+        ? messages.firstMail.waitAgainButton(FIRST_MAIL_WINDOW_MINUTES)
+        : messages.firstMail.acceptButton,
+      CB_FIRST_MAIL_OPEN.build(aliasId),
+    )
     .row()
     .text(messages.firstMail.nameSenderButton, CB_SENDER_INTENT_BACK.build(aliasId))
     .row()

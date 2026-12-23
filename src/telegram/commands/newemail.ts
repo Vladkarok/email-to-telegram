@@ -2,6 +2,7 @@ import { InlineKeyboard } from "grammy";
 import { CB_ADD_RULE, CB_SKIP_ALIAS, CB_NEW_CANCEL, CB_QUICK_ALLOW_RULES } from "../callbacks.js";
 import type { CommandContext, Context } from "grammy";
 import { getDb } from "../../db/client.js";
+import { FIRST_MAIL_WINDOW_MINUTES } from "../../db/repos/aliasActivation.js";
 import { findChatById } from "../../db/repos/chats.js";
 import { getConfig } from "../../config.js";
 import { higherLimitsContactLine } from "../../billing/selfServe.js";
@@ -279,9 +280,9 @@ export async function replyForAliasCreation(
   const chatNote = chatTitle ? messages.newemail.deliveringTo(escapeHtml(chatTitle)) : "";
   const fullAddress = alias.fullAddress;
 
-  await ctx.reply(messages.newemail.created(fullAddress, chatNote), {
+  await ctx.reply(messages.newemail.created(fullAddress, chatNote, FIRST_MAIL_WINDOW_MINUTES), {
     parse_mode: "HTML",
-    reply_markup: buildNewAliasKeyboard(alias.id, locale),
+    reply_markup: buildNewAliasKeyboard(alias.id, locale, { waiting: true }),
   });
 }
 

@@ -153,8 +153,8 @@ ${safetyNotes}
     nameTaken: "❌ That name is already taken. Try a different one.",
     nameCooldown:
       "❌ That name was recently deleted by another user and is cooling down. Try again later or pick a different name.",
-    created: (fullAddress: string, chatNote: string) =>
-      `✅ Email alias created!\n\n📧 <code>${fullAddress}</code>${chatNote}\n\nIt rejects all mail until you allow a sender. The quickest way: accept the first mail, then allow its sender with one tap.`,
+    created: (fullAddress: string, chatNote: string, minutes: number) =>
+      `✅ Email alias created!\n\n📧 <code>${fullAddress}</code>${chatNote}\n\n⏳ For the next ${minutes} minutes it accepts one mail from any verified sender. Send one, or start the sign-up you need the address for: under the mail you can allow its sender with one tap.\n\nAll other mail is rejected until you allow its sender.`,
     deliveringTo: (chatTitle: string) => `\nDelivering to: <b>${chatTitle}</b>`,
     aliasLimitReached: (used: number | undefined, limit: number, more: string) =>
       `📦 Plan limit reached: ${used ?? limit}/${limit} aliases used. ${more}`,

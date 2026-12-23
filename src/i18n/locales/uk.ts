@@ -164,8 +164,8 @@ ${safetyNotes}
     nameTaken: "❌ Ця назва вже зайнята. Спробуйте іншу.",
     nameCooldown:
       "❌ Цю назву нещодавно видалив інший користувач, вона тимчасово недоступна. Спробуйте пізніше або оберіть іншу назву.",
-    created: (fullAddress: string, chatNote: string) =>
-      `✅ Email-аліас створено!\n\n📧 <code>${fullAddress}</code>${chatNote}\n\nЦя адреса відхиляє всю пошту, доки ви не дозволите відправника. Найшвидше: прийміть перший лист, а потім дозвольте його відправника одним дотиком.`,
+    created: (fullAddress: string, chatNote: string, minutes: number) =>
+      `✅ Email-аліас створено!\n\n📧 <code>${fullAddress}</code>${chatNote}\n\n⏳ Протягом ${minutes} хвилин адреса прийме один лист від будь-якого перевіреного відправника. Надішліть лист або почніть реєстрацію, для якої потрібна адреса: під листом можна буде одним дотиком дозволити відправника.\n\nУсю іншу пошту буде відхилено, доки ви не дозволите її відправника.`,
     deliveringTo: (chatTitle: string) => `\nДоставка в: <b>${chatTitle}</b>`,
     aliasLimitReached: (used: number | undefined, limit: number, more: string) =>
       `📦 Досягнуто ліміт плану: використано аліасів ${used ?? limit}/${limit}. ${more}`,
