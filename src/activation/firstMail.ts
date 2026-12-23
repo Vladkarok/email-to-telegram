@@ -8,9 +8,10 @@
  * (email/inboundAdmission/queue.ts), with the mail's delivery log.
  */
 import { InlineKeyboard, type Api, type CallbackQueryContext, type Context } from "grammy";
+import { sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { Logger } from "pino";
-import { addAllowRuleForOwner } from "../aliases/allowRules.js";
+import { insertAllowRule, type AllowRuleInsertResult } from "../aliases/allowRules.js";
 import { getDb } from "../db/client.js";
 import {
   clearFirstMailOffer,
@@ -25,7 +26,7 @@ import type { EmailAddress } from "../db/schema.js";
 import type { DeliveryRoute } from "../email/deliveryRoute.js";
 import { DEFAULT_LOCALE, getMessages, normalizeLocale, resolveLocale } from "../i18n/index.js";
 import { recordSenderIntent } from "../observability/metrics.js";
-import { parseAllowValue } from "../telegram/allowValue.js";
+import { parseAllowValue, type ParsedAllowValue } from "../telegram/allowValue.js";
 import {
   CB_ADD_RULE,
   CB_ALIAS_DETAIL,
@@ -38,7 +39,6 @@ import { assertAliasAccess, assertHostedAliasReady } from "../telegram/middlewar
 import { deliveryChatName } from "../telegram/senderIntent.js";
 import { clearPendingOnMessage, promptEnded } from "../telegram/session.js";
 import { escapeHtml } from "../utils/html.js";
-import { getLogger } from "../utils/logger.js";
 
 type Db = NodePgDatabase<typeof schema>;
 
@@ -151,6 +151,37 @@ export async function offerFirstMailSender(
   }
 }
 
+type FirstMailAllowOutcome = AllowRuleInsertResult | { kind: "expired" };
+
+/**
+ * Adds the offered rule and ends the offer, or neither. Owner lock, then alias
+ * row, in self-hosted mode too: two taps at once add one rule, and an alias
+ * that moved away from the chat of the tap gets none.
+ */
+async function applyFirstMailAllow(
+  db: Db,
+  deliveryLogId: string,
+  alias: EmailAddress,
+  rule: ParsedAllowValue,
+): Promise<FirstMailAllowOutcome> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(${alias.createdBy})`);
+    // Read again under the lock: a rule from an earlier tap may be gone since.
+    if (!(await findFirstMailOffer(tx, deliveryLogId))) return { kind: "expired" as const };
+    const outcome = await insertAllowRule(tx, {
+      aliasId: alias.id,
+      ownerId: alias.createdBy,
+      rule,
+      expected: { chatId: alias.chatId, routingVersion: alias.routingVersion },
+      keepFirstMailWindow: true,
+    });
+    if (outcome.kind === "added" || outcome.kind === "duplicate") {
+      await clearFirstMailOffer(tx, deliveryLogId);
+    }
+    return outcome;
+  });
+}
+
 /** fm:{deliveryLogId} — allows the sender of the first mail. */
 export async function firstMailAllowCallback(ctx: CallbackQueryContext<Context>): Promise<void> {
   const deliveryLogId = ctx.match[1] ?? "";
@@ -166,15 +197,19 @@ export async function firstMailAllowCallback(ctx: CallbackQueryContext<Context>)
   if (!(await assertHostedAliasReady(ctx, offer.aliasId))) return;
   if (!(await assertAliasAccess(ctx, offer.aliasId, { fresh: true }))) return;
   const rule = parseAllowValue(offer.sender);
-  if (!alias || !rule) {
+  // An alias that delivers elsewhere now: this chat no longer decides who may
+  // write to it, and must not learn more about its senders.
+  const tappedIn = ctx.callbackQuery.message?.chat.id;
+  if (!alias || !rule || tappedIn === undefined || BigInt(tappedIn) !== alias.chatId) {
     await ctx.answerCallbackQuery({ text: messages.activationNotice.expired, show_alert: true });
     return;
   }
 
-  const outcome = await addAllowRuleForOwner(db, alias, rule, {
-    expected: { chatId: alias.chatId, routingVersion: alias.routingVersion },
-    keepFirstMailWindow: true,
-  });
+  const outcome = await applyFirstMailAllow(db, deliveryLogId, alias, rule);
+  if (outcome.kind === "expired") {
+    await ctx.answerCallbackQuery({ text: messages.activationNotice.expired, show_alert: true });
+    return;
+  }
   if (outcome.kind === "stale") {
     await ctx.answerCallbackQuery({ text: messages.firstMail.notActive, show_alert: true });
     return;
@@ -184,10 +219,6 @@ export async function firstMailAllowCallback(ctx: CallbackQueryContext<Context>)
     await replyForAllowRuleLimitFailure(ctx, alias.fullAddress, outcome.limit);
     return;
   }
-  // The offer is spent; a failure here only leaves a button that adds nothing new.
-  await clearFirstMailOffer(db, deliveryLogId).catch((err: unknown) => {
-    getLogger().warn({ err, aliasId: alias.id }, "first_mail.clear_failed");
-  });
   if (outcome.kind === "added") recordSenderIntent("first", "saved");
 
   const where = await deliveryChatName(ctx.chat?.id, db, alias.chatId, messages);

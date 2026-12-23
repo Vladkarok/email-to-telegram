@@ -123,7 +123,7 @@ type AuthorizedAlias = Pick<EmailAddress, "id" | "chatId" | "routingVersion">;
 
 /**
  * Opens (or restarts) the window; false when the alias is not active or moved
- * to another chat since it was read.
+ * to another chat since it was read. The row lock waits for a move under way.
  */
 export async function openFirstMailWindow(db: Db, alias: AuthorizedAlias): Promise<boolean> {
   const result = await db.execute(sql`
@@ -132,24 +132,17 @@ export async function openFirstMailWindow(db: Db, alias: AuthorizedAlias): Promi
     from email_addresses
     where id = ${alias.id} and status = 'active'
       and chat_id = ${alias.chatId} and routing_version = ${alias.routingVersion}
+    for share
     on conflict (alias_id) do update set accept_first_until = excluded.accept_first_until
   `);
   return rowCountOf(result) > 0;
 }
 
-/**
- * Whether the alias waits for a first mail. `receivedAt` is for a mail queued
- * later than it came in (raw recovery): the window it arrived in counts.
- */
-export async function isFirstMailWindowOpen(
-  db: Db,
-  aliasId: string,
-  receivedAt?: Date,
-): Promise<boolean> {
+/** Whether the alias waits for a first mail. */
+export async function isFirstMailWindowOpen(db: Db, aliasId: string): Promise<boolean> {
   const result = await db.execute(sql`
     select 1 from alias_activation
-    where alias_id = ${aliasId}
-      and accept_first_until > coalesce(${receivedAt?.toISOString() ?? null}::timestamptz, now())
+    where alias_id = ${aliasId} and accept_first_until > now()
   `);
   return rowsOf(result).length > 0;
 }

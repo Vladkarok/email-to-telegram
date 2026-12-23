@@ -7,11 +7,12 @@ import type { CallbackQueryContext, Context } from "grammy";
 import { describe, expect, it } from "vitest";
 import { firstMailAllowCallback, firstMailOpenCallback } from "../../src/activation/firstMail.js";
 import { addAllowRuleForOwner } from "../../src/aliases/allowRules.js";
+import { pauseAlias, resumeAlias } from "../../src/aliases/settings.js";
 import { getMessages } from "../../src/i18n/index.js";
 import { getPending, markPromptEnded, setPending } from "../../src/telegram/session.js";
 import { createMockCtx } from "../helpers/mockContext.js";
 import { hasTestDatabase } from "../helpers/pgTestDb.js";
-import { getDb, runCleanup } from "./entrypoints.js";
+import { getDb, getPlanDefinition, runCleanup } from "./entrypoints.js";
 import {
   ALIAS_ADDRESS,
   ALLOWED_DOMAIN,
@@ -69,6 +70,19 @@ describe.skipIf(!hasTestDatabase)(
       await h.waitForSettledDeliveries();
       await h.waitForNotices();
       return response.statusCode;
+    }
+
+    /** Until some other connection waits for a lock. */
+    async function waitForLockWaiter(): Promise<void> {
+      const deadline = Date.now() + 10_000;
+      for (;;) {
+        const [row] = await h.query<{ n: number }>(
+          "select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'",
+        );
+        if (row.n > 0) return;
+        if (Date.now() > deadline) throw new Error("nothing waits for a lock");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
     }
 
     const rules = () =>
@@ -272,6 +286,114 @@ describe.skipIf(!hasTestDatabase)(
       const [log] = await h.deliveryLogs();
       await tapWhileMoving(firstMailAllowCallback, log.id);
       expect(await rules()).toEqual([]);
+    });
+
+    it("an offer left in the chat an alias moved away from is over", async () => {
+      publishSenderDomain("gmail.com");
+      const aliasId = await seedBareAlias();
+      await h.query("update email_addresses set privacy_mode_enabled = true");
+      await tap(firstMailOpenCallback, aliasId);
+      expect(await send("someone@gmail.com")).toBe(202);
+      const [log] = await h.deliveryLogs();
+      await h.query("update email_addresses set privacy_mode_enabled = false");
+
+      const ctx = createMockCtx({ fromId: Number(OWNER), chatId: -1001700000055 });
+      Object.assign(ctx, {
+        match: ["", log.id],
+        callbackQuery: { message: { message_id: nextMessageId++, chat: ctx.chat } },
+      });
+      await firstMailAllowCallback(ctx as unknown as CallbackQueryContext<Context>);
+
+      expect(ctx.editMessageText).not.toHaveBeenCalled();
+      expect(await rules()).toEqual([]);
+    });
+
+    it("waits for a move under way before it opens the window", async () => {
+      const aliasId = await seedBareAlias();
+      const mover = await h.pg.client();
+      try {
+        await mover.query("begin");
+        await mover.query("update email_addresses set routing_version = routing_version + 1");
+        const opening = tap(firstMailOpenCallback, aliasId);
+        await waitForLockWaiter();
+        await mover.query("commit");
+        const ctx = await opening;
+        expect(ctx.answerCallbackQuery).toHaveBeenCalledWith({
+          text: en.firstMail.notActive,
+          show_alert: true,
+        });
+        expect(await h.query("select 1 from alias_activation")).toEqual([]);
+      } finally {
+        await mover.end();
+      }
+    });
+
+    it("two taps at once add one rule, and a spent offer does not bring it back", async () => {
+      await tap(firstMailOpenCallback, await seedBareAlias());
+      expect(await send(ALLOWED_SENDER)).toBe(202);
+      const [log] = await h.deliveryLogs();
+      await Promise.all([1, 2, 3].map(() => tap(firstMailAllowCallback, log.id)));
+      expect(await rules()).toHaveLength(1);
+      await h.query("delete from allow_rules");
+      await tap(firstMailAllowCallback, log.id);
+      expect(await rules()).toEqual([]);
+    });
+
+    it("the offer is over even when Telegram refuses the answer to the tap", async () => {
+      await tap(firstMailOpenCallback, await seedBareAlias());
+      expect(await send(ALLOWED_SENDER)).toBe(202);
+      const [log] = await h.deliveryLogs();
+      const ctx = createMockCtx({ fromId: Number(OWNER), chatType: "private" });
+      Object.assign(ctx, {
+        match: ["", log.id],
+        callbackQuery: { message: { message_id: nextMessageId++, chat: ctx.chat } },
+      });
+      ctx.answerCallbackQuery.mockRejectedValue(new Error("query is too old"));
+      await firstMailAllowCallback(ctx as unknown as CallbackQueryContext<Context>).catch(() => {});
+      expect(await rules()).toHaveLength(1);
+      await h.query("delete from allow_rules");
+      await tap(firstMailAllowCallback, log.id);
+      expect(await rules()).toEqual([]);
+    });
+
+    it("over the hourly cap asks the sending server to try again, and keeps waiting", async () => {
+      const aliasId = await seedBareAlias();
+      await tap(firstMailOpenCallback, aliasId);
+      await h.seedRecentDeliveries(aliasId, getPlanDefinition("free").limits.aliasEmailsPerHour);
+      expect(await send(ALLOWED_SENDER)).toBe(503);
+      expect(await h.rawFiles()).toEqual([]);
+      await h.query("delete from delivery_logs");
+      expect(await send(ALLOWED_SENDER)).toBe(202);
+    });
+
+    it("a mail whose sender is allowed while it is checked gets in by that rule", async () => {
+      const aliasId = await seedBareAlias();
+      await tap(firstMailOpenCallback, aliasId);
+      const owner = await h.pg.client();
+      try {
+        await owner.query("begin");
+        await owner.query("select pg_advisory_xact_lock($1)", [OWNER.toString()]);
+        const sending = send(ALLOWED_SENDER);
+        await waitForLockWaiter();
+        await owner.query(
+          "insert into allow_rules (email_address_id, match_type, match_value) values ($1, 'domain', $2)",
+          [aliasId, ALLOWED_DOMAIN],
+        );
+        await owner.query("update alias_activation set accept_first_until = null");
+        await owner.query("commit");
+        expect(await sending).toBe(202);
+      } finally {
+        await owner.end();
+      }
+      expect(offers()).toEqual([]);
+    });
+
+    it("a pause ends the wait", async () => {
+      const aliasId = await seedBareAlias();
+      await tap(firstMailOpenCallback, aliasId);
+      await pauseAlias(getDb(), aliasId);
+      await resumeAlias(getDb(), aliasId);
+      expect(await send(ALLOWED_SENDER)).toBe(403);
     });
 
     it("does nothing on a message whose prompt was just answered", async () => {

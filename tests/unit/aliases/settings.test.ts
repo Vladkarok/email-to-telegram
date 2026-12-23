@@ -9,6 +9,10 @@ const mockFindAliasById = vi.fn();
 const mockUpdateAliasStatus = vi.fn();
 const mockUpdateAliasLabel = vi.fn();
 const mockUpdateAliasRenderMode = vi.fn();
+vi.mock("../../../src/db/repos/aliasActivation.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../src/db/repos/aliasActivation.js")>()),
+  closeFirstMailWindow: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock("../../../src/db/repos/aliases.js", () => ({
   findAliasById: (...args: unknown[]): unknown => mockFindAliasById(...args),
   updateAliasStatus: (...args: unknown[]): unknown => mockUpdateAliasStatus(...args),

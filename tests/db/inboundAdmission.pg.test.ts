@@ -114,6 +114,7 @@ describe("rejection policy", () => {
     alias_not_found: [202, "delete", "delete", false],
     duplicate: [202, "delete", "delete", false],
     rate_limited: [202, "keep", "keep", false],
+    first_mail_deferred: [503, "delete", "delete", false],
   } as const;
 
   function row([rawStatus, live, recovery, quota]: readonly [number, string, string, boolean]) {

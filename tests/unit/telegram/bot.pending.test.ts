@@ -3,6 +3,10 @@ import { Bot, Context, GrammyError, InlineKeyboard } from "grammy";
 import { createMockCtx } from "../../helpers/mockContext.js";
 import { getMessages } from "../../../src/i18n/index.js";
 
+vi.mock("../../../src/db/repos/aliasActivation.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../src/db/repos/aliasActivation.js")>()),
+  closeFirstMailWindow: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock("../../../src/db/client.js", () => ({ getDb: vi.fn(() => ({})) }));
 
 const mockGetPending = vi.fn();

@@ -273,7 +273,7 @@ async function recoverPendingRawEmails(
         localPart: pendingEmail.localPart,
         recipientDomain: pendingEmail.recipientDomain ?? undefined,
         acceptedFor: pendingEmail,
-        receivedAt: new Date(pendingEmail.createdAt),
+        fromRecovery: true,
         envelopeFrom: pendingEmail.envelopeFrom ?? undefined,
         correlationId: pendingEmail.correlationId,
         rawEmailEncryption: {

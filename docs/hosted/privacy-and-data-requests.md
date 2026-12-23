@@ -49,7 +49,8 @@ Depending on your settings and message content, the hosted service may process:
   alias first delivered mail (no sender addresses, subjects or bodies)
 - when you tap "Accept the first mail": until when the alias waits, which mail
   came in and when, and its sender (the domain, or the exact address at a public
-  provider), kept up to 7 days to offer the one-tap allow
+  provider), kept up to 7 days to offer the one-tap allow; like allow rules, it
+  is stored unencrypted even when the host encrypts mail metadata
 - when the one reminder was sent that no mail has reached your first alias
   yet (sent at most once per account, 48 hours after that alias was created)
 - for an alias that already receives mail and rejected a sender: a SHA-256

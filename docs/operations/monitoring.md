@@ -358,7 +358,10 @@ How to read them:
   per-alias hourly cap the app answers 429, the Worker fails the SMTP
   transaction temporarily and the sending server retries later
   (`inbound_preflight_total{result="deferred",reason="rate_limited"}`). The mail
-  never reached the app and is not lost. _Backpressure_ happens after
+  never reached the app and is not lost. A first mail ("Accept the first mail")
+  that hits the cap only after its upload is deferred the same way, with a 503
+  and `inbound_raw_total{result="rejected",reason="first_mail_deferred"}`.
+  _Backpressure_ happens after
   acceptance: the mail is stored, but the in-flight delivery cap
   (`MAX_INFLIGHT_DELIVERIES`) is full, so it waits for the retry worker
   (`deliveries_deferred_total`, shown as "Backpressure: sent to retry worker").

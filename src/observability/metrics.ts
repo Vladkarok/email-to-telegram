@@ -408,6 +408,7 @@ const RAW_REASONS: Record<"accepted" | "rejected", readonly string[]> = {
     "sender_not_allowed",
     "sender_auth_failed",
     "sender_auth_temperror",
+    "first_mail_deferred",
   ],
 };
 

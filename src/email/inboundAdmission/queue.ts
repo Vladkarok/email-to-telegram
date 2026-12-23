@@ -27,7 +27,7 @@ import { recordQuotaRejection } from "../../observability/metrics.js";
 import { getLogger } from "../../utils/logger.js";
 import { normalizeEnvelopeSender } from "../envelopeSender.js";
 import { evaluateAllowRules, hasAuthenticatedRuleCandidate } from "../allowRuleEvaluator.js";
-import { authenticateSender } from "../authenticateSender.js";
+import { authenticateSender, type SenderAuthResult } from "../authenticateSender.js";
 import { firstMailRuleFor } from "../firstMail.js";
 import { isAcceptedAlias } from "./acceptedAlias.js";
 import { isOverHourlyCap } from "./checks.js";
@@ -78,21 +78,25 @@ async function admitAndQueue(db: Db, input: PipelineInput): Promise<QueueInbound
     senderAuth = await authenticateSender(rawEmail, envelopeFrom);
   }
   const allowEvaluation = evaluateAllowRules(allowRules, senderAuth);
-  let firstMailSender: string | null = null;
+  let firstMail: FirstMail | null = null;
   let reason = allowEvaluation.allowed
     ? null
     : (allowEvaluation.reason ?? ("sender_not_allowed" as const));
   if (
     reason === "sender_not_allowed" &&
-    (await isFirstMailWindowOpen(db, alias.id, input.receivedAt))
+    !input.fromRecovery &&
+    (await isFirstMailWindowOpen(db, alias.id))
   ) {
     // The alias waits for its first mail: any authenticated sender gets in once.
     senderAuth ??= await authenticateSender(rawEmail, envelopeFrom);
     if (senderAuth.status === "temperror") {
       reason = "sender_auth_temperror";
     } else {
-      firstMailSender = firstMailRuleFor(senderAuth);
-      if (firstMailSender !== null) reason = null;
+      const sender = firstMailRuleFor(senderAuth);
+      if (sender !== null) {
+        firstMail = { sender, senderAuth };
+        reason = null;
+      }
     }
   }
   if (reason !== null) {
@@ -110,7 +114,14 @@ async function admitAndQueue(db: Db, input: PipelineInput): Promise<QueueInbound
     };
   }
 
-  return await queueAllowedInboundEmail(db, input, alias, parsed, envelopeFrom, firstMailSender);
+  return await queueAllowedInboundEmail(db, input, alias, parsed, envelopeFrom, firstMail);
+}
+
+/** A mail no allow rule matched, which needs the first-mail window. */
+interface FirstMail {
+  /** The rule to offer. */
+  sender: string;
+  senderAuth: SenderAuthResult;
 }
 
 async function queueAllowedInboundEmail(
@@ -119,8 +130,7 @@ async function queueAllowedInboundEmail(
   alias: NonNullable<Awaited<ReturnType<typeof findAliasForInbound>>>,
   parsed: Awaited<ReturnType<typeof parseEmail>>,
   envelopeFrom: string | null,
-  /** Set when no allow rule matched and the mail needs the first-mail window. */
-  firstMailSender: string | null,
+  firstMail: FirstMail | null,
 ): Promise<QueueInboundResult> {
   const { rawEmail } = input;
 
@@ -178,18 +188,24 @@ async function queueAllowedInboundEmail(
       return { kind: "duplicate" as const };
     }
 
-    // Another mail may have taken the window, or the owner named a sender,
-    // while this one was authenticated.
+    // While this mail was authenticated the owner may have allowed its sender,
+    // or another mail may have taken the window.
+    let firstMailSender: string | null = null;
     if (
-      firstMailSender !== null &&
-      !(await isFirstMailWindowOpen(tx, alias.id, input.receivedAt))
+      firstMail !== null &&
+      !evaluateAllowRules(await listAllowRules(tx, alias.id), firstMail.senderAuth).allowed
     ) {
-      return { kind: "sender_not_allowed" as const };
+      if (!(await isFirstMailWindowOpen(tx, alias.id))) {
+        return { kind: "sender_not_allowed" as const };
+      }
+      firstMailSender = firstMail.sender;
     }
 
     // The hour is measured after the locks, which may have waited.
     if (await isOverHourlyCap(tx, alias.id, inboundPlan)) {
-      return { kind: "rate_limited" as const };
+      return firstMailSender === null
+        ? { kind: "rate_limited" as const }
+        : { kind: "first_mail_deferred" as const };
     }
 
     const deliveryLogId = randomUUID();
@@ -271,8 +287,8 @@ async function queueAllowedInboundEmail(
     return { queued: false, result: { ok: false, reason: "duplicate" } };
   }
 
-  if (queueResult.kind === "rate_limited") {
-    return { queued: false, result: { ok: false, reason: "rate_limited" } };
+  if (queueResult.kind === "rate_limited" || queueResult.kind === "first_mail_deferred") {
+    return { queued: false, result: { ok: false, reason: queueResult.kind } };
   }
 
   if (queueResult.kind === "inbound_limit") {

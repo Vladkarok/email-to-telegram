@@ -107,10 +107,9 @@ export async function addAllowRuleForOwner(
   db: Db,
   alias: Pick<EmailAddress, "id" | "createdBy">,
   rule: ParsedAllowValue,
-  options: { expected?: ExpectedAliasSnapshot; keepFirstMailWindow?: boolean } = {},
 ): Promise<AllowRuleInsertResult> {
   return withUserQuotaLock(db, alias.createdBy, (tx) =>
-    insertAllowRule(tx, { aliasId: alias.id, ownerId: alias.createdBy, rule, ...options }),
+    insertAllowRule(tx, { aliasId: alias.id, ownerId: alias.createdBy, rule }),
   );
 }
 
