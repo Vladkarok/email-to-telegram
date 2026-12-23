@@ -18,10 +18,23 @@ that has been running in production.
 
 ## [Unreleased]
 
-### Changed
+## [1.19.2] — 2026-12-23
+
+More memory headroom and two small delivery and recovery fixes.
+
+### Upgrade notes
+
+- **No database migrations are required.**
+
+### Changed & Fixed
 
 - **App memory limit:** the Compose files now allow the app container 512 MB
-  instead of 256 MB. This is a ceiling, not a reservation.
+  instead of 256 MB. This is a ceiling, not a reservation (#245).
+- **Privacy mode retries:** mail that could not be delivered before its view
+  link expired is closed and no longer counts towards the monthly limit,
+  instead of arriving with a link that does not open (#246).
+- **Pending mail metadata:** a stored metadata file with unexpected contents is
+  logged and skipped, so it no longer keeps the app from starting (#246).
 
 ## [1.19.1] — 2026-12-23
 
@@ -1123,7 +1136,8 @@ Planned scope for the first public-tagged release:
 - Hosted-service draft policies (acceptable use, pricing direction,
   privacy and data requests) under `docs/hosted/`.
 
-[Unreleased]: https://github.com/Vladkarok/email-to-telegram/compare/v1.19.1...HEAD
+[Unreleased]: https://github.com/Vladkarok/email-to-telegram/compare/v1.19.2...HEAD
+[1.19.2]: https://github.com/Vladkarok/email-to-telegram/compare/v1.19.1...v1.19.2
 [1.19.1]: https://github.com/Vladkarok/email-to-telegram/compare/v1.19.0...v1.19.1
 [1.19.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.18.1...v1.19.0
 [1.18.1]: https://github.com/Vladkarok/email-to-telegram/compare/v1.18.0...v1.18.1

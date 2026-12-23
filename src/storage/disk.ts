@@ -323,8 +323,15 @@ export async function listPendingRawEmails(rawEmailDir: string): Promise<Pending
 export interface PendingRawEmailScan {
   /** `emlPath` is the file the metadata lies next to, whatever path it names. */
   pending: Array<{ metaPath: string; emlPath: string; meta: PendingRawEmailMeta }>;
-  /** Metadata files that exist but could not be read or parsed. */
+  /** Metadata files that exist but could not be read or are not metadata. */
   unreadable: string[];
+}
+
+/** Whether parsed JSON has the fields every reader relies on. The other fields may be missing. */
+function isPendingRawEmailMeta(value: unknown): value is PendingRawEmailMeta {
+  if (typeof value !== "object" || value === null) return false;
+  const { rawEmailPath, localPart } = value as Partial<PendingRawEmailMeta>;
+  return typeof rawEmailPath === "string" && typeof localPart === "string";
 }
 
 export async function scanPendingRawEmails(rawEmailDir: string): Promise<PendingRawEmailScan> {
@@ -358,11 +365,12 @@ export async function scanPendingRawEmails(rawEmailDir: string): Promise<Pending
 
       const metaPath = join(dirPath, file.name);
       try {
-        const raw = await readFile(metaPath, "utf-8");
+        const meta: unknown = JSON.parse(await readFile(metaPath, "utf-8"));
+        if (!isPendingRawEmailMeta(meta)) throw new Error("not pending raw email metadata");
         pending.push({
           metaPath,
           emlPath: metaPath.slice(0, -PENDING_META_SUFFIX.length),
-          meta: JSON.parse(raw) as PendingRawEmailMeta,
+          meta,
         });
       } catch (err: unknown) {
         if (!isMissingFileError(err)) unreadable.push(metaPath);

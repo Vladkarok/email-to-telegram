@@ -24,6 +24,7 @@ import {
 } from "../db/repos/deliveryAttempts.js";
 import { readAttemptRoute } from "./deliveryRoute.js";
 import {
+  privacyViewExpiresAt,
   renderAttemptMessage,
   runDeliveryAttempt,
   sendFailureLogFields,
@@ -390,6 +391,15 @@ async function retryDelivery(
     await afterClosedPermanentlyFailed();
   };
 
+  const closeUnsent = async (): Promise<void> => {
+    const released = await closeUnsentUnpreparedLog(db, deliveryLog, settings.attachmentDir);
+    if (released.handled) {
+      if (released.closed) await afterClosedPermanentlyFailed();
+    } else {
+      await closePermanentlyFailed();
+    }
+  };
+
   if (!deliveryLog.rawEmailPath) {
     await closePermanentlyFailed();
     return;
@@ -420,15 +430,22 @@ async function retryDelivery(
       { deliveryLogId: deliveryLog.id, aliasStatus: attemptRoute.aliasStatus ?? undefined },
       "retry worker: alias unavailable, giving up",
     );
-    const released = await closeUnavailableUnpreparedLog(db, deliveryLog, settings.attachmentDir);
-    if (released.handled) {
-      if (released.closed) await afterClosedPermanentlyFailed();
-    } else {
-      await closePermanentlyFailed();
-    }
+    await closeUnsent();
     return;
   }
   const { alias, route } = attemptRoute;
+  const privacyMode = alias.privacyModeEnabled ?? false;
+
+  // Plan retention can keep the raw email longer than its view link lives. An
+  // alert whose link no longer opens is not a delivery.
+  if (
+    privacyMode &&
+    privacyViewExpiresAt(deliveryLog.receivedAt, settings.rawEmailTtlHours) <= new Date()
+  ) {
+    log.warn({ deliveryLogId: deliveryLog.id }, "retry worker: view link expired, giving up");
+    await closeUnsent();
+    return;
+  }
 
   // Re-read and re-parse raw email. Only a missing file is a lost mail; any
   // other read error (EIO, a failed decrypt) may pass, so it propagates and
@@ -457,7 +474,6 @@ async function retryDelivery(
     await closePermanentlyFailed();
     return;
   }
-  const privacyMode = alias.privacyModeEnabled ?? false;
 
   // Stores the attachments if the first attempt never did (it was deferred
   // over the in-flight cap, or the process died after the 202); otherwise
@@ -556,12 +572,12 @@ async function retryDelivery(
 }
 
 /**
- * Atomically closes an unprepared log whose alias is unavailable and releases
+ * Atomically closes an unprepared log that will not be sent and releases
  * its reserved attachment storage. Only a missing (`ENOENT`) or unparseable raw
  * file falls back to closing without releasing; transient read or DB errors propagate so
  * the retry worker leaves the log retryable instead of leaking bytes.
  */
-async function closeUnavailableUnpreparedLog(
+async function closeUnsentUnpreparedLog(
   db: Db,
   deliveryLog: {
     id: string;

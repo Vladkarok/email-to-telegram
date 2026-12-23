@@ -157,8 +157,8 @@ export async function deleteHostedUser(
 }
 
 /** Metadata that names another file than the one next to it may be about someone else's mail. */
-function namesFile(meta: Partial<PendingRawEmailMeta> | null, emlPath: string): boolean {
-  return typeof meta?.rawEmailPath === "string" && resolve(meta.rawEmailPath) === resolve(emlPath);
+function namesFile(meta: PendingRawEmailMeta, emlPath: string): boolean {
+  return resolve(meta.rawEmailPath) === resolve(emlPath);
 }
 
 /** Whether metadata names an owner or, as up to v1.19.0, an address and a time to find one by. */
