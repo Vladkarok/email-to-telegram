@@ -13,6 +13,8 @@ export { closeDb, getDb, initDb } from "../../src/db/client.js";
 export { setApi, getApi } from "../../src/telegram/api.js";
 export { markBotHealthy, markBotUnhealthy } from "../../src/telegram/health.js";
 export { runRetryWorker } from "../../src/email/retry.js";
+export { deleteHostedUser } from "../../src/dataLifecycle/deleteUser.js";
+export { softDeleteAliasWithCas } from "../../src/db/repos/aliasRouting.js";
 export { runCleanup } from "../../src/storage/cleanup.js";
 export { pipelineTracker } from "../../src/utils/inFlight.js";
 export { signWorkerRequest } from "../../src/utils/workerAuth.js";

@@ -6,7 +6,13 @@ import {
   withoutLinkMarks,
   type StructuredHtmlResult,
 } from "../utils/telegramHtml.js";
-import { escapeHtml, escapeHtmlAttribute, sliceWholeCharacters } from "../utils/html.js";
+import {
+  escapeHtml,
+  escapeHtmlAttribute,
+  hasVisibleText,
+  sliceWholeCharacters,
+} from "../utils/html.js";
+import { renderMarkedPlainText } from "../utils/structuredEmailHtml.js";
 import { mailboxDomainForDisplay } from "./addressDisplay.js";
 import { cleanEmailBody } from "./cleaner.js";
 import type { RichIneligibleReason } from "../observability/metrics.js";
@@ -253,13 +259,24 @@ function buildHeader(mode: RenderMode, from: string, to: string, subject: string
   return `From: ${f}\nTo: ${t}\nSubject: ${s}`;
 }
 
+/**
+ * The part the mode prefers, unless it shows nothing and the other one does.
+ * Without any text, HTML that lost its content to a limit is still rendered:
+ * its output says that content was omitted.
+ */
 function selectBodySource(email: ParsedEmail, mode: RenderMode): SelectedBody {
+  const hasText = hasVisibleText(email.textBody ?? "");
   if (mode === "html") {
-    if (email.htmlBody) return { kind: "html", content: email.htmlBody };
+    if (email.htmlBody) {
+      const structured = renderStructuredEmailHtml(email.htmlBody);
+      if (structured.hasVisibleContent || !hasText) {
+        return { kind: "html", content: email.htmlBody, structured };
+      }
+    }
     return { kind: "text", content: email.textBody ?? "" };
   }
 
-  if (email.textBody) return { kind: "text", content: email.textBody };
+  if (email.textBody && hasText) return { kind: "text", content: email.textBody };
   if (email.htmlBody) return { kind: "html", content: email.htmlBody };
   return { kind: "text", content: "" };
 }
@@ -300,7 +317,7 @@ function renderSelectedBody(
  * that is nothing but a quote stays whole.
  */
 function plainTextFromHtml(html: string): string {
-  const { markedPlainText } = renderStructuredEmailHtml(html, { forPlainText: true });
+  const markedPlainText = renderMarkedPlainText(html);
   return cleanEmailBody(markedPlainText) || markedPlainText;
 }
 

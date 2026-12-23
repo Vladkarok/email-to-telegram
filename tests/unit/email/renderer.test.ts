@@ -966,6 +966,48 @@ describe("HTML bodies in plaintext mode", () => {
   });
 });
 
+describe("choosing between the HTML and the text part", () => {
+  const render = (parts: Partial<ParsedEmail>, mode: RenderMode) =>
+    renderEmailForDelivery({ ...BASE, ...parts }, mode, "alerts@example.com", []);
+
+  it.each([
+    "<p><br></p>",
+    "<div>&nbsp;</div>",
+    "<div>&nbsp;&zwnj;&nbsp;&zwnj;&shy;</div>",
+    "<hr>",
+    '<img src="https://example.com/a.png">',
+  ])("sends the text part on both transports when the HTML part shows nothing: %s", (htmlBody) => {
+    const rendered = render({ htmlBody, textBody: "Code <482913>" }, "html");
+    expect(rendered.text).toContain("Code &lt;482913&gt;");
+    expect(rendered.richHtml).toContain("<p>Code &lt;482913&gt;</p>");
+  });
+
+  it("prefers an HTML part with content", () => {
+    const rendered = render({ htmlBody: "<p>Code <b>482913</b></p>", textBody: "Text" }, "html");
+    expect(rendered.text).toContain("Code <b>482913</b>");
+    expect(rendered.text).not.toContain("Text");
+    expect(rendered.richHtml).toContain("<p>Code <b>482913</b></p>");
+  });
+
+  it("sends the HTML part in plaintext mode when the text part shows nothing", () => {
+    const rendered = render(
+      { htmlBody: "<p>Code 482913</p>", textBody: " \n\u00a0\u200c\n" },
+      "plaintext",
+    );
+    expect(rendered.text).toMatch(/\n\nCode 482913$/);
+    expect(rendered.richHtml).toContain("<p>Code 482913</p>");
+  });
+
+  it("keeps the omission notice of cut HTML that shows nothing else", () => {
+    const htmlBody = `${"<p></p>".repeat(150_000)}hello`;
+    for (const mode of ["html", "plaintext"] as const) {
+      const { text } = render({ htmlBody, textBody: " " }, mode);
+      expect(text).toContain("[... content omitted]");
+    }
+    expect(render({ htmlBody, textBody: "Code 482913" }, "html").text).toContain("Code 482913");
+  });
+});
+
 describe("messages cut at the length limit", () => {
   it.each(["plaintext", "html"] as const)("keeps characters whole in %s mode", (mode) => {
     // Two lengths, so that a cut falls inside a pair in one of them.

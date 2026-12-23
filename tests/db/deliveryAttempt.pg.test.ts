@@ -324,10 +324,13 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
     const photo = await seedPhoto("cat");
     await attempt({ ...photoInputs([photo]), path: "retry" });
 
-    expect(mockSendTelegramMessage.mock.calls[0]?.[2]).toEqual(
-      new WaitBudget(RETRY_TEXT_WAIT_BUDGET_MS),
-    );
-    expect(mockSendTelegramPhotos.mock.calls[0]?.[2]).toEqual(new WaitBudget());
+    const textBudget = mockSendTelegramMessage.mock.calls[0]?.[2] as WaitBudget;
+    const photoBudget = mockSendTelegramPhotos.mock.calls[0]?.[2] as WaitBudget;
+    expect(textBudget).toEqual(new WaitBudget(RETRY_TEXT_WAIT_BUDGET_MS));
+    expect(photoBudget).toEqual(new WaitBudget());
+    // A flood limit the text ran into holds for the photos as well.
+    textBudget.noteFailure({ ...RETRYABLE.failure, code: 429, retryAfter: 60 });
+    expect(photoBudget.blocked).toBe(true);
   });
 
   it("observes latency on the caller's path, from receivedAt to the text's acceptance", async () => {
@@ -580,6 +583,47 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
       expect(await lost("initial")).toBe(0);
       // The text arrived, so the mail itself is not a lost delivery.
       expect(await metricValue("email_to_telegram_deliveries_lost_total")).toBe(0);
+    });
+
+    it("sends no links after a flood limit the attempt cannot wait out", async () => {
+      const sender = await vi.importActual<typeof import("../../src/telegram/sender.js")>(
+        "../../src/telegram/sender.js",
+      );
+      mockSendTelegramPhotos.mockImplementation((...args) =>
+        sender.sendTelegramPhotos(
+          ...(args as unknown as Parameters<typeof sender.sendTelegramPhotos>),
+        ),
+      );
+      const sendMediaGroup = vi.fn(() =>
+        Promise.reject(
+          Object.assign(new Error("Too Many Requests"), {
+            error_code: 429,
+            description: "Too Many Requests: retry after 30",
+            parameters: { retry_after: 30 },
+          }),
+        ),
+      );
+      const sendPhoto = vi.fn();
+      Object.assign(fakeApi, { sendMediaGroup, sendPhoto });
+      const photos: DeliveryPhoto[] = [];
+      for (let i = 0; i < 11; i++) {
+        // Any readable file will do: the fake API never reads it.
+        photos.push({ ...photoItem(await seedPhoto(`p${i}`)), storagePath: "package.json" });
+      }
+
+      expect(await attempt({ photos })).toBe("delivered");
+
+      expect(sendMediaGroup).toHaveBeenCalledOnce();
+      expect(sendPhoto).not.toHaveBeenCalled();
+      // The text only.
+      expect(mockSendTelegramMessage).toHaveBeenCalledOnce();
+      expect(await t.db.select().from(schema.attachmentLinks)).toHaveLength(0);
+      expect(await lost("initial")).toBe(11);
+      expect(logger.warn).toHaveBeenCalledExactlyOnceWith(
+        { deliveryLogId: log.id, missingPhotos: 11 },
+        ATTEMPT_EVENTS.initial.photosBlocked,
+      );
+      expect((await readDeliveryLog(t.db, log.id)).finalStatus).toBe("delivered");
     });
 
     it("counts photos when the attachment phase throws", async () => {

@@ -18,6 +18,39 @@ that has been running in production.
 
 ## [Unreleased]
 
+## [1.19.1] — 2026-12-23
+
+Maintenance release for message rendering, pending mail, account erasure and
+Telegram flood limits. Upgrading is recommended.
+
+### Upgrade notes
+
+- **No database migrations are required.**
+- Pending mail stored by an earlier version is still recovered after the
+  upgrade.
+
+### Changed & Fixed
+
+- **Message rendering:** the work and memory spent on a message stay in
+  proportion to its size, with a shared limit for the text and HTML
+  conversions of one message (#244).
+- **Message body:** use the plain-text part when the HTML part shows nothing to
+  a reader, including one with only invisible characters, and show the alt text
+  of images in `/view` (#244).
+- **Pending mail:** mail waiting to be queued stays bound to the alias and owner
+  it was accepted for, and recovery leaves it alone while its request is still
+  running (#244).
+- **Account erasure:** `/deleteme` also removes the owner's pending mail,
+  including that of deleted aliases and inactive domains, and reports stored
+  metadata that could not be checked instead of leaving it out (#244).
+- **Telegram flood limits:** a `retry_after` now holds back every later send of
+  the same delivery attempt, and the classic-message fallback is refused only
+  after an attempt whose outcome is unknown (#244).
+- **Attachment streams:** close every opened attachment file when sending fails
+  or the client disconnects, and wait for a file to open before serving it
+  (#244).
+- **Dependencies:** `sanitize-html` 2.18.2 (#242) and `domutils` 4.1.2 (#243).
+
 ## [1.19.0] — 2026-12-22
 
 Delivery reliability and recovery hardening, a 10-minute repeat window for
@@ -1085,7 +1118,8 @@ Planned scope for the first public-tagged release:
 - Hosted-service draft policies (acceptable use, pricing direction,
   privacy and data requests) under `docs/hosted/`.
 
-[Unreleased]: https://github.com/Vladkarok/email-to-telegram/compare/v1.19.0...HEAD
+[Unreleased]: https://github.com/Vladkarok/email-to-telegram/compare/v1.19.1...HEAD
+[1.19.1]: https://github.com/Vladkarok/email-to-telegram/compare/v1.19.0...v1.19.1
 [1.19.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.18.1...v1.19.0
 [1.18.1]: https://github.com/Vladkarok/email-to-telegram/compare/v1.18.0...v1.18.1
 [1.18.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.17.0...v1.18.0

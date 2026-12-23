@@ -76,6 +76,7 @@ interface AttemptEvents {
   markerFailed: string;
   reopenFailed: string;
   abortedForMigration: string;
+  photosBlocked: string;
   fallbackFailed: string;
   secondaryFailed: string;
 }
@@ -88,6 +89,7 @@ export const ATTEMPT_EVENTS: Record<DeliveryPath, AttemptEvents> = {
     markerFailed: "delivery.first_delivered_marker_failed",
     reopenFailed: "delivery.migration_retry_reset_failed",
     abortedForMigration: "delivery.aborted_for_migration",
+    photosBlocked: "delivery.photos_blocked_by_flood_limit",
     fallbackFailed: "image attachment fallback delivery failed",
     secondaryFailed: "image attachment secondary delivery failed",
   },
@@ -97,6 +99,7 @@ export const ATTEMPT_EVENTS: Record<DeliveryPath, AttemptEvents> = {
     markerFailed: "retry worker: first_delivered_marker_failed",
     reopenFailed: "retry worker: migration_retry_reset_failed",
     abortedForMigration: "retry worker: delivery.aborted_for_migration",
+    photosBlocked: "retry worker: delivery.photos_blocked_by_flood_limit",
     fallbackFailed: "retry worker: image attachment fallback delivery failed",
     secondaryFailed: "retry worker: image attachment secondary delivery failed",
   },
@@ -154,9 +157,11 @@ export async function runDeliveryAttempt(
   const { log, deliveryLog, route, path } = input;
   const events = ATTEMPT_EVENTS[path];
   // One budget for the waits of every send below, except a retry's text. Once
-  // the text is out nothing sends the photos again, so those may wait.
+  // the text is out nothing sends the photos again, so those may wait. A flood
+  // limit holds for every send, whichever budget it came up under.
   const waitBudget = new WaitBudget();
-  const textWaitBudget = path === "retry" ? new WaitBudget(RETRY_TEXT_WAIT_BUDGET_MS) : waitBudget;
+  const textWaitBudget =
+    path === "retry" ? new WaitBudget(RETRY_TEXT_WAIT_BUDGET_MS, waitBudget) : waitBudget;
 
   const result = await sendTelegramMessage(
     api,
@@ -312,6 +317,9 @@ export async function runDeliveryAttempt(
       const photoMigrateTo = photoResult.failure?.migrateToChatId ?? null;
       if (photoMigrateTo != null) {
         return await abortAttemptForMigration(photoMigrateTo);
+      } else if (photoResult.blocked) {
+        // A message with links would be refused as well, so none are created.
+        log.warn({ deliveryLogId: deliveryLog.id, missingPhotos }, events.photosBlocked);
       } else if (photoResult.failedPhotos.length > 0) {
         const fallbackLinks: AttachmentLink[] = await Promise.all(
           photoResult.failedPhotos.map(async (photo) => {

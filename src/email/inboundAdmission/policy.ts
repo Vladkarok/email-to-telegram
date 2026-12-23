@@ -81,8 +81,9 @@ export const REJECTION_POLICY: RejectionPolicyTable = {
     deleteInRecovery: false,
     quota: false,
   },
-  // The alias vanished between the route's lookup and the queue's: acknowledged
-  // like a delivery so the sender does not learn it, and nothing is kept.
+  // The alias vanished since the route's lookup, or its address went to another
+  // alias: acknowledged like a delivery so the sender does not learn it, and
+  // nothing is kept.
   alias_not_found: { rawStatus: 202, deleteLive: true, deleteInRecovery: true, quota: false },
   duplicate: { rawStatus: 202, deleteLive: true, deleteInRecovery: true, quota: false },
   // Over the hourly cap at queue time the mail is acknowledged and kept, so

@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { and, eq, sql } from "drizzle-orm";
 import {
@@ -9,7 +10,17 @@ import {
   users,
 } from "../db/schema.js";
 import type * as schema from "../db/schema.js";
-import { deleteFile } from "../storage/disk.js";
+import { getConfig } from "../config.js";
+import { isHostedMode } from "../hostedMode.js";
+import { findAliasForInboundAt } from "../email/inboundRouting.js";
+import {
+  deleteFile,
+  discardPendingRawEmail,
+  scanPendingRawEmails,
+  type PendingRawEmailMeta,
+  type PendingRawEmailScan,
+} from "../storage/disk.js";
+import { getLogger } from "../utils/logger.js";
 
 type Db = NodePgDatabase<typeof schema>;
 
@@ -17,10 +28,48 @@ export interface DeleteUserResult {
   deleted: boolean;
   rawEmailFiles: number;
   attachmentFiles: number;
+  /** Files that could not be deleted, and pending metadata that could not be checked. */
   failedFileDeletes: string[];
 }
 
-export async function deleteHostedUser(db: Db, userId: bigint): Promise<DeleteUserResult> {
+export async function deleteHostedUser(
+  db: Db,
+  userId: bigint,
+  rawEmailDir: string = getConfig().rawEmailDir,
+): Promise<DeleteUserResult> {
+  const failedFileDeletes = new Set<string>();
+  // Metadata that cannot be read, or does not say whose mail it is about, may
+  // be about this user's mail or another's: it is reported and kept.
+  const listPending = async (): Promise<PendingRawEmailScan["pending"]> => {
+    try {
+      const { pending, unreadable } = await scanPendingRawEmails(rawEmailDir);
+      for (const metaPath of unreadable) failedFileDeletes.add(metaPath);
+      return pending.filter(({ metaPath, emlPath, meta }) => {
+        const isUsable = namesFile(meta, emlPath) && identifiesOwner(meta);
+        if (!isUsable) failedFileDeletes.add(metaPath);
+        return isUsable;
+      });
+    } catch {
+      failedFileDeletes.add(rawEmailDir);
+      return [];
+    }
+  };
+
+  // Metadata written up to v1.19.0 names no owner. Its address tells the owner
+  // only as long as the alias rows exist. What stays unclear is left to
+  // recovery, which refuses it once the alias is gone.
+  const pendingPaths = new Set<string>();
+  for (const { metaPath, emlPath, meta } of await listPending()) {
+    if (meta.aliasId != null || meta.ownerId != null) continue;
+    try {
+      const alias = await findAliasForInboundAt(db, meta, new Date(meta.createdAt));
+      if (alias?.createdBy === userId) pendingPaths.add(emlPath);
+    } catch (err: unknown) {
+      getLogger().warn({ err, metaPath }, "erasure: failed to look up a pending raw email");
+      failedFileDeletes.add(metaPath);
+    }
+  }
+
   const result = await db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(${userId})`);
 
@@ -74,21 +123,69 @@ export async function deleteHostedUser(db: Db, userId: bigint): Promise<DeleteUs
     };
   });
 
-  const failedFileDeletes: string[] = [];
-  for (const filePath of [...result.rawEmailPaths, ...result.attachmentPaths]) {
+  // Scanned after the commit. A live request or a recovery run that is still
+  // working on the owner's mail, in this process or another, no longer finds
+  // the alias and discards its files itself, so deleting them here is safe and
+  // a file written after this scan does not stay.
+  const ownerId = userId.toString();
+  for (const { emlPath, meta } of await listPending()) {
+    if (meta.ownerId === ownerId) pendingPaths.add(emlPath);
+  }
+
+  const rawEmailPaths = uniquePaths([...result.rawEmailPaths, ...pendingPaths]);
+  for (const filePath of [...rawEmailPaths, ...result.attachmentPaths]) {
     try {
-      await deleteFile(filePath);
+      await (pendingPaths.has(filePath) ? discardPendingRawEmail(filePath) : deleteFile(filePath));
     } catch {
-      failedFileDeletes.push(filePath);
+      failedFileDeletes.add(filePath);
     }
+  }
+
+  if (failedFileDeletes.size > 0) {
+    getLogger().warn(
+      { userId: ownerId, failedFileDeletes: [...failedFileDeletes] },
+      "erasure: files not deleted or not checked",
+    );
   }
 
   return {
     deleted: result.deleted,
-    rawEmailFiles: result.rawEmailPaths.length,
+    rawEmailFiles: rawEmailPaths.length,
     attachmentFiles: result.attachmentPaths.length,
-    failedFileDeletes,
+    failedFileDeletes: [...failedFileDeletes],
   };
+}
+
+/** Metadata that names another file than the one next to it may be about someone else's mail. */
+function namesFile(meta: Partial<PendingRawEmailMeta> | null, emlPath: string): boolean {
+  return typeof meta?.rawEmailPath === "string" && resolve(meta.rawEmailPath) === resolve(emlPath);
+}
+
+/** Whether metadata names an owner or, as up to v1.19.0, an address and a time to find one by. */
+function identifiesOwner(meta: Partial<PendingRawEmailMeta>): boolean {
+  if (meta.aliasId != null || meta.ownerId != null) {
+    return (
+      isFilledString(meta.aliasId) &&
+      typeof meta.ownerId === "string" &&
+      /^[1-9]\d*$/.test(meta.ownerId)
+    );
+  }
+  return (
+    isFilledString(meta.localPart) &&
+    (!isHostedMode() || isFilledString(meta.recipientDomain)) &&
+    isStoredTimestamp(meta.createdAt)
+  );
+}
+
+/** Only as `toISOString()` writes it: `Date` turns an impossible date into another day. */
+function isStoredTimestamp(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const date = new Date(value);
+  return !Number.isNaN(date.getTime()) && date.toISOString() === value;
+}
+
+function isFilledString(value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== "";
 }
 
 async function listRawEmailPaths(db: Db, userId: bigint): Promise<string[]> {

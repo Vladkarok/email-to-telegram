@@ -39,7 +39,7 @@ import {
 } from "../storage/disk.js";
 import { getLogger } from "../utils/logger.js";
 import { parseStorageEncryptionMode } from "../security/encryption.js";
-import { pipelineTracker } from "../utils/inFlight.js";
+import { liveRawEmailTracker, pipelineTracker } from "../utils/inFlight.js";
 import {
   recordDeliveryLost,
   recordRetryAttempt,
@@ -60,9 +60,9 @@ const STALE_DELIVERY_MS = 2 * 60 * 1000;
 // than this — well beyond any realistic delivery time (Telegram sends plus
 // flood-wait) — so the retry worker never races a live in-progress delivery.
 const PROCESSING_STALE_MS = 10 * 60 * 1000;
-// A pending raw email younger than this may belong to a request that is still
-// committing its delivery log; recovering it then races the live request, and
-// the loser's duplicate branch deletes the raw file the winner points to.
+// A pending raw email younger than this is left alone. A live request that
+// takes longer is covered by liveRawEmailTracker: recovery racing it would
+// delete, as a duplicate, the raw file the winner's delivery log points to.
 const PENDING_RAW_MIN_AGE_MS = 2 * 60 * 1000;
 // A pending raw email whose processing took the process down this often is
 // given up on, so one mail cannot keep the service in a crash loop.
@@ -195,6 +195,7 @@ async function recoverPendingRawEmails(
       log.info("retry worker: stopping before the next pending raw email");
       return;
     }
+    if (liveRawEmailTracker.isActive(pendingEmail.rawEmailPath)) continue;
     // An earlier discard of this rejected mail failed to unlink the .eml:
     // retry the discard only, never admit (and charge) it again.
     if (pendingEmail.discardOnly === true) {
@@ -207,7 +208,8 @@ async function recoverPendingRawEmails(
       continue;
     }
     // A missing or unreadable timestamp gives NaN, which fails both age checks:
-    // such mail is recovered now and never expires unread.
+    // such mail is recovered now and never expires unread. Admission refuses it
+    // if it does not name its alias either.
     const ageMs = Date.now() - Date.parse(pendingEmail.createdAt);
     if (ageMs < PENDING_RAW_MIN_AGE_MS) continue;
     try {
@@ -252,7 +254,7 @@ async function recoverPendingRawEmails(
       // Counted before the mail is parsed and taken back after any outcome, a
       // thrown error included: what stays is what killed the process.
       if (!(await setPendingRawEmailCrashCount(pendingEmail.rawEmailPath, crashCount + 1))) {
-        // Its live request finished after the scan.
+        // Discarded since the scan, by the erasure of its owner's account.
         continue;
       }
       const queued = await queueInboundEmail(db, {
@@ -260,6 +262,7 @@ async function recoverPendingRawEmails(
         rawEmailPath: pendingEmail.rawEmailPath,
         localPart: pendingEmail.localPart,
         recipientDomain: pendingEmail.recipientDomain ?? undefined,
+        acceptedFor: pendingEmail,
         envelopeFrom: pendingEmail.envelopeFrom ?? undefined,
         correlationId: pendingEmail.correlationId,
         rawEmailEncryption: {

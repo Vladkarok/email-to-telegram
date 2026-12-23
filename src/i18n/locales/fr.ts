@@ -498,7 +498,7 @@ Cette action est <b>irréversible</b>. Confirmez pour continuer.`,
     cancelled: "Suppression annulée. Vos données sont inchangées.",
     failed: "❌ Échec de la suppression. Veuillez contacter l'opérateur.",
     partial:
-      "⚠️ Votre compte et vos enregistrements en base ont été supprimés, mais certains fichiers d'e-mail stockés n'ont pas pu être supprimés. Veuillez contacter l'opérateur pour terminer l'effacement.",
+      "⚠️ Votre compte et vos enregistrements en base ont été supprimés, mais certains fichiers d'e-mail stockés n'ont pas pu être supprimés ou vérifiés. Veuillez contacter l'opérateur pour terminer l'effacement.",
   },
   exportMe: {
     preparing: "⏳ Préparation de votre export… un instant.",

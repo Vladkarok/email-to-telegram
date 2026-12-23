@@ -13,13 +13,16 @@ import {
   type PipelineResult,
 } from "../../src/email/pipeline.js";
 
+/** The alias the pipeline tests mock. */
+export const ACCEPTED_FOR = { aliasId: "alias-uuid-1", ownerId: "1" };
+
 export async function processInboundEmail(
   db: Db,
   api: Api | null,
-  input: PipelineInput,
+  input: Omit<PipelineInput, "acceptedFor">,
   settings: DeliverySettings,
 ): Promise<PipelineResult> {
-  const queued = await queueInboundEmail(db, input);
+  const queued = await queueInboundEmail(db, { ...input, acceptedFor: ACCEPTED_FOR });
   if (!queued.queued) {
     return queued.result;
   }

@@ -655,6 +655,44 @@ describe("sendTelegramMessage", () => {
     expect(api.sendMessage).not.toHaveBeenCalled();
   });
 
+  it("falls back once when a flood limit was the only failure before the rejection", async () => {
+    const api = makeApi(() => Promise.resolve({ message_id: 8 }));
+    api.sendRichMessage
+      .mockRejectedValueOnce(botApiError(429, "Too Many Requests: retry after 1"))
+      .mockRejectedValueOnce(botApiError(400, "Bad Request: can't parse rich message HTML"));
+
+    const promise = sendTelegramMessage(api, {
+      chatId: 123n,
+      threadId: null,
+      text: "Classic",
+      richHtml: "<p>Rich</p>",
+    });
+    await vi.runAllTimersAsync();
+
+    expect(await promise).toMatchObject({ ok: true, telegramMessageId: 8 });
+    expect(api.sendRichMessage).toHaveBeenCalledTimes(2);
+    expect(api.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it("does not fall back when an ambiguous attempt came before a flood limit", async () => {
+    const api = makeApi(() => Promise.resolve({ message_id: 8 }));
+    api.sendRichMessage
+      .mockRejectedValueOnce(botApiError(500, "Internal Server Error"))
+      .mockRejectedValueOnce(botApiError(429, "Too Many Requests: retry after 1"))
+      .mockRejectedValueOnce(botApiError(400, "Bad Request: can't parse rich message HTML"));
+
+    const promise = sendTelegramMessage(api, {
+      chatId: 123n,
+      threadId: null,
+      text: "Classic",
+      richHtml: "<p>Rich</p>",
+    });
+    await vi.runAllTimersAsync();
+
+    expect(await promise).toMatchObject({ ok: false, failure: { code: 400 } });
+    expect(api.sendMessage).not.toHaveBeenCalled();
+  });
+
   it("latches an unsupported rich method after an earlier ambiguous attempt", async () => {
     let richCalls = 0;
     const api = makeApi(
@@ -928,7 +966,12 @@ describe("sendTelegramPhotos", () => {
 
       const { result, waitedMs } = await send(api, 2);
 
-      expect(result).toEqual({ ok: true, failedPhotos: [], failure: undefined });
+      expect(result).toEqual({
+        ok: true,
+        failedPhotos: [],
+        failure: undefined,
+        blocked: false,
+      });
       expect(waitedMs).toBe(4000);
       expect(api.sendMediaGroup).toHaveBeenCalledTimes(2);
       expect(mockOpenAttachmentStream).toHaveBeenCalledTimes(4);
@@ -951,6 +994,76 @@ describe("sendTelegramPhotos", () => {
       expect(api.sendPhoto).toHaveBeenCalledTimes(1);
       expect(waitedMs).toBe(0);
       expect(result.ok).toBe(false);
+    });
+
+    it("stops at a flood wait the budget does not cover, with every photo missing", async () => {
+      const api = photoApi();
+      api.sendMediaGroup.mockRejectedValue(flood(30));
+
+      const { result, waitedMs } = await send(api, 11);
+
+      expect(api.sendMediaGroup).toHaveBeenCalledOnce();
+      expect(api.sendPhoto).not.toHaveBeenCalled();
+      expect(waitedMs).toBe(0);
+      expect(result).toMatchObject({ ok: false, blocked: true, failure: { code: 429 } });
+      expect(result.failedPhotos.map((p) => p.id)).toEqual(makePhotos(11).map((p) => p.id));
+    });
+
+    it("leaves photos that were already sent out of the missing ones", async () => {
+      const api = photoApi();
+      api.sendMediaGroup
+        .mockResolvedValueOnce([{ message_id: 1 }])
+        .mockRejectedValueOnce(flood(30));
+
+      const { result } = await send(api, 21);
+
+      expect(api.sendMediaGroup).toHaveBeenCalledTimes(2);
+      expect(api.sendPhoto).not.toHaveBeenCalled();
+      expect(result.blocked).toBe(true);
+      expect(result.failedPhotos.map((p) => p.id)).toEqual(
+        makePhotos(21)
+          .slice(10)
+          .map((p) => p.id),
+      );
+    });
+
+    it("reports a flood wait on the last photos too, when nothing is left to send", async () => {
+      const api = photoApi();
+      api.sendPhoto.mockRejectedValue(flood(30));
+      const { result } = await send(api, 11);
+      expect(result.blocked).toBe(true);
+      expect(result.failedPhotos.map((p) => p.id)).toEqual(["att-11"]);
+    });
+
+    it("waits out the flood limit of a failed retry before the next photos", async () => {
+      const api = photoApi();
+      const start = Date.now();
+      let nextSentAt = NaN;
+      api.sendMediaGroup.mockRejectedValueOnce(flood(2)).mockRejectedValueOnce(flood(5));
+      api.sendPhoto.mockImplementation(() => {
+        nextSentAt = Date.now() - start;
+      });
+
+      // Exactly the two waits: neither may be charged twice.
+      const { result } = await send(api, 11, new WaitBudget(7000));
+
+      expect(nextSentAt).toBe(7000);
+      expect(api.sendMediaGroup).toHaveBeenCalledTimes(2);
+      expect(result.blocked).toBe(false);
+      expect(result.failedPhotos).toHaveLength(10);
+    });
+
+    it("reports the flood limit next to an earlier failure of another kind", async () => {
+      const api = photoApi();
+      api.sendMediaGroup
+        .mockRejectedValueOnce(botApiError(500, "Internal Server Error"))
+        .mockRejectedValueOnce(flood(30));
+
+      const { result } = await send(api, 21);
+
+      expect(api.sendPhoto).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ blocked: true, failure: { code: 500 } });
+      expect(result.failedPhotos).toHaveLength(21);
     });
 
     it("never repeats photos after a timeout, which may have arrived", async () => {
@@ -976,6 +1089,24 @@ describe("sendTelegramPhotos", () => {
       await send(api, 1);
       expect(api.sendPhoto).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it("closes an opened stream that has no disposer when another photo fails to open", async () => {
+    const stream = Readable.from(Buffer.from("image"));
+    mockOpenAttachmentStream
+      .mockResolvedValueOnce({ stream, size: 5 })
+      .mockRejectedValueOnce(new Error("ENOENT"));
+    const api = { sendMediaGroup: vi.fn() } as unknown as MockApi;
+
+    const result = await sendTelegramPhotos(api, {
+      chatId: 100n,
+      threadId: null,
+      photos: makePhotos(2),
+    });
+
+    expect(result.failedPhotos).toHaveLength(2);
+    expect(api.sendMediaGroup).not.toHaveBeenCalled();
+    expect(stream.destroyed).toBe(true);
   });
 
   it("aborts remaining chunks and surfaces the migrate hint on a migrate error", async () => {

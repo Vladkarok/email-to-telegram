@@ -11,6 +11,7 @@ import {
   like,
   lt,
   notExists,
+  or,
   sql,
   type SQL,
 } from "drizzle-orm";
@@ -18,6 +19,7 @@ import { customAlphabet } from "nanoid";
 import {
   deliveryLogs,
   emailAddresses,
+  inboundDomains,
   type EmailAddress,
   type NewEmailAddress,
 } from "../schema.js";
@@ -284,6 +286,36 @@ export async function findRecentAliasTombstone(
     .orderBy(desc(emailAddresses.updatedAt))
     .limit(1);
   return alias ?? null;
+}
+
+/**
+ * Every alias that has or had this address, newest first: soft-deleted ones
+ * and those on an inactive domain included. A null `domain` means aliases
+ * without a domain row, as in `findAliasByLocalPart`.
+ */
+export async function listAliasesByOriginalAddress(
+  db: Db,
+  localPart: string,
+  domain: string | null,
+): Promise<EmailAddress[]> {
+  const rows = await db
+    .select({ alias: emailAddresses })
+    .from(emailAddresses)
+    .leftJoin(inboundDomains, eq(inboundDomains.id, emailAddresses.domainId))
+    .where(
+      and(
+        or(
+          eq(emailAddresses.localPart, localPart),
+          like(
+            emailAddresses.localPart,
+            `${escapeLikePattern(localPart)}${ALIAS_TOMBSTONE_MARKER}%`,
+          ),
+        ),
+        domain === null ? isNull(emailAddresses.domainId) : eq(inboundDomains.domain, domain),
+      ),
+    )
+    .orderBy(desc(emailAddresses.createdAt));
+  return rows.map((row) => row.alias);
 }
 
 export async function updateAliasRenderMode(

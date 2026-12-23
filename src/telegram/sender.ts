@@ -14,7 +14,7 @@ import {
   describeSendError,
   type TelegramSendFailure,
 } from "./errorClassifier.js";
-import { floodWaitMs, WaitBudget } from "./waitBudget.js";
+import { WaitBudget } from "./waitBudget.js";
 
 const RETRY_DELAYS_MS = [1000, 2000, 4000];
 const MEDIA_GROUP_MAX = 10;
@@ -45,6 +45,8 @@ export interface SendResult {
 interface RetryOutcome {
   result: SendResult;
   attempts: number;
+  /** An attempt before the last one may have arrived although it failed. */
+  mayHaveArrived: boolean;
 }
 
 export interface PhotoItem {
@@ -69,9 +71,14 @@ export interface SendPhotosResult<T extends PhotoItem = PhotoItem> {
   failedPhotos: T[];
   /**
    * Structured details of the first failure (a migrate failure takes
-   * precedence — it aborts the batch); present whenever ok is false.
+   * precedence — it aborts the batch); present whenever a send failed.
    */
   failure?: TelegramSendFailure;
+  /**
+   * A flood limit outlasts the wait budget, so the rest was not sent and the
+   * attempt can send nothing more. `failure` may be an earlier, other one.
+   */
+  blocked?: boolean;
 }
 
 /** `waitBudget` is shared by every send of one delivery attempt; alone, a send has its own. */
@@ -93,9 +100,9 @@ export async function sendTelegramMessage(
 
       if (richResult.failure?.code === 404) richMessageMethodUnavailable = true;
 
-      // A prior transient/ambiguous attempt may have been accepted despite a
-      // lost acknowledgement. Never change transports after such an attempt.
-      if (richAttempt.attempts !== 1 || !shouldUseClassicFallback(richResult.failure)) {
+      // A prior ambiguous attempt may have been accepted despite a lost
+      // acknowledgement. Never change transports after such an attempt.
+      if (richAttempt.mayHaveArrived || !shouldUseClassicFallback(richResult.failure)) {
         return richResult;
       }
 
@@ -177,14 +184,26 @@ async function sendWithRetries(
 ): Promise<RetryOutcome> {
   let lastFailure: TelegramSendFailure | null = null;
   let attempts = 0;
+  let mayHaveArrived = false;
 
   for (let attempt = 0; attempt < RETRY_DELAYS_MS.length; attempt++) {
+    // A flood wait longer than the budget ends the attempt here; the retry
+    // worker sends the mail once Telegram allows it.
+    const backoffMs = attempt === 0 ? 0 : (RETRY_DELAYS_MS[attempt - 1] ?? 1000);
+    if (!(await waitBudget.wait(backoffMs))) break;
+    // A 429 is the one retried failure that says the message was not accepted.
+    if (lastFailure && lastFailure.code !== 429) mayHaveArrived = true;
     attempts = attempt + 1;
     try {
       const msg = await withTimeout(send(), TELEGRAM_API_TIMEOUT_MS, timeoutMessage);
-      return { result: { ok: true, telegramMessageId: msg.message_id }, attempts };
+      return {
+        result: { ok: true, telegramMessageId: msg.message_id },
+        attempts,
+        mayHaveArrived,
+      };
     } catch (err: unknown) {
       lastFailure = describeSendError(err);
+      waitBudget.noteFailure(lastFailure);
       getLogger().warn(
         safeFailureLogFields(method, attempt + 1, opts, lastFailure),
         `${method} failed`,
@@ -194,24 +213,15 @@ async function sendWithRetries(
       // same request. Unstructured failures retain the historical retries.
       if (lastFailure.migrateToChatId !== null) break;
       if (lastFailure.code !== null && !lastFailure.transient) break;
-      if (attempt < RETRY_DELAYS_MS.length - 1) {
-        // A flood wait longer than the budget ends the attempt here; the retry
-        // worker sends the mail once Telegram allows it.
-        const waited = await waitBudget.wait(
-          floodWaitMs(lastFailure, RETRY_DELAYS_MS[attempt] ?? 1000),
-        );
-        if (!waited) break;
-      }
     }
   }
 
+  // Nothing was sent when an earlier send's flood limit outlasts the budget.
+  const failure = lastFailure ?? describeSendError(new Error("flood limit still in effect"));
   return {
-    result: {
-      ok: false,
-      error: lastFailure?.description ?? "unknown error",
-      failure: lastFailure ?? undefined,
-    },
+    result: { ok: false, error: failure.description, failure },
     attempts,
+    mayHaveArrived,
   };
 }
 
@@ -226,6 +236,10 @@ export async function sendTelegramPhotos<T extends PhotoItem>(
   let failure: TelegramSendFailure | undefined;
 
   for (let i = 0; i < opts.photos.length; i += MEDIA_GROUP_MAX) {
+    if (!(await waitBudget.wait(0))) {
+      failedPhotos.push(...opts.photos.slice(i));
+      break;
+    }
     const chunk = opts.photos.slice(i, i + MEDIA_GROUP_MAX);
 
     const other: PhotoSendParams = {};
@@ -243,7 +257,8 @@ export async function sendTelegramPhotos<T extends PhotoItem>(
         // after a timeout they may have arrived, and a repeat would duplicate
         // them. The first try consumed the streams, so they are opened again.
         const refusal = describeSendError(err);
-        if (refusal.code !== 429 || !(await waitBudget.wait(floodWaitMs(refusal, 1000)))) throw err;
+        waitBudget.noteFailure(refusal);
+        if (refusal.code !== 429 || !(await waitBudget.wait(0))) throw err;
         log.warn(
           {
             method,
@@ -258,6 +273,7 @@ export async function sendTelegramPhotos<T extends PhotoItem>(
     } catch (err: unknown) {
       const chunkFailure = describeSendError(err);
       failure ??= chunkFailure;
+      waitBudget.noteFailure(chunkFailure);
       recordTelegramSendFailure(chunkFailure.description);
       log.error(
         {
@@ -282,9 +298,12 @@ export async function sendTelegramPhotos<T extends PhotoItem>(
     }
   }
 
-  // `failure` is only ever set in the catch that also pushes to
-  // failedPhotos, so no extra guard is needed here.
-  return { ok: failedPhotos.length === 0, failedPhotos, failure };
+  return {
+    ok: failedPhotos.length === 0,
+    failedPhotos,
+    failure,
+    blocked: waitBudget.blocked,
+  };
 }
 
 interface PhotoSendParams {
@@ -329,11 +348,16 @@ async function sendPhotoChunk(
       );
     }
   } finally {
-    // Release temp files. Idempotent with the stream's own close/error
-    // cleanup; covers the case the stream was never consumed (open failed
-    // mid-batch, or the send threw before reading).
+    // Release temp files and close plain ones. Idempotent with the stream's
+    // own close/error cleanup; covers the case the stream was never consumed
+    // (open failed mid-batch, or the send threw before reading).
     for (const s of streams) {
-      await s.dispose?.().catch(() => {});
+      if (s.dispose) await s.dispose().catch(() => {});
+      else {
+        // The file may still fail to open, and nobody else may be listening.
+        s.stream.on("error", () => {});
+        s.stream.destroy();
+      }
     }
   }
 }

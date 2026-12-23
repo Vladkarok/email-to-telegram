@@ -1,4 +1,5 @@
-import { createReadStream, createWriteStream } from "fs";
+import { once } from "events";
+import { createReadStream, createWriteStream, type ReadStream } from "fs";
 import {
   mkdtemp,
   readFile,
@@ -24,6 +25,7 @@ import {
 } from "../security/encryption.js";
 
 const STORAGE_FILE_MAGIC = Buffer.from("ETG1", "ascii");
+const PENDING_META_SUFFIX = ".pending.json";
 
 export interface PendingRawEmailMeta {
   rawEmailPath: string;
@@ -35,6 +37,12 @@ export interface PendingRawEmailMeta {
   rawEmailKekKeyId?: string | null;
   correlationId?: string;
   createdAt: string;
+  /**
+   * The alias and its owner (a decimal string) the mail was accepted for.
+   * Records written up to v1.19.0 have neither.
+   */
+  aliasId?: string;
+  ownerId?: string;
   /**
    * Set when a discard deleted nothing because the `.eml` unlink failed: the
    * mail was already rejected, so recovery only retries the discard and never
@@ -49,7 +57,7 @@ export interface PendingRawEmailMeta {
 }
 
 function pendingRawEmailMetaPath(rawEmailPath: string): string {
-  return `${rawEmailPath}.pending.json`;
+  return `${rawEmailPath}${PENDING_META_SUFFIX}`;
 }
 
 function storageBackfillMetaPath(filePath: string): string {
@@ -61,6 +69,16 @@ async function replaceFileAtomically(filePath: string, contents: Buffer | string
   await mkdir(dirname(filePath), { recursive: true });
   await writeFile(tempPath, contents);
   await rename(tempPath, filePath);
+}
+
+/**
+ * A read stream whose file is open. Until then the open can still fail, and
+ * the error would go unhandled if the stream was destroyed or nobody listened.
+ */
+async function openReadStream(filePath: string): Promise<ReadStream> {
+  const stream = createReadStream(filePath);
+  await once(stream, "open");
+  return stream;
 }
 
 /**
@@ -81,16 +99,16 @@ export async function openAttachmentStream(attachment: {
   const encryptionMode = parseStorageEncryptionMode(attachment.encryptionMode, "attachment");
   if (encryptionMode === "none") {
     const { size } = await stat(attachment.storagePath);
-    const stream = createReadStream(attachment.storagePath);
-    return { stream, size };
+    return { stream: await openReadStream(attachment.storagePath), size };
   }
 
   const tempDir = await mkdtemp(join(tmpdir(), "email-to-telegram-attachment-"));
   const tempPath = join(tempDir, "download.bin");
-  const source = createReadStream(attachment.storagePath);
+  let source: ReadStream | undefined;
   let size: number;
-  let stream: ReturnType<typeof createReadStream>;
+  let stream: ReadStream;
   try {
+    source = await openReadStream(attachment.storagePath);
     const decryptedStream = await decryptStreamFromStorage(
       source,
       {
@@ -102,11 +120,11 @@ export async function openAttachmentStream(attachment: {
     );
     await pipeline(decryptedStream, createWriteStream(tempPath, { mode: 0o600 }));
     size = attachment.sizeBytes ?? (await stat(tempPath)).size;
-    stream = createReadStream(tempPath);
+    stream = await openReadStream(tempPath);
   } catch (err: unknown) {
     // No caller gets a dispose() for a failed open, so the temp dir (and any
     // partial plaintext in it) has to go here. The original error is rethrown.
-    source.destroy();
+    source?.destroy();
     await deleteDir(tempDir).catch(() => {});
     throw err;
   }
@@ -218,7 +236,7 @@ export async function writePendingRawEmailMeta(
   rawEmailPath: string,
   data: Omit<PendingRawEmailMeta, "rawEmailPath" | "createdAt">,
 ): Promise<void> {
-  await overwritePendingRawEmailMeta({
+  await storePendingRawEmailMeta({
     rawEmailPath,
     localPart: data.localPart,
     recipientDomain: data.recipientDomain ?? null,
@@ -227,11 +245,31 @@ export async function writePendingRawEmailMeta(
     rawEmailWrappedDek: data.rawEmailWrappedDek,
     rawEmailKekKeyId: data.rawEmailKekKeyId,
     correlationId: data.correlationId,
+    aliasId: data.aliasId,
+    ownerId: data.ownerId,
     createdAt: new Date().toISOString(),
   });
 }
 
-export async function overwritePendingRawEmailMeta(data: PendingRawEmailMeta): Promise<void> {
+/**
+ * Rewrites the metadata of a mail that is still pending. Resolves false, with
+ * the metadata gone, when the `.eml` is gone. A discard, which may run in
+ * another process, deletes the `.eml` before the metadata, so checking the
+ * `.eml` after the write is what keeps discarded metadata from coming back.
+ */
+export async function overwritePendingRawEmailMeta(data: PendingRawEmailMeta): Promise<boolean> {
+  await storePendingRawEmailMeta(data);
+  try {
+    await stat(data.rawEmailPath);
+    return true;
+  } catch (err: unknown) {
+    if (!isMissingFileError(err)) throw err;
+    await deletePendingRawEmailMeta(data.rawEmailPath);
+    return false;
+  }
+}
+
+async function storePendingRawEmailMeta(data: PendingRawEmailMeta): Promise<void> {
   const metaPath = pendingRawEmailMetaPath(data.rawEmailPath);
   await replaceFileAtomically(
     metaPath,
@@ -244,6 +282,8 @@ export async function overwritePendingRawEmailMeta(data: PendingRawEmailMeta): P
       rawEmailWrappedDek: data.rawEmailWrappedDek,
       rawEmailKekKeyId: data.rawEmailKekKeyId,
       correlationId: data.correlationId,
+      aliasId: data.aliasId,
+      ownerId: data.ownerId,
       createdAt: data.createdAt,
       ...(data.discardOnly === true ? { discardOnly: true } : {}),
       ...(data.crashCount ? { crashCount: data.crashCount } : {}),
@@ -253,8 +293,8 @@ export async function overwritePendingRawEmailMeta(data: PendingRawEmailMeta): P
 
 /**
  * Stores `crashCount` in the metadata as it is on disk now, so a concurrent
- * key rotation is not undone. Resolves false when the metadata is gone (its
- * live request finished) and never brings it back.
+ * key rotation is not undone. Resolves false when the mail was discarded
+ * meanwhile and never brings its metadata back.
  */
 export async function setPendingRawEmailCrashCount(
   rawEmailPath: string,
@@ -268,8 +308,7 @@ export async function setPendingRawEmailCrashCount(
     throw err;
   }
   const meta = JSON.parse(raw) as PendingRawEmailMeta;
-  await overwritePendingRawEmailMeta({ ...meta, crashCount });
-  return true;
+  return overwritePendingRawEmailMeta({ ...meta, crashCount });
 }
 
 export async function deletePendingRawEmailMeta(rawEmailPath: string): Promise<void> {
@@ -277,13 +316,26 @@ export async function deletePendingRawEmailMeta(rawEmailPath: string): Promise<v
 }
 
 export async function listPendingRawEmails(rawEmailDir: string): Promise<PendingRawEmailMeta[]> {
-  const pending: PendingRawEmailMeta[] = [];
+  const { pending } = await scanPendingRawEmails(rawEmailDir);
+  return pending.map(({ meta }) => meta);
+}
+
+export interface PendingRawEmailScan {
+  /** `emlPath` is the file the metadata lies next to, whatever path it names. */
+  pending: Array<{ metaPath: string; emlPath: string; meta: PendingRawEmailMeta }>;
+  /** Metadata files that exist but could not be read or parsed. */
+  unreadable: string[];
+}
+
+export async function scanPendingRawEmails(rawEmailDir: string): Promise<PendingRawEmailScan> {
+  const pending: PendingRawEmailScan["pending"] = [];
+  const unreadable: string[] = [];
   let dateDirs;
   try {
     dateDirs = await readdir(rawEmailDir, { withFileTypes: true });
   } catch (err: unknown) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-      return pending;
+      return { pending, unreadable };
     }
     throw err;
   }
@@ -302,19 +354,24 @@ export async function listPendingRawEmails(rawEmailDir: string): Promise<Pending
       throw err;
     }
     for (const file of files) {
-      if (!file.isFile() || !file.name.endsWith(".eml.pending.json")) continue;
+      if (!file.isFile() || !file.name.endsWith(`.eml${PENDING_META_SUFFIX}`)) continue;
 
       const metaPath = join(dirPath, file.name);
       try {
         const raw = await readFile(metaPath, "utf-8");
-        pending.push(JSON.parse(raw) as PendingRawEmailMeta);
+        pending.push({
+          metaPath,
+          emlPath: metaPath.slice(0, -PENDING_META_SUFFIX.length),
+          meta: JSON.parse(raw) as PendingRawEmailMeta,
+        });
       } catch (err: unknown) {
+        if (!isMissingFileError(err)) unreadable.push(metaPath);
         getLogger().error({ err, metaPath }, "failed to read pending raw email metadata");
       }
     }
   }
 
-  return pending;
+  return { pending, unreadable };
 }
 
 export async function readRawEmail(
@@ -399,7 +456,7 @@ async function markPendingRawEmailDiscardOnly(rawEmailPath: string): Promise<voi
   const metaPath = pendingRawEmailMetaPath(rawEmailPath);
   const meta = JSON.parse(await readFile(metaPath, "utf-8")) as PendingRawEmailMeta;
   if (meta.discardOnly === true) return;
-  await replaceFileAtomically(metaPath, JSON.stringify({ ...meta, discardOnly: true }));
+  await overwritePendingRawEmailMeta({ ...meta, discardOnly: true });
 }
 
 /** Delete a directory tree, ignoring ENOENT. */

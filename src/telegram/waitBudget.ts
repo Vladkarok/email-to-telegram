@@ -17,19 +17,50 @@ export const ATTEMPT_WAIT_BUDGET_MS = 20_000;
  */
 export const RETRY_TEXT_WAIT_BUDGET_MS = 3_000;
 
+/** The wait after a 429 that names none, or a shorter one. */
+const MIN_FLOOD_WAIT_MS = 1_000;
+
 export class WaitBudget {
   private remainingMs: number;
+  /** When Telegram accepts the next send again, on the `performance.now()` clock. */
+  private readonly flood: { endsAt: number };
 
-  constructor(totalMs: number = ATTEMPT_WAIT_BUDGET_MS) {
+  /** `sharedWith`: another budget of the same attempt, for which the same flood limit holds. */
+  constructor(totalMs: number = ATTEMPT_WAIT_BUDGET_MS, sharedWith?: WaitBudget) {
     this.remainingMs = totalMs;
+    this.flood = sharedWith?.flood ?? { endsAt: 0 };
   }
 
-  /** Waits and resolves true, or resolves false at once when the budget is too small. */
+  /** Call for every failed send that another one may follow: a 429 holds that one back. */
+  noteFailure(failure: TelegramSendFailure): void {
+    if (failure.code !== 429) return;
+    const endsAt = performance.now() + floodWaitMs(failure, MIN_FLOOD_WAIT_MS);
+    this.flood.endsAt = Math.max(this.flood.endsAt, endsAt);
+  }
+
+  /** True while the budget cannot cover the rest of a flood limit. */
+  get blocked(): boolean {
+    return this.floodRemainingMs() > this.remainingMs;
+  }
+
+  /**
+   * Waits `ms`, or longer until a flood limit ends, and resolves true.
+   * Resolves false at once when the budget is too small.
+   */
   async wait(ms: number): Promise<boolean> {
-    if (ms > this.remainingMs) return false;
-    this.remainingMs -= ms;
-    await new Promise((resolve) => setTimeout(resolve, ms));
+    const waitMs = Math.max(ms, this.floodRemainingMs());
+    if (waitMs > this.remainingMs) return false;
+    if (waitMs <= 0) return true;
+    this.remainingMs -= waitMs;
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+    // A timer can fire a fraction of a millisecond early; that rest is not a wait.
+    this.flood.endsAt = 0;
     return true;
+  }
+
+  /** In whole milliseconds, as a timer takes them. */
+  private floodRemainingMs(): number {
+    return Math.max(0, Math.round(this.flood.endsAt - performance.now()));
   }
 }
 

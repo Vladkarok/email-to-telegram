@@ -1,13 +1,23 @@
 import { createHash } from "crypto";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { readFileSync } from "fs";
 import { join } from "path";
+import { escapeHtml, escapeHtmlAttribute } from "../../../src/utils/html.js";
 import {
   parseEmail,
   sanitizeAttachmentContentType,
   sanitizeAttachmentFilename,
 } from "../../../src/email/parser.js";
 import { renderEmail } from "../../../src/email/renderer.js";
+
+vi.mock("../../../src/utils/html.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../../src/utils/html.js")>();
+  return {
+    ...original,
+    escapeHtml: vi.fn(original.escapeHtml),
+    escapeHtmlAttribute: vi.fn(original.escapeHtmlAttribute),
+  };
+});
 
 function fixture(name: string) {
   return readFileSync(join(import.meta.dirname, "../../fixtures", name));
@@ -377,6 +387,22 @@ describe("mail with both HTML and text parts", () => {
       const text = renderEmail(email, mode, "alerts@example.com", []);
       expect(text).toMatch(/Intro\s+Hello$/);
     }
+  });
+
+  it("builds no message markup while it parses", async () => {
+    const html =
+      "<h1>News</h1><p>See https://example.com <code>a</code></p><ul><li>One</ul>" +
+      '<a href="https://example.com/a"><p>One</p><p>Two</p></a><img alt="Chart">' +
+      "<table><tr><th>A<th>B<tr><td>1<td>2</table><blockquote><table><tr><td>x</table></blockquote>";
+    const blank = '<a href="https://example.com/a"><p> </p></a>';
+    for (const mock of [escapeHtml, escapeHtmlAttribute]) vi.mocked(mock).mockClear();
+    const mixed = await multipart("mixed", ["text/html", html], ["text/plain", FOOTER]);
+    await multipart("mixed", ["text/html", html.replace("<img", "<b")]);
+    const empty = await multipart("mixed", ["text/html", blank]);
+    expect(escapeHtml).not.toHaveBeenCalled();
+    expect(escapeHtmlAttribute).not.toHaveBeenCalled();
+    expect(mixed.textBody).toContain("Two [https://example.com/a]");
+    expect(empty.bodySha256).toBeNull();
   });
 
   describe("body hash", () => {
