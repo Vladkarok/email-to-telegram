@@ -178,7 +178,9 @@ export async function sendDuePhotos(
     if (!isBotHealthy()) return;
     if (pipelineTracker.isActive(dueLog.id)) continue;
     try {
-      const claimed = await claimDuePhotos(db, dueLog, new Date(Date.now() + PHOTO_PHASE_MAX_MS));
+      const now = new Date();
+      const nextDueAt = new Date(now.getTime() + PHOTO_PHASE_MAX_MS);
+      const claimed = await claimDuePhotos(db, dueLog.id, now, nextDueAt);
       if (!claimed) continue;
       const failure = await pipelineTracker.runFor(dueLog.id, () =>
         sendOwedPhotos(db, api, dueLog, settings),

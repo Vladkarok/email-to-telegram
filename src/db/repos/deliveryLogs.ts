@@ -206,7 +206,6 @@ export async function setPendingPhotos(
 
 export type LogWithDuePhotos = Pick<DeliveryLog, "id" | "emailAddressId"> & {
   pendingPhotoIds: string[];
-  photosDueAt: Date;
 };
 
 /** Delivered logs whose photos are due, the longest waiting first. */
@@ -216,7 +215,6 @@ export async function findLogsWithDuePhotos(db: Db, now: Date): Promise<LogWithD
       id: deliveryLogs.id,
       emailAddressId: deliveryLogs.emailAddressId,
       pendingPhotoIds: deliveryLogs.pendingPhotoIds,
-      photosDueAt: deliveryLogs.photosDueAt,
     })
     .from(deliveryLogs)
     .where(
@@ -226,20 +224,17 @@ export async function findLogsWithDuePhotos(db: Db, now: Date): Promise<LogWithD
       ),
     )
     .orderBy(asc(deliveryLogs.photosDueAt));
-  return rows.flatMap((row) =>
-    row.photosDueAt
-      ? [{ ...row, pendingPhotoIds: row.pendingPhotoIds ?? [], photosDueAt: row.photosDueAt }]
-      : [],
-  );
+  return rows.map((row) => ({ ...row, pendingPhotoIds: row.pendingPhotoIds ?? [] }));
 }
 
 /**
  * Takes a log's due photos by moving their due time to `nextDueAt`; false when
- * they were sent, taken or rescheduled since the selection.
+ * they are no longer due: sent, taken or rescheduled since the selection.
  */
 export async function claimDuePhotos(
   db: Db,
-  log: Pick<LogWithDuePhotos, "id" | "photosDueAt">,
+  id: string,
+  now: Date,
   nextDueAt: Date,
 ): Promise<boolean> {
   const result = await db
@@ -247,9 +242,9 @@ export async function claimDuePhotos(
     .set({ photosDueAt: nextDueAt })
     .where(
       and(
-        eq(deliveryLogs.id, log.id),
+        eq(deliveryLogs.id, id),
         eq(deliveryLogs.finalStatus, "delivered" satisfies FinalDeliveryStatus),
-        eq(deliveryLogs.photosDueAt, log.photosDueAt),
+        lte(deliveryLogs.photosDueAt, now),
       ),
     );
   return (result.rowCount ?? 0) > 0;
