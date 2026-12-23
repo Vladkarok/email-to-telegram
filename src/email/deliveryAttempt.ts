@@ -381,6 +381,7 @@ export async function runDeliveryAttempt(
     deliveryLogId: deliveryLog.id,
     route,
     replyToMessageId: result.telegramMessageId,
+    privacyMode: input.privacyMode,
   });
   return "delivered";
 }

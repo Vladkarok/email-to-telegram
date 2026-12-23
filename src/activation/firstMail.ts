@@ -91,9 +91,9 @@ export async function firstMailOpenCallback(ctx: CallbackQueryContext<Context>):
  * The sender as the chat may see it: an alias in privacy mode shows no more
  * than the domain, as its mail alert does.
  */
-function shownSender(alias: Pick<EmailAddress, "privacyModeEnabled">, sender: string): string {
+function shownSender(privacyMode: boolean, sender: string): string {
   const at = sender.lastIndexOf("@");
-  return alias.privacyModeEnabled && at >= 0 ? `…${sender.slice(at)}` : sender;
+  return privacyMode && at >= 0 ? `…${sender.slice(at)}` : sender;
 }
 
 /**
@@ -110,16 +110,19 @@ export async function offerFirstMailSender(
     deliveryLogId: string;
     route: Pick<DeliveryRoute, "chatId" | "threadId">;
     replyToMessageId?: number;
+    /** Whether the mail itself went out as a privacy alert. */
+    privacyMode: boolean;
   },
 ): Promise<void> {
   try {
     const offer = await findFirstMailOffer(db, input.deliveryLogId);
     if (!offer) return;
     const alias = await findAliasById(db, offer.aliasId);
-    if (!alias) return;
+    // Moved since the mail went out: this chat learns no more about its senders.
+    if (alias?.chatId !== input.route.chatId) return;
     const owner = await findUserById(db, alias.createdBy);
     const messages = getMessages(normalizeLocale(owner?.locale) ?? DEFAULT_LOCALE);
-    const sender = shownSender(alias, offer.sender);
+    const sender = shownSender(input.privacyMode || alias.privacyModeEnabled, offer.sender);
     await api.sendMessage(
       input.route.chatId.toString(),
       messages.firstMail.offer(escapeHtml(alias.fullAddress), escapeHtml(sender)),
@@ -226,7 +229,7 @@ export async function firstMailAllowCallback(ctx: CallbackQueryContext<Context>)
     .editMessageText(
       messages.senderIntent.appSaved(
         escapeHtml(alias.fullAddress),
-        escapeHtml(shownSender(alias, rule.normalized)),
+        escapeHtml(shownSender(alias.privacyModeEnabled, rule.normalized)),
         where,
       ),
       {
