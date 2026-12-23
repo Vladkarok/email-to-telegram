@@ -4,8 +4,13 @@
  * delivered with an offer to allow its sender, and the alias rejects again.
  */
 import type { CallbackQueryContext, Context } from "grammy";
+import pino from "pino";
 import { describe, expect, it } from "vitest";
-import { firstMailAllowCallback, firstMailOpenCallback } from "../../src/activation/firstMail.js";
+import {
+  firstMailAllowCallback,
+  firstMailOpenCallback,
+  offerFirstMailSender,
+} from "../../src/activation/firstMail.js";
 import { addAllowRuleForOwner } from "../../src/aliases/allowRules.js";
 import { pauseAlias, resumeAlias } from "../../src/aliases/settings.js";
 import { getMessages } from "../../src/i18n/index.js";
@@ -306,6 +311,33 @@ describe.skipIf(!hasTestDatabase)(
 
       expect(ctx.editMessageText).not.toHaveBeenCalled();
       expect(await rules()).toEqual([]);
+    });
+
+    it("makes no offer in a chat the alias left while the mail was on its way", async () => {
+      await tap(firstMailOpenCallback, await seedBareAlias());
+      expect(await send(ALLOWED_SENDER)).toBe(202);
+      const [log] = await h.deliveryLogs();
+      const input = {
+        log: pino({ level: "silent" }),
+        deliveryLogId: log.id,
+        route: { chatId: OWNER, threadId: null },
+        privacyMode: true,
+      };
+      h.telegram.reset();
+      await h.query("update delivery_logs set first_mail_sender = 'someone@gmail.com'");
+      // Privacy mode went off after the mail: its offer still hides the address.
+      await offerFirstMailSender(getDb(), h.telegram.api, input);
+      expect(offers().map((offer) => offer.text)).toEqual([
+        en.firstMail.offer(ALIAS_ADDRESS, "…@gmail.com"),
+      ]);
+
+      h.telegram.reset();
+      await h.query(
+        "insert into chats (id, title, type) values (-1001700000055, 'New', 'supergroup')",
+      );
+      await h.query("update email_addresses set chat_id = -1001700000055");
+      await offerFirstMailSender(getDb(), h.telegram.api, input);
+      expect(h.telegram.calls).toEqual([]);
     });
 
     it("waits for a move under way before it opens the window", async () => {
