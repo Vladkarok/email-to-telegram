@@ -1,6 +1,6 @@
 import type { CommandContext, Context } from "grammy";
 import { getConfig } from "../../config.js";
-import { bounceAwaitsResend } from "../../db/repos/aliasActivation.js";
+import { bounceAwaitsResend, isFirstMailWindowOpen } from "../../db/repos/aliasActivation.js";
 import { higherLimitsContactLine } from "../../billing/selfServe.js";
 import { getDb } from "../../db/client.js";
 import type { EmailAddress } from "../../db/schema.js";
@@ -63,7 +63,8 @@ export async function allowHandler(ctx: CommandContext<Context>): Promise<void> 
   if (subcommand === "list") {
     const rules = await listAllowRules(db, alias.id);
     if (rules.length === 0) {
-      await ctx.reply(messages.allowCommand.listEmpty(escapeHtml(alias.fullAddress)), {
+      const waiting = alias.status === "active" && (await isFirstMailWindowOpen(db, alias.id));
+      await ctx.reply(messages.allowCommand.listEmpty(escapeHtml(alias.fullAddress), waiting), {
         parse_mode: "HTML",
       });
       return;

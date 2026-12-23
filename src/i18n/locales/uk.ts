@@ -105,7 +105,7 @@ ${billingSection}
 
 ${safetyNotes}
 
-💡 Після створення аліаса додайте хоча б одне allow rule, інакше вся пошта відхилятиметься.`,
+💡 Після створення аліаса дозвольте відправника. Без allow rule він прийме щонайбільше перший лист.`,
   },
   renderGuidance: {
     plaintextGuidance:
@@ -188,7 +188,7 @@ ${safetyNotes}
   },
   senderIntent: {
     question: (fullAddress: string) =>
-      `📧 <code>${fullAddress}</code>\n\nНа цю адресу доходять листи лише від дозволених відправників. Хто писатиме на неї?`,
+      `📧 <code>${fullAddress}</code>\n\nХто писатиме на цю адресу? Коли ви вкажете відправника, усю іншу пошту буде відхилено.`,
     ownButton: "✉️ Моя власна адреса",
     gmailButton: "↪️ Пересилання з Gmail",
     appButton: "🌐 Сервіс або застосунок",
@@ -247,6 +247,7 @@ ${safetyNotes}
     statusDeleted: "видалений",
     allowRulesHeader: "<b>Allow rules:</b>",
     allowRulesEmpty: "⚠️ Немає — уся пошта відхиляється",
+    allowRulesWaiting: "⏳ Ще немає — чекаю на перший лист",
     detailLines: (params: {
       label: string | null;
       address: string;
@@ -324,8 +325,8 @@ ${safetyNotes}
   allowRulesMenu: {
     addRuleButton: "➕ Додати правило",
     backButton: "⬅️ Назад",
-    headerEmpty: (address: string) =>
-      `📋 <b>${address}</b> — Allow Rules\n\n⚠️ Немає правил — уся пошта відхиляється.\n\nДодайте домен або email з поля From листів, на які чекаєте. Пересилаєте з Gmail? Спершу дозвольте google.com, щоб дійшов код підтвердження.`,
+    headerEmpty: (address: string, waiting: boolean) =>
+      `📋 <b>${address}</b> — Allow Rules\n\n${waiting ? "⏳ Правил ще немає — чекаю на перший лист." : "⚠️ Немає правил — уся пошта відхиляється."}\n\nДодайте домен або email з поля From листів, на які чекаєте. Пересилаєте з Gmail? Спершу дозвольте google.com, щоб дійшов код підтвердження.`,
     headerWithRules: (address: string, count: number) =>
       `📋 <b>${address}</b> — правил: ${count}\n\nНатисніть ❌, щоб видалити правило.`,
   },
@@ -406,8 +407,8 @@ ${safetyNotes}
   /allow add alerts-ab12cd user@example.com
   /allow list alerts-ab12cd`,
     aliasNotFound: (alias: string) => `❌ Аліас <code>${alias}</code> не знайдено.`,
-    listEmpty: (alias: string) =>
-      `📋 Для <code>${alias}</code> немає allow rules.\n\nЗараз уся пошта відхиляється.`,
+    listEmpty: (alias: string, waiting: boolean) =>
+      `📋 Для <code>${alias}</code> немає allow rules.\n\n${waiting ? "Аліас чекає на перший лист." : "Зараз уся пошта відхиляється."}`,
     listHeader: (alias: string, lines: string) =>
       `📋 Allow rules для <code>${alias}</code>:\n\n${lines}`,
     removed: (alias: string, value: string) =>

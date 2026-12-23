@@ -25,8 +25,8 @@ import {
 import { replyForAllowRuleLimitFailure } from "./commands/allow.js";
 
 /**
- * "Who will send to this address?", one tap from the alias-created message. A new alias
- * rejects all mail until it has an allow rule; each answer asks for the one
+ * "Who will send to this address?", one tap from the alias-created message. An alias
+ * without an allow rule accepts at most its first mail; each answer asks for the one
  * value it needs and saves the rules, so the user leaves with a working
  * address and, for an own or Gmail address, a test they can send right away.
  */

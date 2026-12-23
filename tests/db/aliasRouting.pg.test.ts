@@ -14,6 +14,7 @@ import {
   setAliasTopicWithCas,
   softDeleteAliasWithCas,
 } from "../../src/db/repos/aliasRouting.js";
+import { isFirstMailWindowOpen, openFirstMailWindow } from "../../src/db/repos/aliasActivation.js";
 import {
   createPgTestDatabase,
   hasTestDatabase,
@@ -154,6 +155,15 @@ describe.skipIf(!hasTestDatabase)("aliasRouting version-CAS (postgres)", () => {
       routingVersion: 0,
       status: "active",
     });
+  });
+
+  it("ends the wait for a first mail on a move", async () => {
+    const alias = { id: aliasId, chatId: CHAT_A, routingVersion: 0 };
+    expect(await openFirstMailWindow(testDb.db, alias)).toBe(true);
+
+    expect((await moveAliasWithCas(testDb.db, moveParams(0, CHAT_B))).ok).toBe(true);
+
+    expect(await isFirstMailWindowOpen(testDb.db, aliasId)).toBe(false);
   });
 
   it("rolls back the routing update when the audit insert fails", async () => {

@@ -12,6 +12,11 @@ vi.mock("../../../../src/db/repos/allowRules.js", () => ({
   listAllowRules: (...args: unknown[]): unknown => mockListAllowRules(...args),
 }));
 
+const mockWindowOpen = vi.fn().mockResolvedValue(false);
+vi.mock("../../../../src/db/repos/aliasActivation.js", () => ({
+  isFirstMailWindowOpen: (...args: unknown[]): unknown => mockWindowOpen(...args),
+}));
+
 const { sendAllowRulesMenu, editAllowRulesMenu } =
   await import("../../../../src/telegram/menu/allowRulesMenu.js");
 
@@ -39,6 +44,17 @@ describe("sendAllowRulesMenu", () => {
     expect(ctx.reply).toHaveBeenCalledOnce();
     const [text] = (ctx.reply as ReturnType<typeof vi.fn>).mock.calls[0] as [string];
     expect(text).toMatch(/all mail is rejected/i);
+  });
+
+  it("says the alias waits for its first mail while it does", async () => {
+    mockFindAliasById.mockResolvedValue(fakeAlias);
+    mockListAllowRules.mockResolvedValue([]);
+    mockWindowOpen.mockResolvedValueOnce(true);
+    const ctx = createMockCtx({ chatType: "private" });
+    await sendAllowRulesMenu(ctx, fakeDb, fakeAlias.id);
+    const [text] = (ctx.reply as ReturnType<typeof vi.fn>).mock.calls[0] as [string];
+    expect(text).toContain("waiting for the first mail");
+    expect(text).not.toMatch(/rejected/i);
   });
 
   it("sends rule list when rules exist", async () => {

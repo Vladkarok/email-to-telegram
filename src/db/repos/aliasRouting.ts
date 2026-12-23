@@ -26,6 +26,7 @@ import {
   type NewAliasMoveEvent,
 } from "../schema.js";
 import type * as schema from "../schema.js";
+import { closeFirstMailWindow } from "./aliasActivation.js";
 import { buildAliasTombstoneSet } from "./aliases.js";
 
 type Db = NodePgDatabase<typeof schema>;
@@ -104,7 +105,8 @@ export interface MoveAliasParams {
 /**
  * Moves an alias to another chat: re-points the chat, CLEARS the thread
  * (forum targets land in General — thread ids are chat-local), bumps
- * `routing_version`, and writes the audit event in the same transaction.
+ * `routing_version`, and writes the audit event in the same transaction. A
+ * wait for a first mail ends: it was for the chat the alias leaves.
  */
 export async function moveAliasWithCas(
   db: Db,
@@ -138,6 +140,7 @@ export async function moveAliasWithCas(
 
     if (!alias) return { ok: false, reason: "version_conflict" };
 
+    await closeFirstMailWindow(tx, params.aliasId);
     await insertAliasMoveEvent(tx, {
       operationId: params.operationId ?? randomUUID(),
       aliasId: params.aliasId,

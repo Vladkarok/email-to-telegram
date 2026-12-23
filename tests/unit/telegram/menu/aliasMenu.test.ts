@@ -26,6 +26,11 @@ vi.mock("../../../../src/telegram/authorization.js", () => ({
   canManageAlias: (...args: unknown[]): unknown => mockCanManageAlias(...args),
 }));
 
+const mockWindowOpen = vi.fn().mockResolvedValue(false);
+vi.mock("../../../../src/db/repos/aliasActivation.js", () => ({
+  isFirstMailWindowOpen: (...args: unknown[]): unknown => mockWindowOpen(...args),
+}));
+
 const { editAliasListMenu, editAliasDetailMenu, sendAliasDetailMenu, editAliasDeleteConfirmMenu } =
   await import("../../../../src/telegram/menu/aliasMenu.js");
 

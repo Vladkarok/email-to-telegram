@@ -96,7 +96,7 @@ ${billingSection}
 
 ${safetyNotes}
 
-💡 After creating an alias, add at least one allow rule — otherwise all mail is rejected.`,
+💡 After creating an alias, allow a sender. Without an allow rule it accepts its first mail at most.`,
   },
   renderGuidance: {
     plaintextGuidance:
@@ -177,7 +177,7 @@ ${safetyNotes}
   },
   senderIntent: {
     question: (fullAddress: string) =>
-      `📧 <code>${fullAddress}</code>\n\nOnly senders you allow can reach it. Who will send to it?`,
+      `📧 <code>${fullAddress}</code>\n\nWho will send to it? Once you name a sender, all other mail is rejected.`,
     ownButton: "✉️ My own address",
     gmailButton: "↪️ Gmail forwarding",
     appButton: "🌐 A service or app",
@@ -236,6 +236,7 @@ ${safetyNotes}
     statusDeleted: "deleted",
     allowRulesHeader: "<b>Allow rules:</b>",
     allowRulesEmpty: "⚠️ None — all mail rejected",
+    allowRulesWaiting: "⏳ None yet — waiting for the first mail",
     detailLines: (params: {
       label: string | null;
       address: string;
@@ -316,8 +317,8 @@ ${safetyNotes}
   allowRulesMenu: {
     addRuleButton: "➕ Add Rule",
     backButton: "⬅️ Back",
-    headerEmpty: (address: string) =>
-      `📋 <b>${address}</b> — Allow Rules\n\n⚠️ No rules — all mail is rejected.\n\nAdd the domain or email from the From line of the mail you expect. Forwarding from Gmail? Allow google.com first for the confirmation code.`,
+    headerEmpty: (address: string, waiting: boolean) =>
+      `📋 <b>${address}</b> — Allow Rules\n\n${waiting ? "⏳ No rules yet — waiting for the first mail." : "⚠️ No rules — all mail is rejected."}\n\nAdd the domain or email from the From line of the mail you expect. Forwarding from Gmail? Allow google.com first for the confirmation code.`,
     headerWithRules: (address: string, count: number) =>
       `📋 <b>${address}</b> — ${count} ${count === 1 ? "allow rule" : "allow rules"}\n\nTap ❌ to remove a rule.`,
   },
@@ -398,8 +399,8 @@ Examples:
   /allow add alerts-ab12cd user@example.com
   /allow list alerts-ab12cd`,
     aliasNotFound: (alias: string) => `❌ Alias <code>${alias}</code> not found.`,
-    listEmpty: (alias: string) =>
-      `📋 No allow rules for <code>${alias}</code>.\n\nAll mail is currently rejected.`,
+    listEmpty: (alias: string, waiting: boolean) =>
+      `📋 No allow rules for <code>${alias}</code>.\n\n${waiting ? "The alias is waiting for its first mail." : "All mail is currently rejected."}`,
     listHeader: (alias: string, lines: string) =>
       `📋 Allow rules for <code>${alias}</code>:\n\n${lines}`,
     removed: (alias: string, value: string) =>

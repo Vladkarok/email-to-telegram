@@ -164,7 +164,8 @@ ask support about higher limits.
 
 ## 5. Receiving unwanted mail / want to restrict senders
 
-New aliases reject all mail by default, and each allow rule **expands** who can
+A new alias accepts one mail from any verified sender in its first 15 minutes.
+After that only allowed senders get in, and each allow rule **expands** who can
 send to the alias. To stop unwanted mail from a previously allowed sender or
 domain, inspect your rules and remove the overly broad one:
 

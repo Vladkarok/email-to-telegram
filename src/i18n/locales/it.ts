@@ -99,7 +99,7 @@ ${billingSection}
 
 ${safetyNotes}
 
-💡 Dopo aver creato un alias, aggiungi almeno un'allow rule — altrimenti tutta la posta viene rifiutata.`,
+💡 Dopo aver creato un alias, autorizza un mittente. Senza allow rule accetta al massimo la sua prima email.`,
   },
   renderGuidance: {
     plaintextGuidance:
@@ -183,7 +183,7 @@ ${safetyNotes}
   },
   senderIntent: {
     question: (fullAddress: string) =>
-      `📧 <code>${fullAddress}</code>\n\nSolo i mittenti che autorizzi possono scriverci. Chi scriverà a questo indirizzo?`,
+      `📧 <code>${fullAddress}</code>\n\nChi scriverà a questo indirizzo? Quando indichi un mittente, ogni altra email viene rifiutata.`,
     ownButton: "✉️ Il mio indirizzo",
     gmailButton: "↪️ Inoltro da Gmail",
     appButton: "🌐 Un servizio o un'app",
@@ -242,6 +242,7 @@ ${safetyNotes}
     statusDeleted: "eliminato",
     allowRulesHeader: "<b>Allow rules:</b>",
     allowRulesEmpty: "⚠️ Nessuna — tutta la posta è rifiutata",
+    allowRulesWaiting: "⏳ Ancora nessuna — in attesa della prima email",
     detailLines: (params: {
       label: string | null;
       address: string;
@@ -319,8 +320,8 @@ ${safetyNotes}
   allowRulesMenu: {
     addRuleButton: "➕ Aggiungi regola",
     backButton: "⬅️ Indietro",
-    headerEmpty: (address: string) =>
-      `📋 <b>${address}</b> — Allow Rules\n\n⚠️ Nessuna regola — tutta la posta è rifiutata.\n\nAggiungi il dominio o l'email della riga From (Da) della posta che aspetti. Inoltri da Gmail? Autorizza prima google.com per il codice di conferma.`,
+    headerEmpty: (address: string, waiting: boolean) =>
+      `📋 <b>${address}</b> — Allow Rules\n\n${waiting ? "⏳ Ancora nessuna regola — in attesa della prima email." : "⚠️ Nessuna regola — tutta la posta è rifiutata."}\n\nAggiungi il dominio o l'email della riga From (Da) della posta che aspetti. Inoltri da Gmail? Autorizza prima google.com per il codice di conferma.`,
     headerWithRules: (address: string, count: number) =>
       `📋 <b>${address}</b> — ${count} allow rule\n\nTocca ❌ per rimuovere una regola.`,
   },
@@ -401,8 +402,8 @@ Esempi:
   /allow add alerts-ab12cd user@example.com
   /allow list alerts-ab12cd`,
     aliasNotFound: (alias: string) => `❌ Alias <code>${alias}</code> non trovato.`,
-    listEmpty: (alias: string) =>
-      `📋 Nessuna allow rule per <code>${alias}</code>.\n\nTutta la posta è attualmente rifiutata.`,
+    listEmpty: (alias: string, waiting: boolean) =>
+      `📋 Nessuna allow rule per <code>${alias}</code>.\n\n${waiting ? "L'alias aspetta la sua prima email." : "Tutta la posta è attualmente rifiutata."}`,
     listHeader: (alias: string, lines: string) =>
       `📋 Allow rules per <code>${alias}</code>:\n\n${lines}`,
     removed: (alias: string, value: string) =>

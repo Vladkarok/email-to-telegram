@@ -28,7 +28,8 @@ changes.
 - **A new alias waits for its first mail at once:** for 15 minutes it accepts one
   mail from any sender whose domain authenticates it, and offers to allow that
   sender under the mail. The button to wait 15 more minutes stays. Adding an
-  allow rule yourself ends the wait.
+  allow rule yourself, pausing the alias or moving it to another chat ends the
+  wait.
 
 ## [1.21.0] — 2026-12-23
 

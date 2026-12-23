@@ -256,7 +256,7 @@ const firstRunTotal = new Counter({
 
 const senderIntentTotal = new Counter({
   name: "email_to_telegram_sender_intent_total",
-  help: 'Answers to "who will send to this address?" on the alias-created message, by choice (own = my own address, gmail = Gmail forwarding, app = a service or app, first = accept the first mail) and step: picked = the button was tapped and its prompt shown or the 15-minute wait started, offered = the first mail was delivered and its sender offered, saved = allow rules were added.',
+  help: 'Answers to "who will send to this address?" on the alias-created message, by choice (own = my own address, gmail = Gmail forwarding, app = a service or app, first = accept the first mail) and step: picked = the button was tapped and its prompt shown or a 15-minute wait started (not counting the one a new alias starts with), offered = the first mail was delivered and its sender offered, saved = allow rules were added.',
   labelNames: ["choice", "step"] as const,
   registers: [metricsRegistry],
 });
