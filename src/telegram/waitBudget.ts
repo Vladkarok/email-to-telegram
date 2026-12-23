@@ -38,6 +38,11 @@ export class WaitBudget {
     this.flood.endsAt = Math.max(this.flood.endsAt, endsAt);
   }
 
+  /** What is left of the longest flood limit noted, in ms; 0 without one. */
+  get floodLeftMs(): number {
+    return this.floodRemainingMs();
+  }
+
   /** True while the budget cannot cover the rest of a flood limit. */
   get blocked(): boolean {
     return this.floodRemainingMs() > this.remainingMs;

@@ -152,6 +152,44 @@ export function isChatGoneFailure(failure: TelegramSendFailure): boolean {
   return CHAT_GONE_PATTERNS.some((pattern) => description.includes(pattern));
 }
 
+const PERMANENT_REFUSAL_CLASSES: readonly TelegramErrorClass[] = [
+  "forbidden",
+  "chat_not_found",
+  "bad_request",
+];
+
+/**
+ * Telegram answered about this message or chat, and asking again would get the
+ * same answer. Other coded failures (a 401 while the token is changed) may pass.
+ */
+export function isPermanentRefusal(failure: TelegramSendFailure): boolean {
+  return (
+    failure.code !== null && PERMANENT_REFUSAL_CLASSES.includes(classifyTelegramError(failure))
+  );
+}
+
+/**
+ * Losses only the recipient can fix: they blocked the bot, removed it from the
+ * chat, took away its right to post or closed the topic. The last two arrive
+ * as a plain 400, which can also mean a message we built wrong, so they are
+ * told apart by Telegram's text and not by the `bad_request` class. The
+ * pattern is case-insensitive and valid both for JavaScript and Postgres.
+ */
+export const RECIPIENT_SIDE_LOSSES: {
+  errorClasses: readonly TelegramErrorClass[];
+  errorTextPattern: string;
+} = {
+  errorClasses: ["forbidden", "chat_not_found"],
+  errorTextPattern: "not enough rights|topic_closed|chat_write_forbidden",
+};
+
+export function isRecipientSideFailure(failure: TelegramSendFailure): boolean {
+  return (
+    RECIPIENT_SIDE_LOSSES.errorClasses.includes(classifyTelegramError(failure)) ||
+    new RegExp(RECIPIENT_SIDE_LOSSES.errorTextPattern, "i").test(failure.description)
+  );
+}
+
 /**
  * The forum topic the message was addressed to no longer exists. It shares the
  * `chat_not_found` class (metrics, retry policy), but the chat itself is alive.

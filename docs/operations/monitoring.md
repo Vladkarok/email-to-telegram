@@ -377,6 +377,12 @@ How to read them:
   any delivery succeeded, e.g. Telegram unreachable for the whole TTL).
   `retry_attempts_total{result="permanently_failed"}` covers only the retry
   stage, so it undercounts loss.
+- **Photos can arrive late.** When the text of a mail is out but Telegram's
+  flood limit is longer than the attempt may wait, the log line
+  `delivery.photos_blocked_by_flood_limit` appears (with a `retry worker:`
+  prefix on a retry) and the photos stay owed. The retry worker sends download
+  links for them once the limit ends. Only photos it gives up on, after a day or
+  a final refusal, count in `attachments_lost_total`.
 - **No data vs 0.** Counters start every known label set at 0 when the process
   starts, and stats use `or vector(0)`, so "0" means nothing happened. "No
   data" means the series does not exist: the target is not scraped, the
@@ -400,7 +406,8 @@ All gauges/counters are prefixed `email_to_telegram_`. Exposed at `GET /metrics`
 | `email_to_telegram_raw_inbound_total{result,reason}`               | counter   | Raw upload decisions (`accepted`, `rejected`) by reason                                                                                                                                                                                                                     | `sum by (reason)(increase(email_to_telegram_raw_inbound_total{result="rejected"}[1h]))`                          |
 | `email_to_telegram_delivery_attempts_total{result}`                | counter   | Delivery attempts by result                                                                                                                                                                                                                                                 | `sum by (result)(rate(email_to_telegram_delivery_attempts_total[5m]))`                                           |
 | `email_to_telegram_retry_attempts_total{result}`                   | counter   | Retry attempts by result                                                                                                                                                                                                                                                    | `rate(email_to_telegram_retry_attempts_total{result="succeeded"}[5m])`                                           |
-| `email_to_telegram_deliveries_lost_total{stage}`                   | counter   | Delivery logs closed as `permanently_failed` by stage: `initial`, `retry`, `cleanup` (raw email expired)                                                                                                                                                                    | `sum by (stage)(increase(email_to_telegram_deliveries_lost_total[7d]))`                                          |
+| `email_to_telegram_deliveries_lost_total{stage}`                   | counter   | Delivery logs closed as `permanently_failed` by stage: `initial`, `retry`, `cleanup` (raw email expired); stored mail that never got a log: `recovery_crash` (its processing crashed the process too often), `recovery_expired` (older than the raw email TTL)              | `sum by (stage)(increase(email_to_telegram_deliveries_lost_total[7d]))`                                          |
+| `email_to_telegram_attachments_lost_total{path}`                   | counter   | Photos of delivered mail given up on, by path (`initial`, `retry`): neither the photo nor a download link reached the chat                                                                                                                                                  | `sum(increase(email_to_telegram_attachments_lost_total[7d]))`                                                    |
 | `email_to_telegram_deliveries_deferred_total`                      | counter   | Backpressure: accepted mail left for the retry worker because `MAX_INFLIGHT_DELIVERIES` was reached (not the preflight deferral)                                                                                                                                            | `increase(email_to_telegram_deliveries_deferred_total[24h])`                                                     |
 | `email_to_telegram_delivery_latency_seconds_*{path}`               | histogram | `received_at` to Telegram accepting the first message of a successful delivery; `path` = `initial` or `retry`                                                                                                                                                               | `histogram_quantile(0.95, sum by (le)(rate(email_to_telegram_delivery_latency_seconds_bucket[1h])))`             |
 | `email_to_telegram_delivery_backlog{state}`                        | gauge     | Delivery logs not in a final state, by `final_status` (`received`, `processing`, `retrying`, `failed`)                                                                                                                                                                      | `sum(email_to_telegram_delivery_backlog)`                                                                        |
@@ -590,7 +597,7 @@ The message lists the failing dimensions; the app log has the details:
 | `disk`         | writing and deleting a 4 KiB file in `ATTACHMENT_DIR` or `RAW_EMAIL_DIR` fails          |
 | `telegram`     | `getMe` fails twice                                                                     |
 | `inbound`      | no mail can get in: the Worker's requests fail authentication                           |
-| `lost_mail`    | three or more deliveries were permanently lost in the last hour                         |
+| `lost_mail`    | three or more deliveries, or photos of three or more mails, were lost in the last hour  |
 | `pending_mail` | a raw email has waited over 60 minutes to be queued                                     |
 | `backup`       | the last nightly backup failed, or the newest dump in `BACKUP_DIR` is over 26 hours old |
 
@@ -616,7 +623,10 @@ The message lists the failing dimensions; the app log has the details:
   post or closed the topic is left out too. Mail
   closed by cleanup when its raw email expired is only seen if it was attempted
   within the hour; `email_to_telegram_deliveries_lost_total` counts every loss.
-  The check is skipped while `db` fails.
+  The check also fails when three or more delivered mails lost photos for good
+  in the past hour, with the same recipient-side exceptions in hosted mode; that
+  count is kept in memory and starts at zero after a restart. The log line says
+  which of the two it was. The check is skipped while `db` fails.
 - **`pending_mail`** reads the `*.eml.pending.json` files under
   `RAW_EMAIL_DIR`. They belong to mail that was stored but not yet queued, and
   the retry worker normally clears them within minutes. With old ones, look for

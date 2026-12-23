@@ -18,6 +18,40 @@ that has been running in production.
 
 ## [Unreleased]
 
+## [1.20.0] — 2026-12-23
+
+Photos held back by a flood limit or an outage now arrive later instead of
+being lost, and storage reserved for undelivered attachments is always given
+back.
+
+### Upgrade notes
+
+- **One database migration (`0015`)**, additive only: three columns and one
+  partial index on `delivery_logs`. The previous version keeps working with it.
+- Mail still queued during the upgrade carries no recorded reservation. If it
+  is then given up on before its attachments were stored, their bytes stay
+  counted towards the owner's storage.
+
+### Added
+
+- **Photos sent later:** when the text of a mail arrived but its photos did
+  not (a flood limit, an outage, a restart in between), the retry worker sends
+  download links for them as a reply once Telegram allows it, for up to a day
+  (#247).
+- **Alert on lost photos:** the `lost_mail` health check also fails when three
+  or more mails lost photos for good within an hour (#247).
+
+### Changed & Fixed
+
+- **Attachment storage accounting:** the storage reserved for a mail's
+  attachments is recorded with the mail and given back whichever way it is
+  closed before they were stored, also when its raw email is already gone
+  (#247).
+- **Raw email storage** is no longer given back twice when two cleanup runs
+  overlap (#247).
+- **Long lists of photo links** are split over several messages instead of
+  being refused by Telegram for their length (#247).
+
 ## [1.19.2] — 2026-12-23
 
 More memory headroom and two small delivery and recovery fixes.
@@ -1139,7 +1173,8 @@ Planned scope for the first public-tagged release:
 - Hosted-service draft policies (acceptable use, pricing direction,
   privacy and data requests) under `docs/hosted/`.
 
-[Unreleased]: https://github.com/Vladkarok/email-to-telegram/compare/v1.19.2...HEAD
+[Unreleased]: https://github.com/Vladkarok/email-to-telegram/compare/v1.20.0...HEAD
+[1.20.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.19.2...v1.20.0
 [1.19.2]: https://github.com/Vladkarok/email-to-telegram/compare/v1.19.1...v1.19.2
 [1.19.1]: https://github.com/Vladkarok/email-to-telegram/compare/v1.19.0...v1.19.1
 [1.19.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.18.1...v1.19.0

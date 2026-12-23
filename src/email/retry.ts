@@ -10,7 +10,7 @@ import { parseEmail } from "./parser.js";
 import type { ParsedEmail } from "./types.js";
 import { cleanEmailBody } from "./cleaner.js";
 import type { DeliverySettings } from "./deliverySettings.js";
-import { closeUnpreparedDeliveryLog, prepareDeliveryAttachments } from "./deliveryAttachments.js";
+import { prepareDeliveryAttachments } from "./deliveryAttachments.js";
 import {
   findLogsNeedingRetry,
   claimDeliveryLogForRetry,
@@ -22,6 +22,7 @@ import {
   countAttemptsByLog,
   countCountedFailedAttemptsByLog,
 } from "../db/repos/deliveryAttempts.js";
+import { sendDuePhotos } from "./latePhotos.js";
 import { readAttemptRoute } from "./deliveryRoute.js";
 import {
   privacyViewExpiresAt,
@@ -38,6 +39,7 @@ import {
   isMissingFileError,
   type PendingRawEmailMeta,
 } from "../storage/disk.js";
+import { releaseUnpreparedAttachments } from "../storage/attachmentReservation.js";
 import { getLogger } from "../utils/logger.js";
 import { parseStorageEncryptionMode } from "../security/encryption.js";
 import { liveRawEmailTracker, pipelineTracker } from "../utils/inFlight.js";
@@ -111,9 +113,9 @@ export async function runRetryWorker(
     new Date(now - PROCESSING_STALE_MS),
   );
 
-  if (retryableLogs.length === 0) return;
-
-  log.info({ count: retryableLogs.length }, "retry worker: processing retryable deliveries");
+  if (retryableLogs.length > 0) {
+    log.info({ count: retryableLogs.length }, "retry worker: processing retryable deliveries");
+  }
 
   for (const deliveryLog of retryableLogs) {
     if (shouldStop()) {
@@ -139,6 +141,8 @@ export async function runRetryWorker(
       });
     }
   }
+
+  await sendDuePhotos(db, api, { settings, shouldStop });
 }
 
 /** Runs the retry worker for the cron, one run at a time, and stops it at shutdown. */
@@ -377,11 +381,19 @@ async function retryDelivery(
 ): Promise<void> {
   const log = getLogger();
 
-  // Marks the log permanently failed and refunds the monthly-quota charge the
-  // acceptance path took: the user never received this email, so it must not
-  // count against their plan. Counted only when this close ended the log:
+  // Marks the log permanently failed, gives back the storage reserved for
+  // attachments that were never stored, and refunds the monthly-quota charge
+  // the acceptance path took: the user never received this email, so it must
+  // not count against their plan. Counted only when this close ended the log:
   // a log another writer already closed was counted there.
-  const afterClosedPermanentlyFailed = async (): Promise<void> => {
+  const closePermanentlyFailed = async (): Promise<void> => {
+    const closed = await db.transaction(async (tx) => {
+      const workDb = tx as Db;
+      if (!(await closeDeliveryLogPermanentlyFailed(workDb, deliveryLog.id))) return false;
+      await releaseUnpreparedAttachments(workDb, deliveryLog.id, settings.attachmentDir);
+      return true;
+    });
+    if (!closed) return;
     recordRetryAttempt("permanently_failed");
     recordDeliveryLost("retry");
     await refundAcceptedEmail(db, {
@@ -390,21 +402,6 @@ async function retryDelivery(
       receivedAt: deliveryLog.receivedAt,
     });
   };
-  const closePermanentlyFailed = async (): Promise<void> => {
-    const closed = await closeDeliveryLogPermanentlyFailed(db, deliveryLog.id);
-    if (!closed) return;
-    await afterClosedPermanentlyFailed();
-  };
-
-  const closeUnsent = async (): Promise<void> => {
-    const released = await closeUnsentUnpreparedLog(db, deliveryLog, settings.attachmentDir);
-    if (released.handled) {
-      if (released.closed) await afterClosedPermanentlyFailed();
-    } else {
-      await closePermanentlyFailed();
-    }
-  };
-
   if (!deliveryLog.rawEmailPath) {
     await closePermanentlyFailed();
     return;
@@ -435,7 +432,7 @@ async function retryDelivery(
       { deliveryLogId: deliveryLog.id, aliasStatus: attemptRoute.aliasStatus ?? undefined },
       "retry worker: alias unavailable, giving up",
     );
-    await closeUnsent();
+    await closePermanentlyFailed();
     return;
   }
   const { alias, route } = attemptRoute;
@@ -448,7 +445,7 @@ async function retryDelivery(
     privacyMode && viewExpiresAt.getTime() - Date.now() < MIN_VIEW_LINK_LIFE_MS;
   if (viewLinkExpiring()) {
     log.warn({ deliveryLogId: deliveryLog.id }, "retry worker: view link expired, giving up");
-    await closeUnsent();
+    await closePermanentlyFailed();
     return;
   }
 
@@ -495,11 +492,7 @@ async function retryDelivery(
   });
   if (!prepared.ok) {
     log.warn({ deliveryLogId: deliveryLog.id }, "retry worker: alias unavailable, giving up");
-    if (prepared.reason === "user_deleted" && prepared.closed) {
-      await afterClosedPermanentlyFailed();
-    } else {
-      await closePermanentlyFailed();
-    }
+    await closePermanentlyFailed();
     return;
   }
 
@@ -580,54 +573,5 @@ async function retryDelivery(
         );
       }
     },
-  });
-}
-
-/**
- * Atomically closes an unprepared log that will not be sent and releases
- * its reserved attachment storage. Only a missing (`ENOENT`) or unparseable raw
- * file falls back to closing without releasing; transient read or DB errors propagate so
- * the retry worker leaves the log retryable instead of leaking bytes.
- */
-async function closeUnsentUnpreparedLog(
-  db: Db,
-  deliveryLog: {
-    id: string;
-    userId: bigint | null;
-    rawEmailPath: string | null;
-    rawEmailEncryptionMode: string | null;
-    rawEmailWrappedDek: string | null;
-    rawEmailKekKeyId: string | null;
-  },
-  attachmentDir: string,
-): Promise<{ handled: boolean; closed: boolean }> {
-  if (deliveryLog.userId == null || !deliveryLog.rawEmailPath) {
-    return { handled: false, closed: false };
-  }
-  let rawEmail: Buffer;
-  try {
-    rawEmail = await readRawEmail(deliveryLog.rawEmailPath, {
-      rawEmailEncryptionMode: deliveryLog.rawEmailEncryptionMode,
-      rawEmailWrappedDek: deliveryLog.rawEmailWrappedDek,
-      rawEmailKekKeyId: deliveryLog.rawEmailKekKeyId,
-    });
-  } catch (err: unknown) {
-    if (isMissingFileError(err)) return { handled: false, closed: false };
-    throw err;
-  }
-  let parsed: ParsedEmail;
-  try {
-    parsed = await parseEmail(rawEmail, rawEmail.length);
-  } catch (err: unknown) {
-    if (err instanceof UnparseableEmailError) return { handled: false, closed: false };
-    throw err;
-  }
-  if (parsed.attachments.length === 0) return { handled: false, closed: false };
-  return closeUnpreparedDeliveryLog(db, {
-    log: getLogger(),
-    deliveryLogId: deliveryLog.id,
-    ownerId: deliveryLog.userId,
-    attachments: parsed.attachments,
-    attachmentDir,
   });
 }

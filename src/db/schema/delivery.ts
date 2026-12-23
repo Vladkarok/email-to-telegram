@@ -54,6 +54,18 @@ export const deliveryLogs = pgTable(
     rawEmailKekKeyId: varchar("raw_email_kek_key_id", { length: 255 }),
     rawEmailEncryptedAt: timestamp("raw_email_encrypted_at", { withTimezone: true }),
     hasAttachments: boolean("has_attachments").notNull().default(false),
+    // Attachment bytes the queue stage charged to the user's storage before
+    // any attachment row existed. Meaningful only while processing_started_at
+    // is NULL: preparation hands the bytes over to the attachment rows. See
+    // storage/attachmentReservation.ts.
+    reservedAttachmentBytes: bigint("reserved_attachment_bytes", { mode: "bigint" })
+      .notNull()
+      .default(sql`0`),
+    // Photos (attachment ids) of a delivered log that have not reached the
+    // chat yet, and when the retry worker may send them as download links.
+    // Both NULL once nothing is owed. See email/latePhotos.ts.
+    pendingPhotoIds: uuid("pending_photo_ids").array(),
+    photosDueAt: timestamp("photos_due_at", { withTimezone: true }),
     finalStatus: varchar("final_status", { length: 20 }).notNull().default("received"),
     billable: boolean("billable").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -77,6 +89,10 @@ export const deliveryLogs = pgTable(
     index("idx_log_backlog_received")
       .on(t.receivedAt)
       .where(sql`final_status IN ('received', 'processing', 'retrying', 'failed')`),
+    // Delivered logs that still owe photos: few, and polled by every retry run.
+    index("idx_log_photos_due")
+      .on(t.photosDueAt)
+      .where(sql`photos_due_at IS NOT NULL`),
   ],
 );
 

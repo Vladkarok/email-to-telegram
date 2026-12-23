@@ -192,6 +192,7 @@ async function queueAllowedInboundEmail(
       rawEmailKekKeyId: input.rawEmailEncryption?.kekKeyId ?? null,
       rawEmailEncryptedAt: input.rawEmailEncryption?.encryptedAt ?? null,
       hasAttachments: parsed.attachments.length > 0,
+      reservedAttachmentBytes,
       finalStatus: "received",
     });
     if (!deliveryLog) {

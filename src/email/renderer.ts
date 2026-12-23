@@ -146,12 +146,28 @@ export function parseModeForRenderMode(mode: RenderMode): HtmlParseMode | undefi
   return mode === "plaintext" ? undefined : "HTML";
 }
 
-export function renderAttachmentFallback(
-  links: AttachmentLink[],
-  intro = "Some image attachments could not be uploaded to Telegram. Download them here:",
-): string {
-  if (links.length === 0) return intro;
-  return [intro, "", "Attachments:", ...links.map((a) => `${a.filename}: ${a.url}`)].join("\n");
+const ATTACHMENT_FALLBACK_HEAD =
+  "Some image attachments could not be uploaded to Telegram. Download them here:\n\nAttachments:";
+
+/**
+ * The download links for photos Telegram did not take, in as many plain-text
+ * messages as the length limit asks for. Never splits an entry.
+ */
+export function splitAttachmentFallback<T extends AttachmentLink>(
+  links: readonly T[],
+): { text: string; links: T[] }[] {
+  const parts: { text: string; links: T[] }[] = [];
+  for (const link of links) {
+    const entry = `\n${sanitizeHeaderField(link.filename)}: ${link.url}`;
+    const last = parts.at(-1);
+    if (last && last.text.length + entry.length <= MAX_LEN) {
+      last.text += entry;
+      last.links.push(link);
+    } else {
+      parts.push({ text: ATTACHMENT_FALLBACK_HEAD + entry, links: [link] });
+    }
+  }
+  return parts;
 }
 
 export function renderPrivacyAlert(

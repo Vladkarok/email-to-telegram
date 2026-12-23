@@ -58,8 +58,10 @@ vi.mock("../../../src/email/dedup.js", () => ({
 vi.mock("../../../src/db/repos/deliveryLogs.js", () => ({
   createDeliveryLog: (...args: unknown[]): unknown => mockCreateLog(...args),
   // Always a promise: the code chains .catch() on these, and a reset mock returns undefined.
-  settleDeliveryLogAfterSend: (...args: unknown[]): Promise<unknown> =>
-    Promise.resolve(mockSettleLog(...args)),
+  // The owed photos are left out: tests/db/latePhotos.pg.test.ts covers them.
+  settleDeliveryLogAfterSend: (db: unknown, id: unknown, outcome: unknown): Promise<unknown> =>
+    Promise.resolve(mockSettleLog(db, id, outcome)),
+  setPendingPhotos: (): Promise<boolean> => Promise.resolve(true),
   reopenDeliveryLogAfterMigration: (...args: unknown[]): Promise<unknown> =>
     Promise.resolve(mockReopenLog(...args)),
   resetDeliveryLogAfterError: (...args: unknown[]): Promise<unknown> =>

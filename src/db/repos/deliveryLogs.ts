@@ -6,7 +6,10 @@ import {
   isNull,
   isNotNull,
   inArray,
+  notInArray,
   lt,
+  lte,
+  asc,
   count,
   exists,
   gte,
@@ -155,26 +158,99 @@ export async function findDeliveryLogByRawEmailPath(
   return log ?? null;
 }
 
-/** Unconditional by id, like every transition here except the claim and the two closes. */
-async function setDeliveryLogStatus(
-  db: Db,
-  id: string,
-  finalStatus: DeliveryLogStatus,
-): Promise<void> {
-  await db.update(deliveryLogs).set({ finalStatus }).where(eq(deliveryLogs.id, id));
+/** Photos the text's chat still lacks, and when they may be sent as links. */
+export interface PendingPhotos {
+  ids: string[];
+  dueAt: Date;
 }
+
+const NO_PENDING_PHOTOS = { pendingPhotoIds: null, photosDueAt: null } as const;
 
 /**
  * Records the outcome of a send, inside the transaction that inserts its
  * attempt row: `delivered`, `failed` (left for the retry worker) or
- * `permanently_failed`.
+ * `permanently_failed`. `pendingPhotos`: the photos a delivered text is still
+ * to be followed by, so a crash before they are sent does not lose them.
  */
 export async function settleDeliveryLogAfterSend(
   db: Db,
   id: string,
   outcome: DeliverySendOutcome,
+  pendingPhotos: PendingPhotos | null = null,
 ): Promise<void> {
-  await setDeliveryLogStatus(db, id, outcome);
+  await db
+    .update(deliveryLogs)
+    .set({
+      finalStatus: outcome,
+      ...(pendingPhotos
+        ? { pendingPhotoIds: pendingPhotos.ids, photosDueAt: pendingPhotos.dueAt }
+        : NO_PENDING_PHOTOS),
+    })
+    .where(eq(deliveryLogs.id, id));
+}
+
+/** Replaces what a delivered log still owes; null once nothing is. False when the log is gone. */
+export async function setPendingPhotos(
+  db: Db,
+  id: string,
+  pendingPhotos: PendingPhotos | null,
+): Promise<boolean> {
+  const result = await db
+    .update(deliveryLogs)
+    .set(
+      pendingPhotos
+        ? { pendingPhotoIds: pendingPhotos.ids, photosDueAt: pendingPhotos.dueAt }
+        : NO_PENDING_PHOTOS,
+    )
+    .where(eq(deliveryLogs.id, id));
+  return (result.rowCount ?? 0) > 0;
+}
+
+export type LogWithDuePhotos = Pick<DeliveryLog, "id" | "emailAddressId"> & {
+  pendingPhotoIds: string[];
+};
+
+/** Delivered logs whose photos are due, the longest waiting first. */
+export async function findLogsWithDuePhotos(db: Db, now: Date): Promise<LogWithDuePhotos[]> {
+  const rows = await db
+    .select({
+      id: deliveryLogs.id,
+      emailAddressId: deliveryLogs.emailAddressId,
+      pendingPhotoIds: deliveryLogs.pendingPhotoIds,
+    })
+    .from(deliveryLogs)
+    .where(
+      and(
+        eq(deliveryLogs.finalStatus, "delivered" satisfies FinalDeliveryStatus),
+        lte(deliveryLogs.photosDueAt, now),
+      ),
+    )
+    .orderBy(asc(deliveryLogs.photosDueAt));
+  return rows.map((row) => ({ ...row, pendingPhotoIds: row.pendingPhotoIds ?? [] }));
+}
+
+/**
+ * Takes a log's due photos by moving their due time to `nextDueAt`; null drops
+ * them for good. False when they are no longer due: sent, taken or rescheduled
+ * since the selection.
+ */
+export async function claimDuePhotos(
+  db: Db,
+  id: string,
+  now: Date,
+  nextDueAt: Date | null,
+): Promise<boolean> {
+  const result = await db
+    .update(deliveryLogs)
+    .set(nextDueAt ? { photosDueAt: nextDueAt } : NO_PENDING_PHOTOS)
+    .where(
+      and(
+        eq(deliveryLogs.id, id),
+        eq(deliveryLogs.finalStatus, "delivered" satisfies FinalDeliveryStatus),
+        lte(deliveryLogs.photosDueAt, now),
+      ),
+    );
+  return (result.rowCount ?? 0) > 0;
 }
 
 /**
@@ -203,12 +279,31 @@ export async function closeDeliveryLogPermanentlyFailed(db: Db, id: string): Pro
  * the retry resends to the new chat.
  */
 export async function reopenDeliveryLogAfterMigration(db: Db, id: string): Promise<void> {
-  await setDeliveryLogStatus(db, id, "failed");
+  // The resend carries every photo again. It needs the raw email: a log whose
+  // raw email expired meanwhile stays delivered and owes its photos, which then
+  // reach the new chat as links.
+  await db
+    .update(deliveryLogs)
+    .set({ finalStatus: "failed" satisfies DeliveryLogStatus, ...NO_PENDING_PHOTOS })
+    .where(and(eq(deliveryLogs.id, id), isNotNull(deliveryLogs.rawEmailPath)));
 }
 
-/** Leaves a log retryable after an unexpected error in a delivery attempt. */
+/**
+ * Leaves a log retryable after an unexpected error in a delivery attempt. A
+ * final log stays final: the error may be a lost answer to the very commit
+ * that settled or closed it, and its storage reservation and refund are then
+ * already given back.
+ */
 export async function resetDeliveryLogAfterError(db: Db, id: string): Promise<void> {
-  await setDeliveryLogStatus(db, id, "failed");
+  await db
+    .update(deliveryLogs)
+    .set({ finalStatus: "failed" satisfies DeliveryLogStatus })
+    .where(
+      and(
+        eq(deliveryLogs.id, id),
+        inArray(deliveryLogs.finalStatus, [...NON_FINAL_DELIVERY_STATUSES]),
+      ),
+    );
 }
 
 /**
@@ -256,6 +351,29 @@ export async function readDeliveryLogPreparation(
     .from(deliveryLogs)
     .where(eq(deliveryLogs.id, id));
   return row ? { prepared: row.processingStartedAt != null } : null;
+}
+
+/**
+ * Zeroes what the queue stage reserved for a log's attachments and returns it.
+ * Null when the attachments were prepared (their rows own the bytes) or the
+ * log is gone. For the transaction that closed the log, which holds its row
+ * lock: the two statements see one state.
+ */
+export async function clearAttachmentReservation(
+  tx: Db,
+  id: string,
+): Promise<{ userId: bigint | null; bytes: bigint } | null> {
+  const [row] = await tx
+    .select({
+      userId: deliveryLogs.userId,
+      bytes: deliveryLogs.reservedAttachmentBytes,
+      processingStartedAt: deliveryLogs.processingStartedAt,
+    })
+    .from(deliveryLogs)
+    .where(eq(deliveryLogs.id, id));
+  if (!row || row.processingStartedAt !== null) return null;
+  await tx.update(deliveryLogs).set({ reservedAttachmentBytes: 0n }).where(eq(deliveryLogs.id, id));
+  return { userId: row.userId, bytes: row.bytes };
 }
 
 /**
@@ -347,7 +465,7 @@ export const RAW_EXPIRY_CLOSABLE_STATUSES = [
  * source, so a non-final log can never deliver. Takes the caller's transaction
  * so the close commits with the storage decrement. True when this statement
  * closed the log (a lost mail); false when it was already final, claimed by a
- * retry or gone, and then nothing was written.
+ * retry, cleared by another run or gone, and then nothing was written.
  */
 export async function closeDeliveryLogOnRawExpiry(
   tx: Db,
@@ -362,7 +480,32 @@ export async function closeDeliveryLogOnRawExpiry(
     .where(
       and(
         eq(deliveryLogs.id, id),
+        isNotNull(deliveryLogs.rawEmailPath),
         inArray(deliveryLogs.finalStatus, [...RAW_EXPIRY_CLOSABLE_STATUSES]),
+      ),
+    );
+  return (result.rowCount ?? 0) > 0;
+}
+
+/**
+ * Clears the raw columns of a log that was already final when its raw file
+ * expired. False for a log that is not final, whatever happened to it since
+ * cleanup selected it: its close must release more than the raw bytes. False as
+ * well when another run cleared the columns, so the bytes are given back once.
+ */
+export async function clearRawColumnsOfFinalLog(
+  tx: Db,
+  id: string,
+  clearedRaw: ClearedRawEmailColumns,
+): Promise<boolean> {
+  const result = await tx
+    .update(deliveryLogs)
+    .set(clearedRaw)
+    .where(
+      and(
+        eq(deliveryLogs.id, id),
+        isNotNull(deliveryLogs.rawEmailPath),
+        notInArray(deliveryLogs.finalStatus, [...NON_FINAL_DELIVERY_STATUSES]),
       ),
     );
   return (result.rowCount ?? 0) > 0;

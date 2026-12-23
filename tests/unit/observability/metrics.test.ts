@@ -115,7 +115,7 @@ describe("loss metrics", () => {
   });
 
   it("counts every lost attachment, not every mail", async () => {
-    recordAttachmentsLost("initial", 3);
+    recordAttachmentsLost("initial", "log-1", 3, false);
     const attachments = await exposition("email_to_telegram_attachments_lost_total");
     expect(sample(attachments, /\{path="initial"[^}]*\} (\d+)/)).toBe(3);
   });

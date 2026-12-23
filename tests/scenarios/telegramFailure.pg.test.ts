@@ -5,6 +5,8 @@
  * - Flood wait (429): the sender's three immediate tries fail, the log is
  *   left `failed`, and one retry-worker run delivers it as attempt 2. The
  *   mail is charged once, at acceptance.
+ * - Flood wait on the photos: the text stays delivered, and the retry worker
+ *   replies with a download link later.
  * - Bot kicked (403): permanent at once, no retry, and the charge refunded.
  * - Dead route (deleted topic, or a kick the probe confirms): the alias is
  *   paused, its owner gets one DM, and further mail is rejected. Any other
@@ -26,7 +28,7 @@ import {
   useScenarioHarness,
 } from "./harness.js";
 import { TELEGRAM_ERRORS } from "./fakeTelegram.js";
-import { buildMail } from "./mail.js";
+import { buildMail, PNG_BYTES, type Attachment } from "./mail.js";
 
 /** A basic group about to become a supergroup. */
 const LEGACY_GROUP = -5_001n;
@@ -39,12 +41,13 @@ describe.skipIf(!hasTestDatabase)(
     const h = useScenarioHarness();
     const envelope = envelopeFor(ALLOWED_SENDER);
 
-    async function acceptMail(subject: string): Promise<string> {
+    async function acceptMail(subject: string, attachments?: Attachment[]): Promise<string> {
       const mail = await buildMail({
         from: ALLOWED_SENDER,
         to: ALIAS_ADDRESS,
         subject,
         text: `${subject}: body.`,
+        attachments,
         signAs: ALLOWED_DOMAIN,
       });
       const preflight = await h.preflight(envelope);
@@ -119,6 +122,45 @@ describe.skipIf(!hasTestDatabase)(
       await h.runRetryWorker();
       expect(h.telegram.callsTo("sendMessage", ALIAS_CHAT)).toHaveLength(4);
       expect(await h.attempts(logId)).toHaveLength(2);
+    });
+
+    it("sends a photo a long flood limit held back as a link once it is due", async () => {
+      await h.seedAlias();
+      h.telegram.failNext(
+        "sendPhoto",
+        {
+          error_code: 429,
+          description: "Too Many Requests: retry after 60",
+          parameters: { retry_after: 60 },
+        },
+        { chatId: ALIAS_CHAT },
+      );
+
+      const logId = await acceptMail("Photo flood", [
+        { filename: "cat.png", contentType: "image/png", content: PNG_BYTES },
+      ]);
+      const textId = h.telegram.callsTo("sendMessage", ALIAS_CHAT)[0].messageId;
+      expect((await h.deliveryLogs())[0].final_status).toBe("delivered");
+      expect(h.telegram.callsToChat(ALIAS_CHAT)).toHaveLength(2);
+
+      // Not before Telegram allows it.
+      await retryWhenDue();
+      expect(h.telegram.callsToChat(ALIAS_CHAT)).toHaveLength(2);
+
+      await h.query("update delivery_logs set photos_due_at = now() where id = $1", [logId]);
+      await h.runRetryWorker();
+      await h.runRetryWorker();
+
+      const sends = h.telegram.callsTo("sendMessage", ALIAS_CHAT);
+      expect(sends).toHaveLength(2);
+      expect(h.telegram.callsTo("sendPhoto", ALIAS_CHAT)).toHaveLength(1);
+      expect(sends[1].payload["reply_parameters"]).toMatchObject({ message_id: textId });
+      const url = /https?:\S+\/dl\/\S+/.exec(String(sends[1].payload["text"]))?.[0];
+      const download = await h.download(url ?? "");
+      expect(download.statusCode).toBe(200);
+      expect(download.rawPayload.equals(PNG_BYTES)).toBe(true);
+      expect(await h.attempts(logId)).toHaveLength(1);
+      expect((await h.usage()).delivered).toBe(1);
     });
 
     it("closes a mail to a chat that kicked the bot at once and refunds the charge", async () => {

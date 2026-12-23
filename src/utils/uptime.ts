@@ -7,9 +7,10 @@ import { sql } from "drizzle-orm";
 import type * as schema from "../db/schema.js";
 import { countRecentlyLostDeliveries } from "../db/repos/deliveryLogs.js";
 import { listPendingRawEmails } from "../storage/disk.js";
-import type { TelegramErrorClass } from "../telegram/errorClassifier.js";
+import { RECIPIENT_SIDE_LOSSES } from "../telegram/errorClassifier.js";
 import { getLogger } from "./logger.js";
 import { retryAsync } from "./retryAsync.js";
+import { countMailsWithLostAttachments } from "../observability/attachmentHealth.js";
 import { evaluateInboundStall } from "../observability/inboundHealth.js";
 
 type Db = NodePgDatabase<typeof schema>;
@@ -43,24 +44,13 @@ const HEALTHCHECKS_TIMEOUT_MS = 10_000;
 /** Written by the disk probe; an empty file needs no data block and succeeds on a full disk. */
 const DISK_PROBE_BYTES = Buffer.alloc(4096, 0x61);
 
-/** Lost mail within the window that counts as an incident; one or two do not page. */
+/**
+ * Lost mail within the window that counts as an incident; one or two do not
+ * page. Mail delivered without some of its photos is counted apart, by the
+ * same threshold.
+ */
 const LOST_DELIVERIES_THRESHOLD = 3;
 const LOST_DELIVERIES_WINDOW_MS = 60 * 60 * 1000;
-
-/**
- * Losses only the recipient can fix: they blocked the bot, removed it from the
- * chat, took away its right to post or closed the topic. On a hosted service
- * every such chat would keep the check failing. The last two arrive as a plain
- * 400, which can also mean a message we built wrong, so they are told apart by
- * Telegram's text and not by the `bad_request` class.
- */
-const RECIPIENT_SIDE_LOSSES: {
-  errorClasses: readonly TelegramErrorClass[];
-  errorTextPattern: string;
-} = {
-  errorClasses: ["forbidden", "chat_not_found"],
-  errorTextPattern: "not enough rights|topic_closed|chat_write_forbidden",
-};
 
 /**
  * Oldest pending raw email the check accepts. The retry worker picks these up
@@ -194,9 +184,20 @@ async function probeLostMail(db: Db, ignoreRecipientSide: boolean): Promise<bool
       new Date(Date.now() - LOST_DELIVERIES_WINDOW_MS),
       ignoreRecipientSide ? RECIPIENT_SIDE_LOSSES : null,
     );
-    if (lost < LOST_DELIVERIES_THRESHOLD) return true;
-    getLogger().error({ lost }, "uptime check: deliveries permanently failed in the last hour");
-    return false;
+    const withoutPhotos = countMailsWithLostAttachments(
+      LOST_DELIVERIES_WINDOW_MS,
+      ignoreRecipientSide,
+    );
+    if (lost >= LOST_DELIVERIES_THRESHOLD) {
+      getLogger().error({ lost }, "uptime check: deliveries permanently failed in the last hour");
+    }
+    if (withoutPhotos >= LOST_DELIVERIES_THRESHOLD) {
+      getLogger().error(
+        { mails: withoutPhotos },
+        "uptime check: delivered mail lost its photos in the last hour",
+      );
+    }
+    return lost < LOST_DELIVERIES_THRESHOLD && withoutPhotos < LOST_DELIVERIES_THRESHOLD;
   } catch (err: unknown) {
     getLogger().error({ err }, "uptime check: lost deliveries query failed");
     return false;

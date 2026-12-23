@@ -32,6 +32,15 @@ vi.mock("../../../src/storage/disk.js", () => ({
   deleteFile: (...args: unknown[]): unknown => mockDeleteFile(...args),
   deleteDir: vi.fn().mockResolvedValue(undefined),
 }));
+// Runs against Postgres in tests/db/latePhotos.pg.test.ts.
+vi.mock("../../../src/db/repos/deliveryLogs.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../src/db/repos/deliveryLogs.js")>()),
+  findLogsWithDuePhotos: vi.fn().mockResolvedValue([]),
+}));
+// Runs against Postgres in tests/db/attachmentReservation.pg.test.ts.
+vi.mock("../../../src/storage/attachmentReservation.js", () => ({
+  releaseUnpreparedAttachments: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock("../../../src/billing/usageRefund.js", () => ({
   refundAcceptedEmail: (...args: unknown[]): unknown => mockRefundAcceptedEmail(...args),
 }));
@@ -200,7 +209,7 @@ describe("runCleanup fault injection and error isolation", () => {
       [],
       [{ id: "log-1", rawEmailPath: "/data/raw/1.eml", rawSizeBytes: 42, userId: 1n }],
     );
-    // Both guarded updates (closeDeliveryLogOnRawExpiry and the ne("retrying") fallback) match 0 rows.
+    // Both guarded updates (closeDeliveryLogOnRawExpiry and clearRawColumnsOfFinalLog) match 0 rows.
     db._mocks.updateWhere.mockResolvedValueOnce({ rowCount: 0 }).mockResolvedValueOnce({
       rowCount: 0,
     });
