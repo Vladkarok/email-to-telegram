@@ -12,12 +12,13 @@
  * and nulled by the cleanup loop.
  */
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import {
   aliasActivation,
   deliveryLogs,
   emailAddresses,
   senderRejectionNotices,
+  type EmailAddress,
 } from "../schema.js";
 import type * as schema from "../schema.js";
 import { SIDE_WORK_TIMEOUTS, withBoundedTransaction } from "../boundedTransaction.js";
@@ -117,72 +118,76 @@ export async function clearExpiredActivationTokens(db: Db): Promise<number> {
 /** How long "Accept the first mail" waits. */
 export const FIRST_MAIL_WINDOW_MINUTES = 15;
 
-/** Opens (or restarts) the window of an active alias; false when it is not active. */
-export async function openFirstMailWindow(db: Db, aliasId: string): Promise<boolean> {
+/** The alias state a caller authorized against. */
+type AuthorizedAlias = Pick<EmailAddress, "id" | "chatId" | "routingVersion">;
+
+/**
+ * Opens (or restarts) the window; false when the alias is not active or moved
+ * to another chat since it was read.
+ */
+export async function openFirstMailWindow(db: Db, alias: AuthorizedAlias): Promise<boolean> {
   const result = await db.execute(sql`
     insert into alias_activation (alias_id, accept_first_until)
     select id, now() + make_interval(mins => ${FIRST_MAIL_WINDOW_MINUTES})
     from email_addresses
-    where id = ${aliasId} and status = 'active'
+    where id = ${alias.id} and status = 'active'
+      and chat_id = ${alias.chatId} and routing_version = ${alias.routingVersion}
     on conflict (alias_id) do update set accept_first_until = excluded.accept_first_until
   `);
   return rowCountOf(result) > 0;
 }
 
-export async function isFirstMailWindowOpen(db: Db, aliasId: string): Promise<boolean> {
+/**
+ * Whether the alias waits for a first mail. `receivedAt` is for a mail queued
+ * later than it came in (raw recovery): the window it arrived in counts.
+ */
+export async function isFirstMailWindowOpen(
+  db: Db,
+  aliasId: string,
+  receivedAt?: Date,
+): Promise<boolean> {
   const result = await db.execute(sql`
     select 1 from alias_activation
-    where alias_id = ${aliasId} and accept_first_until > now()
+    where alias_id = ${aliasId}
+      and accept_first_until > coalesce(${receivedAt?.toISOString() ?? null}::timestamptz, now())
   `);
   return rowsOf(result).length > 0;
 }
 
-/**
- * Closes the window for the mail it let in and keeps the rule to offer. False
- * when the window is closed already: the caller must not accept the mail.
- */
-export async function takeFirstMailWindow(
-  db: Db,
-  input: { aliasId: string; deliveryLogId: string; sender: string },
-): Promise<boolean> {
-  const result = await db.execute(sql`
-    update alias_activation
-    set accept_first_until = null, first_mail_log_id = ${input.deliveryLogId},
-        first_mail_sender = ${input.sender}, first_mail_at = now()
-    where alias_id = ${input.aliasId} and accept_first_until > now()
+/** Closes the window: a mail took it, or its owner named a sender. */
+export async function closeFirstMailWindow(db: Db, aliasId: string): Promise<void> {
+  await db.execute(sql`
+    update alias_activation set accept_first_until = null
+    where alias_id = ${aliasId} and accept_first_until is not null
   `);
-  return rowCountOf(result) > 0;
 }
 
-/** The sender to offer for a delivered first mail; null for any other mail and once it is spent. */
+/** The sender to offer for a first mail; null for any other mail and once it is spent. */
 export async function findFirstMailOffer(
   db: Db,
   deliveryLogId: string,
 ): Promise<{ aliasId: string; sender: string } | null> {
   const [row] = await db
-    .select({ aliasId: aliasActivation.aliasId, sender: aliasActivation.firstMailSender })
+    .select({ aliasId: deliveryLogs.emailAddressId, sender: deliveryLogs.firstMailSender })
     .from(deliveryLogs)
-    .innerJoin(aliasActivation, eq(aliasActivation.aliasId, deliveryLogs.emailAddressId))
-    .where(
-      and(eq(deliveryLogs.id, deliveryLogId), eq(aliasActivation.firstMailLogId, deliveryLogs.id)),
-    );
+    .where(eq(deliveryLogs.id, deliveryLogId));
   return row?.sender ? { aliasId: row.aliasId, sender: row.sender } : null;
 }
 
 export async function clearFirstMailOffer(db: Db, deliveryLogId: string): Promise<void> {
   await db
-    .update(aliasActivation)
+    .update(deliveryLogs)
     .set({ firstMailSender: null })
-    .where(eq(aliasActivation.firstMailLogId, deliveryLogId));
+    .where(eq(deliveryLogs.id, deliveryLogId));
 }
 
 /** Nulls the stored sender of every first mail older than the one-tap lifetime. */
 export async function clearExpiredFirstMailSenders(db: Db): Promise<number> {
   const result = await db.execute(sql`
-    update alias_activation
+    update delivery_logs
     set first_mail_sender = null
     where first_mail_sender is not null
-      and first_mail_at < now() - make_interval(days => ${ACTIVATION_TOKEN_TTL_DAYS})
+      and received_at < now() - make_interval(days => ${ACTIVATION_TOKEN_TTL_DAYS})
   `);
   return rowCountOf(result);
 }
@@ -575,8 +580,6 @@ export async function listAliasActivationForOwner(db: Db, userId: bigint) {
       sentAt: aliasActivation.sentAt,
       firstSentAt: aliasActivation.firstSentAt,
       acceptFirstUntil: aliasActivation.acceptFirstUntil,
-      firstMailSender: aliasActivation.firstMailSender,
-      firstMailAt: aliasActivation.firstMailAt,
     })
     .from(aliasActivation)
     .innerJoin(emailAddresses, eq(emailAddresses.id, aliasActivation.aliasId))

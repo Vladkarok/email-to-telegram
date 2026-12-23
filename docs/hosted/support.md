@@ -53,7 +53,9 @@ The bot tells you in a private message when an alias rejects mail (best-effort):
   in 7 days and at most 3 times a day.
 
 Either notice offers a one-tap button that allows the domain when that domain
-authenticated the message. To stop rejected-sender notices across your account
+authenticated the message. When the sender is at a public provider such as Gmail,
+or the alias has no rules yet, the button is **Accept the first mail** instead.
+To stop rejected-sender notices across your account
 for working aliases, tap **Turn off these notices** or send
 `/settings notices off`.
 

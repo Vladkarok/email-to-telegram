@@ -14,7 +14,7 @@ import { MailParseTimeoutError, UnparseableEmailError } from "../mailParsing.js"
 import { parseEmail, sanitizeAddressField } from "../parser.js";
 import { isDuplicate } from "../dedup.js";
 import { findAliasById } from "../../db/repos/aliases.js";
-import { isFirstMailWindowOpen, takeFirstMailWindow } from "../../db/repos/aliasActivation.js";
+import { closeFirstMailWindow, isFirstMailWindowOpen } from "../../db/repos/aliasActivation.js";
 import { listAllowRules } from "../../db/repos/allowRules.js";
 import { findAliasForInbound } from "../inboundRouting.js";
 import { createDeliveryLog } from "../../db/repos/deliveryLogs.js";
@@ -82,7 +82,10 @@ async function admitAndQueue(db: Db, input: PipelineInput): Promise<QueueInbound
   let reason = allowEvaluation.allowed
     ? null
     : (allowEvaluation.reason ?? ("sender_not_allowed" as const));
-  if (reason === "sender_not_allowed" && (await isFirstMailWindowOpen(db, alias.id))) {
+  if (
+    reason === "sender_not_allowed" &&
+    (await isFirstMailWindowOpen(db, alias.id, input.receivedAt))
+  ) {
     // The alias waits for its first mail: any authenticated sender gets in once.
     senderAuth ??= await authenticateSender(rawEmail, envelopeFrom);
     if (senderAuth.status === "temperror") {
@@ -175,8 +178,12 @@ async function queueAllowedInboundEmail(
       return { kind: "duplicate" as const };
     }
 
-    // Another mail may have taken the window while this one was authenticated.
-    if (firstMailSender !== null && !(await isFirstMailWindowOpen(tx, alias.id))) {
+    // Another mail may have taken the window, or the owner named a sender,
+    // while this one was authenticated.
+    if (
+      firstMailSender !== null &&
+      !(await isFirstMailWindowOpen(tx, alias.id, input.receivedAt))
+    ) {
       return { kind: "sender_not_allowed" as const };
     }
 
@@ -216,21 +223,15 @@ async function queueAllowedInboundEmail(
       rawEmailEncryptedAt: input.rawEmailEncryption?.encryptedAt ?? null,
       hasAttachments: parsed.attachments.length > 0,
       reservedAttachmentBytes,
+      firstMailSender,
       finalStatus: "received",
     });
     if (!deliveryLog) {
       return { kind: "duplicate" as const };
     }
 
-    // now() is fixed for the transaction and the alias lock keeps other mail
-    // out, so the window checked above is still open.
-    if (firstMailSender !== null) {
-      await takeFirstMailWindow(tx, {
-        aliasId: alias.id,
-        deliveryLogId: deliveryLog.id,
-        sender: firstMailSender,
-      });
-    }
+    // The alias lock keeps other mail out, so this is the one mail let in.
+    if (firstMailSender !== null) await closeFirstMailWindow(tx, alias.id);
 
     // Hosted monthly usage is charged once the email is accepted into durable processing.
     // This intentionally counts later Telegram send failures because infrastructure was used.

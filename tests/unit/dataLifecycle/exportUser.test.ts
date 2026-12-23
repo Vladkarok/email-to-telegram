@@ -274,8 +274,6 @@ describe("exportHostedUserData", () => {
             sentAt: new Date("2026-10-01T00:00:01.000Z"),
             firstSentAt: new Date("2026-10-01T00:00:01.000Z"),
             acceptFirstUntil: new Date("2026-10-02T00:10:00.000Z"),
-            firstMailSender: null,
-            firstMailAt: null,
           },
           {
             aliasId: "alias-expired",
@@ -291,8 +289,6 @@ describe("exportHostedUserData", () => {
             sentAt: null,
             firstSentAt: null,
             acceptFirstUntil: null,
-            firstMailSender: "person@example.com",
-            firstMailAt: new Date("2026-10-01T12:00:00.000Z"),
           },
         ],
       },
@@ -316,8 +312,6 @@ describe("exportHostedUserData", () => {
         sentAt: "2026-10-01T00:00:01.000Z",
         firstSentAt: "2026-10-01T00:00:01.000Z",
         acceptFirstUntil: "2026-10-02T00:10:00.000Z",
-        firstMailSender: null,
-        firstMailAt: null,
       },
       {
         aliasId: "alias-expired",
@@ -333,8 +327,6 @@ describe("exportHostedUserData", () => {
         sentAt: null,
         firstSentAt: null,
         acceptFirstUntil: null,
-        firstMailSender: "person@example.com",
-        firstMailAt: "2026-10-01T12:00:00.000Z",
       },
     ]);
     expect(JSON.stringify(result)).not.toContain("AbCdEfGhIjKlMnOpQrSt_-");

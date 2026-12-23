@@ -171,7 +171,7 @@ ${safetyNotes}
     notActive: "This alias is paused or deleted.",
     waitingToast: (minutes: number) => `Waiting for ${minutes} minutes.`,
     waiting: (address: string, minutes: number, where: string) =>
-      `⏳ For the next ${minutes} minutes, the first mail to <code>${address}</code> gets in, whoever sends it.\n\nSend one yourself, or start the sign-up or forwarding you need the address for. The mail will arrive in ${where}, with a button to allow its sender.`,
+      `⏳ For the next ${minutes} minutes, the first mail to <code>${address}</code> gets in, whoever sends it. Mail that fails the sender check (DKIM/DMARC) is still rejected.\n\nSend one yourself, or start the sign-up you need the address for. The mail will arrive in ${where}, with a button to allow its sender.`,
     offer: (address: string, sender: string) =>
       `This was the first mail to <code>${address}</code>. Allow <b>${sender}</b>? Until you do, its next mail is rejected.`,
   },

@@ -22,13 +22,21 @@ describe("the allow rule offered for a first mail", () => {
     expect(firstMailRuleFor(auth("alerts@mail.shop.example"))).toBe("mail.shop.example");
   });
 
-  it.each(["gmail.com", "outlook.com", "ukr.net", "icloud.com", "yahoo.co.uk", "hotmail.fr"])(
-    "is the exact address at %s, where anyone can get one",
-    (domain) => {
-      expect(isPublicMailboxDomain(domain)).toBe(true);
-      expect(firstMailRuleFor(auth(`person@${domain}`))).toBe(`person@${domain}`);
-    },
-  );
+  it.each([
+    "gmail.com",
+    "outlook.com",
+    "ukr.net",
+    "icloud.com",
+    "yahoo.co.uk",
+    "hotmail.fr",
+    "live.co.uk",
+    "gmx.fr",
+    "outlook.es",
+    "seznam.cz",
+  ])("is the exact address at %s, where anyone can get one", (domain) => {
+    expect(isPublicMailboxDomain(domain)).toBe(true);
+    expect(firstMailRuleFor(auth(`person@${domain}`))).toBe(`person@${domain}`);
+  });
 
   it("does not take a look-alike for a public mailbox provider", () => {
     expect(isPublicMailboxDomain("yahoo.example.com")).toBe(false);

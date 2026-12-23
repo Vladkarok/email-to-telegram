@@ -1,5 +1,5 @@
 {
-  "id": "418705a9-bf5d-46b8-8e00-05eab3845ebe",
+  "id": "373b55d0-12bf-4e1b-bf9d-0da72531222c",
   "prevId": "38894924-2a8c-4de6-a507-37d6c4b20a9d",
   "version": "7",
   "dialect": "postgresql",
@@ -1085,6 +1085,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "first_mail_sender": {
+          "name": "first_mail_sender",
+          "type": "varchar(320)",
+          "primaryKey": false,
+          "notNull": false
+        },
         "final_status": {
           "name": "final_status",
           "type": "varchar(20)",
@@ -1252,6 +1258,22 @@
           ],
           "isUnique": false,
           "where": "photos_due_at IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_log_first_mail_sender": {
+          "name": "idx_log_first_mail_sender",
+          "columns": [
+            {
+              "expression": "received_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "first_mail_sender IS NOT NULL",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -2273,24 +2295,6 @@
         },
         "accept_first_until": {
           "name": "accept_first_until",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "first_mail_log_id": {
-          "name": "first_mail_log_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "first_mail_sender": {
-          "name": "first_mail_sender",
-          "type": "varchar(320)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "first_mail_at": {
-          "name": "first_mail_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false

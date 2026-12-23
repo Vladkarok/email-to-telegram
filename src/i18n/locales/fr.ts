@@ -177,7 +177,7 @@ ${safetyNotes}
     notActive: "Cet alias est en pause ou supprimé.",
     waitingToast: (minutes: number) => `J'attends ${minutes} minutes.`,
     waiting: (address: string, minutes: number, where: string) =>
-      `⏳ Pendant ${minutes} minutes, le premier e-mail envoyé à <code>${address}</code> passe, quel que soit l'expéditeur.\n\nEnvoyez-en un vous-même, ou lancez l'inscription ou le transfert pour lequel vous avez besoin de l'adresse. L'e-mail arrivera dans ${where}, avec un bouton pour autoriser son expéditeur.`,
+      `⏳ Pendant ${minutes} minutes, le premier e-mail envoyé à <code>${address}</code> passe, quel que soit l'expéditeur. Un e-mail qui échoue à la vérification de l'expéditeur (DKIM/DMARC) reste rejeté.\n\nEnvoyez-en un vous-même, ou lancez l'inscription pour laquelle vous avez besoin de l'adresse. L'e-mail arrivera dans ${where}, avec un bouton pour autoriser son expéditeur.`,
     offer: (address: string, sender: string) =>
       `C'est le premier e-mail reçu à <code>${address}</code>. Autoriser <b>${sender}</b> ? Sinon, son prochain e-mail sera rejeté.`,
   },

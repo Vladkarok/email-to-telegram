@@ -12,6 +12,7 @@ import { eq } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type * as schema from "../db/schema.js";
 import { emailAddresses, type EmailAddress } from "../db/schema.js";
+import { closeFirstMailWindow } from "../db/repos/aliasActivation.js";
 import { addAllowRule, findAllowRuleByMatch, removeAllowRule } from "../db/repos/allowRules.js";
 import {
   checkAllowRuleCreateLimit,
@@ -40,6 +41,10 @@ export type AllowRuleInsertResult =
  * owner's quota lock in hosted mode). With `expected`, the alias row is
  * locked first (`FOR UPDATE`) and nothing is written unless the alias is
  * still active, owned by `ownerId`, and on that chat and routing version.
+ *
+ * Naming a sender ends the wait for a first mail ("Accept the first mail"), so
+ * no other sender gets in. `keepFirstMailWindow` is for the rule offered under
+ * a first mail: a window open by then waits for the next one.
  */
 export async function insertAllowRule(
   tx: Db,
@@ -48,6 +53,7 @@ export async function insertAllowRule(
     ownerId: bigint;
     rule: ParsedAllowValue;
     expected?: ExpectedAliasSnapshot;
+    keepFirstMailWindow?: boolean;
   },
 ): Promise<AllowRuleInsertResult> {
   if (input.expected) {
@@ -77,12 +83,16 @@ export async function insertAllowRule(
     matchType: input.rule.matchType,
     matchValue: input.rule.normalized,
   };
-  if (await findAllowRuleByMatch(tx, match)) return { kind: "duplicate" };
+  if (await findAllowRuleByMatch(tx, match)) {
+    if (!input.keepFirstMailWindow) await closeFirstMailWindow(tx, input.aliasId);
+    return { kind: "duplicate" };
+  }
 
   const limit = await checkAllowRuleCreateLimit(tx, input.ownerId);
   if (!limit.ok) return { kind: "limit", limit };
 
   await addAllowRule(tx, match);
+  if (!input.keepFirstMailWindow) await closeFirstMailWindow(tx, input.aliasId);
   return { kind: "added" };
 }
 
@@ -97,9 +107,10 @@ export async function addAllowRuleForOwner(
   db: Db,
   alias: Pick<EmailAddress, "id" | "createdBy">,
   rule: ParsedAllowValue,
+  options: { expected?: ExpectedAliasSnapshot; keepFirstMailWindow?: boolean } = {},
 ): Promise<AllowRuleInsertResult> {
   return withUserQuotaLock(db, alias.createdBy, (tx) =>
-    insertAllowRule(tx, { aliasId: alias.id, ownerId: alias.createdBy, rule }),
+    insertAllowRule(tx, { aliasId: alias.id, ownerId: alias.createdBy, rule, ...options }),
   );
 }
 

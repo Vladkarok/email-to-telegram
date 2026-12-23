@@ -20,9 +20,8 @@ import { users } from "./users.js";
 //   (or with any surviving succeeded delivery attempt) is "working".
 // - "Accept the first mail" opens a short window (`accept_first_until`) in
 //   which one authenticated mail gets in without an allow rule. The queue
-//   closes it together with that mail's delivery log and keeps the rule its
-//   sender would need (`first_mail_sender`) for the one-tap allow under the
-//   mail. A tap nulls that at once, the cleanup loop after 7 days.
+//   closes it together with that mail's delivery log, which keeps the rule to
+//   offer (`delivery_logs.first_mail_sender`). Adding a rule closes it too.
 // - The bounce notice for a not-yet-working alias claims the row: the claim
 //   spends one of a small lifetime budget (`claims_used`), stamps
 //   `last_claim_at` for the rolling 24 h window, and issues a fresh one-tap
@@ -54,10 +53,6 @@ export const aliasActivation = pgTable(
     sentAt: timestamp("sent_at", { withTimezone: true }),
     firstSentAt: timestamp("first_sent_at", { withTimezone: true }),
     acceptFirstUntil: timestamp("accept_first_until", { withTimezone: true }),
-    // No foreign key: the log may be purged first, and this row outlives it.
-    firstMailLogId: uuid("first_mail_log_id"),
-    firstMailSender: varchar("first_mail_sender", { length: 320 }),
-    firstMailAt: timestamp("first_mail_at", { withTimezone: true }),
   },
   (t) => [
     // The cleanup pass only visits rows that still hold a token or a domain.

@@ -90,7 +90,7 @@ const mockMarkAliasFirstDelivered = vi.fn();
 vi.mock("../../../src/db/repos/aliasActivation.js", () => ({
   markAliasFirstDelivered: (...args: unknown[]): unknown => mockMarkAliasFirstDelivered(...args),
   isFirstMailWindowOpen: vi.fn().mockResolvedValue(false),
-  takeFirstMailWindow: vi.fn().mockResolvedValue(false),
+  closeFirstMailWindow: vi.fn().mockResolvedValue(undefined),
   findFirstMailOffer: vi.fn().mockResolvedValue(null),
 }));
 vi.mock("../../../src/storage/disk.js", () => ({

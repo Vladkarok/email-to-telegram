@@ -97,6 +97,8 @@ export interface UserExport {
     bodyDedupApplied: boolean;
     finalStatus: string;
     billable: boolean;
+    /** The sender offered under a first mail, for up to 7 days. */
+    firstMailSender: string | null;
   }>;
   deliveryAttempts: Array<{
     id: string;
@@ -171,8 +173,6 @@ export interface UserExport {
     sentAt: string | null;
     firstSentAt: string | null;
     acceptFirstUntil: string | null;
-    firstMailSender: string | null;
-    firstMailAt: string | null;
   }>;
   /**
    * Rejected-sender notices of the last 7 days (older rows are deleted). The
@@ -310,6 +310,7 @@ export async function exportHostedUserData(
       bodyDedupApplied: row.bodyDedupApplied,
       finalStatus: row.finalStatus,
       billable: row.billable,
+      firstMailSender: row.firstMailSender,
     })),
     deliveryAttempts: deliveryAttemptRows.map((row) => ({
       id: row.id,
@@ -378,8 +379,6 @@ export async function exportHostedUserData(
         sentAt: isoOrNull(row.sentAt),
         firstSentAt: isoOrNull(row.firstSentAt),
         acceptFirstUntil: isoOrNull(row.acceptFirstUntil),
-        firstMailSender: row.firstMailSender,
-        firstMailAt: isoOrNull(row.firstMailAt),
       };
     }),
     senderRejectionNotices: senderRejectionNoticeRows.map((row) => ({
@@ -555,6 +554,7 @@ async function listDeliveryLogsForUser(db: Db, userId: bigint) {
       bodyDedupApplied: deliveryLogs.bodyDedupApplied,
       finalStatus: deliveryLogs.finalStatus,
       billable: deliveryLogs.billable,
+      firstMailSender: deliveryLogs.firstMailSender,
     })
     .from(deliveryLogs)
     .where(eq(deliveryLogs.userId, userId))

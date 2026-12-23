@@ -153,7 +153,6 @@ async function inboundDomains(): Promise<schema.InboundDomain[]> {
   return pgdb.db.select().from(schema.inboundDomains);
 }
 
-/** Today's hosted alias-creation attempts of OWNER (0 when no bucket row). */
 /** The free plan's weekly limit is below the daily one, which other plans still reach. */
 async function usePersonalPlan(): Promise<void> {
   await pgdb.db
@@ -162,6 +161,7 @@ async function usePersonalPlan(): Promise<void> {
     .where(eq(schema.users.id, OWNER));
 }
 
+/** Today's hosted alias-creation attempts of OWNER (0 when no bucket row). */
 async function creationAttempts(): Promise<number> {
   const rows = await pgdb.db
     .select({ attempts: schema.hostedOnboardingAttempts.attempts })

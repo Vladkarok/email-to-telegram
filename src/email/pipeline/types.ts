@@ -22,6 +22,8 @@ export interface PipelineInput {
   recipientDomain?: string;
   /** The alias the mail was accepted for; the address must still resolve to it. */
   acceptedFor: AcceptedFor;
+  /** When the mail came in, for a mail queued later than that (raw recovery). */
+  receivedAt?: Date;
   /** HTTP request ID for correlating pipeline log entries to an inbound request. */
   correlationId?: string;
   /**

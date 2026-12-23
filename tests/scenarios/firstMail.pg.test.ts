@@ -6,7 +6,9 @@
 import type { CallbackQueryContext, Context } from "grammy";
 import { describe, expect, it } from "vitest";
 import { firstMailAllowCallback, firstMailOpenCallback } from "../../src/activation/firstMail.js";
+import { addAllowRuleForOwner } from "../../src/aliases/allowRules.js";
 import { getMessages } from "../../src/i18n/index.js";
+import { getPending, markPromptEnded, setPending } from "../../src/telegram/session.js";
 import { createMockCtx } from "../helpers/mockContext.js";
 import { hasTestDatabase } from "../helpers/pgTestDb.js";
 import { getDb, runCleanup } from "./entrypoints.js";
@@ -24,6 +26,7 @@ import {
 import { buildMail, publishSenderDomain } from "./mail.js";
 
 const en = getMessages("en");
+let nextMessageId = 500;
 
 function mailFrom(from: string, { signed = true }: { signed?: boolean } = {}): Promise<Buffer> {
   return buildMail({
@@ -50,9 +53,13 @@ describe.skipIf(!hasTestDatabase)(
       callback: (ctx: CallbackQueryContext<Context>) => Promise<void>,
       id: string,
       from = OWNER,
+      messageId = nextMessageId++,
     ) {
       const ctx = createMockCtx({ fromId: Number(from), chatType: "private" });
-      (ctx as unknown as { match: string[] }).match = ["", id];
+      Object.assign(ctx, {
+        match: ["", id],
+        callbackQuery: { message: { message_id: messageId, chat: ctx.chat } },
+      });
       await callback(ctx as unknown as CallbackQueryContext<Context>);
       return ctx;
     }
@@ -183,6 +190,111 @@ describe.skipIf(!hasTestDatabase)(
       ]);
     });
 
+    it("naming a sender ends the wait, so no other sender gets in", async () => {
+      const aliasId = await seedBareAlias();
+      await tap(firstMailOpenCallback, aliasId);
+      const outcome = await addAllowRuleForOwner(
+        getDb(),
+        { id: aliasId, createdBy: OWNER },
+        { matchType: "domain", normalized: ALLOWED_DOMAIN },
+      );
+      expect(outcome).toEqual({ kind: "added" });
+      expect(await send(OTHER_SENDER)).toBe(403);
+      expect(await send(ALLOWED_SENDER)).toBe(202);
+      expect(offers()).toEqual([]);
+    });
+
+    it("a second window leaves the first offer usable, and its tap leaves the window open", async () => {
+      const aliasId = await seedBareAlias();
+      await tap(firstMailOpenCallback, aliasId);
+      expect(await send(ALLOWED_SENDER)).toBe(202);
+      const [first] = await h.deliveryLogs();
+      await tap(firstMailOpenCallback, aliasId);
+      await tap(firstMailAllowCallback, first.id);
+      expect(await rules()).toEqual([{ match_type: "domain", match_value: ALLOWED_DOMAIN }]);
+      expect(await send(OTHER_SENDER)).toBe(202);
+      expect(offers()).toHaveLength(2);
+    });
+
+    it("an alias in privacy mode shows only the domain of an exact address", async () => {
+      publishSenderDomain("gmail.com");
+      const aliasId = await seedBareAlias();
+      await h.query("update email_addresses set privacy_mode_enabled = true");
+      await tap(firstMailOpenCallback, aliasId);
+      expect(await send("someone@gmail.com")).toBe(202);
+      expect(JSON.stringify(h.telegram.callsToChat(OWNER))).not.toContain("someone@");
+      expect(offers()[0].text).toBe(en.firstMail.offer(ALIAS_ADDRESS, "…@gmail.com"));
+      const [log] = await h.deliveryLogs();
+      const allowed = await tap(firstMailAllowCallback, log.id);
+      expect(JSON.stringify(allowed.editMessageText.mock.calls)).not.toContain("someone@");
+      expect(await rules()).toEqual([
+        { match_type: "exact_email", match_value: "someone@gmail.com" },
+      ]);
+    });
+
+    it("an alias that moves during the access check neither waits nor gets the rule", async () => {
+      const aliasId = await seedBareAlias();
+      const stranger = 7_099n;
+      await h.query("insert into chats (id, title, type) values ($1, 'Other', 'supergroup')", [
+        "-1001700000055",
+      ]);
+      // The stranger administers the chat the alias leaves while it is checked.
+      const tapWhileMoving = async (
+        callback: (ctx: CallbackQueryContext<Context>) => Promise<void>,
+        id: string,
+      ) => {
+        await h.query("update email_addresses set chat_id = -1001700000055");
+        const ctx = createMockCtx({ fromId: Number(stranger), chatId: -1001700000055 });
+        Object.assign(ctx, {
+          match: ["", id],
+          callbackQuery: { message: { message_id: nextMessageId++, chat: ctx.chat } },
+        });
+        ctx.api.getChatMember = (async () => {
+          await h.query(
+            "update email_addresses set chat_id = $1, routing_version = routing_version + 1",
+            [OWNER.toString()],
+          );
+          return { status: "administrator" };
+        }) as never;
+        await callback(ctx as unknown as CallbackQueryContext<Context>);
+        return ctx;
+      };
+
+      const opened = await tapWhileMoving(firstMailOpenCallback, aliasId);
+      expect(opened.answerCallbackQuery).toHaveBeenCalledWith({
+        text: en.firstMail.notActive,
+        show_alert: true,
+      });
+      expect(await send(ALLOWED_SENDER)).toBe(403);
+
+      await tap(firstMailOpenCallback, aliasId);
+      expect(await send(ALLOWED_SENDER)).toBe(202);
+      const [log] = await h.deliveryLogs();
+      await tapWhileMoving(firstMailAllowCallback, log.id);
+      expect(await rules()).toEqual([]);
+    });
+
+    it("does nothing on a message whose prompt was just answered", async () => {
+      const aliasId = await seedBareAlias();
+      markPromptEnded(Number(OWNER), 41);
+      const ctx = await tap(firstMailOpenCallback, aliasId, OWNER, 41);
+      expect(ctx.editMessageText).not.toHaveBeenCalled();
+      expect(await h.query("select 1 from alias_activation")).toEqual([]);
+    });
+
+    it("ends the sender prompt open on the tapped message", async () => {
+      const aliasId = await seedBareAlias();
+      setPending(Number(OWNER), {
+        action: "allowrule",
+        aliasId,
+        aliasLocalPart: "inbox",
+        promptChatId: Number(OWNER),
+        promptMessageId: 42,
+      });
+      await tap(firstMailOpenCallback, aliasId, OWNER, 42);
+      expect(getPending(Number(OWNER))).toBeUndefined();
+    });
+
     it("offers the exact address at a public mailbox provider", async () => {
       publishSenderDomain("gmail.com");
       await tap(firstMailOpenCallback, await seedBareAlias());
@@ -228,12 +340,11 @@ describe.skipIf(!hasTestDatabase)(
           deliveryLogRetentionDays: h.config.deliveryLogRetentionDays,
         });
       const sender = async () =>
-        (
-          await h.query<{ s: string | null }>("select first_mail_sender as s from alias_activation")
-        )[0].s;
+        (await h.query<{ s: string | null }>("select first_mail_sender as s from delivery_logs"))[0]
+          .s;
       await cleanup();
       expect(await sender()).toBe(ALLOWED_DOMAIN);
-      await h.query("update alias_activation set first_mail_at = now() - interval '8 days'");
+      await h.query("update delivery_logs set received_at = now() - interval '8 days'");
       await cleanup();
       expect(await sender()).toBeNull();
       await tap(firstMailAllowCallback, log.id);

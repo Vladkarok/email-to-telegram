@@ -25,12 +25,12 @@ free accounts on a hosted instance get a weekly limit on new addresses.
 
 ### Upgrade notes
 
-- **One database migration (`0016`)**, additive only: four columns on
-  `alias_activation`. The previous version keeps working with it.
+- **One database migration (`0016`)**, additive only: a column on
+  `alias_activation`, and a column and a partial index on `delivery_logs`. The previous version keeps working with it.
 - **Hosted mode:** a free account can create 5 aliases in 7 days, or as many as
   the free plan's alias limit if you raised that above 5. Aliases created in
   the last 7 days count from the first day. Self-hosted mode has no such limit.
-- The `/export_me` JSON has schema version 8 (three new first-mail fields).
+- The `/export_me` JSON has schema version 8 (two new first-mail fields).
 
 ### Added
 
@@ -47,6 +47,9 @@ free accounts on a hosted instance get a weekly limit on new addresses.
 
 - The messages for a new, a resumed and a still unused alias without allow rules
   start with that button; the question who will send is one tap away.
+- **Notices about a bounced or rejected mail** no longer offer to allow the whole
+  domain of a public mailbox provider such as Gmail. They offer to accept the
+  first mail instead, also when the alias has no allow rules.
 
 ## [1.20.1] — 2026-12-23
 

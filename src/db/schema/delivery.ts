@@ -66,6 +66,10 @@ export const deliveryLogs = pgTable(
     // Both NULL once nothing is owed. See email/latePhotos.ts.
     pendingPhotoIds: uuid("pending_photo_ids").array(),
     photosDueAt: timestamp("photos_due_at", { withTimezone: true }),
+    // For a mail that "Accept the first mail" let in: the allow rule its sender
+    // needs, offered under the mail (activation/firstMail.ts). NULL for any
+    // other mail, once the rule is added, and after 7 days.
+    firstMailSender: varchar("first_mail_sender", { length: 320 }),
     finalStatus: varchar("final_status", { length: 20 }).notNull().default("received"),
     billable: boolean("billable").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -93,6 +97,10 @@ export const deliveryLogs = pgTable(
     index("idx_log_photos_due")
       .on(t.photosDueAt)
       .where(sql`photos_due_at IS NOT NULL`),
+    // The cleanup pass only visits logs that still hold a first-mail sender.
+    index("idx_log_first_mail_sender")
+      .on(t.receivedAt)
+      .where(sql`first_mail_sender IS NOT NULL`),
   ],
 );
 

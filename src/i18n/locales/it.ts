@@ -177,7 +177,7 @@ ${safetyNotes}
     notActive: "Questo alias è in pausa o eliminato.",
     waitingToast: (minutes: number) => `Aspetto ${minutes} minuti.`,
     waiting: (address: string, minutes: number, where: string) =>
-      `⏳ Per ${minutes} minuti la prima email inviata a <code>${address}</code> passa, chiunque la mandi.\n\nInviane una tu, oppure avvia l'iscrizione o l'inoltro per cui ti serve l'indirizzo. L'email arriverà in ${where}, con un pulsante per autorizzare il mittente.`,
+      `⏳ Per ${minutes} minuti la prima email inviata a <code>${address}</code> passa, chiunque la mandi. Un'email che non supera la verifica del mittente (DKIM/DMARC) viene comunque rifiutata.\n\nInviane una tu, oppure avvia l'iscrizione per cui ti serve l'indirizzo. L'email arriverà in ${where}, con un pulsante per autorizzare il mittente.`,
     offer: (address: string, sender: string) =>
       `È la prima email arrivata a <code>${address}</code>. Autorizzare <b>${sender}</b>? Finché non lo fai, la sua prossima email verrà rifiutata.`,
   },
