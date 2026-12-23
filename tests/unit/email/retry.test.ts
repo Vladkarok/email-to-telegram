@@ -922,8 +922,63 @@ describe("runRetryWorker", () => {
     expect(fits.richIneligibleReason).toBeUndefined();
   });
 
+  it.each([
+    ["closes privacy mail whose view link has expired", true, 25, 0],
+    ["closes privacy mail whose view link is about to expire", true, 24 - 4 / 60, 0],
+    ["sends privacy mail while its view link still opens", true, 24 - 6 / 60, 1],
+    ["sends other mail whatever its age", false, 25, 1],
+  ])("%s", async (_, privacyModeEnabled, ageHours, sends) => {
+    const receivedAt = new Date(Date.now() - ageHours * 3_600_000);
+    mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n, receivedAt }]);
+    mockFindAliasById.mockResolvedValue({ ...fakeAlias, privacyModeEnabled });
+
+    await runRetryWorker(fakeDb, fakeApi, { settings });
+
+    expect(mockSendTelegramMessage).toHaveBeenCalledTimes(sends);
+    expect(mockCloseLog).toHaveBeenCalledTimes(1 - sends);
+    expect(mockRefundAcceptedEmail).toHaveBeenCalledTimes(1 - sends);
+    expect(mockCreateDeliveryViewLink).toHaveBeenCalledTimes(privacyModeEnabled ? sends : 0);
+  });
+
+  it("closes privacy mail whose view link ran out while the retry prepared it", async () => {
+    const receivedAt = new Date(Date.now() - 23 * 3_600_000);
+    mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n, receivedAt }]);
+    mockFindAliasById.mockResolvedValue({ ...fakeAlias, privacyModeEnabled: true });
+    const clock = vi.spyOn(Date, "now");
+    mockCreateDeliveryViewLink.mockImplementationOnce(() => {
+      clock.mockReturnValue(receivedAt.getTime() + 24 * 3_600_000 - 1000);
+      return Promise.resolve();
+    });
+
+    try {
+      await runRetryWorker(fakeDb, fakeApi, { settings });
+    } finally {
+      clock.mockRestore();
+    }
+
+    expect(mockSendTelegramMessage).not.toHaveBeenCalled();
+    expect(mockCloseLog).toHaveBeenCalledOnce();
+    expect(mockRefundAcceptedEmail).toHaveBeenCalledOnce();
+  });
+
+  it("gives reserved attachment storage back when the view link expired before preparation", async () => {
+    mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
+    mockFindAliasById.mockResolvedValue({ ...fakeAlias, privacyModeEnabled: true });
+    mockReadPreparation.mockResolvedValue({ prepared: false });
+    mockReadRawEmail.mockResolvedValue(MAIL_WITH_PDF);
+
+    await runRetryWorker(fakeDb, fakeApi, { settings });
+
+    expect(mockSendTelegramMessage).not.toHaveBeenCalled();
+    expect(mockDecrementStorage).toHaveBeenCalledWith(fakeDb, 7n, {
+      attachmentBytes: BigInt(PDF_CONTENT.length),
+    });
+    expect(mockRefundAcceptedEmail).toHaveBeenCalledOnce();
+  });
+
   it("hides body and photos in privacy mode, creating a view link with rawEmailTtlHours and no attachment links", async () => {
-    mockFindFailedLogs.mockResolvedValue([fakeLog]);
+    const recentLog = { ...fakeLog, receivedAt: new Date(Date.now() - 3_600_000) };
+    mockFindFailedLogs.mockResolvedValue([recentLog]);
     mockFindAliasById.mockResolvedValue({ ...fakeAlias, privacyModeEnabled: true });
     mockListAttachments.mockResolvedValue([
       {
@@ -962,7 +1017,7 @@ describe("runRetryWorker", () => {
       Date,
     ];
     expect(viewLogId).toBe(fakeLog.id);
-    expect(expiresAt).toEqual(new Date(fakeLog.receivedAt.getTime() + 72 * 3_600_000));
+    expect(expiresAt).toEqual(new Date(recentLog.receivedAt.getTime() + 72 * 3_600_000));
 
     const [, opts] = mockSendTelegramMessage.mock.calls[0] as [unknown, { text: string }];
     expect(opts.text).toContain("https://mail.example.com/view/");

@@ -383,6 +383,11 @@ export function sendFailureLogFields(attempt: SettledAttempt): {
   };
 }
 
+/** A privacy view link lives as long as the raw email it shows, counted from the arrival. */
+export function privacyViewExpiresAt(receivedAt: Date, rawEmailTtlHours: number): Date {
+  return new Date(receivedAt.getTime() + rawEmailTtlHours * 60 * 60 * 1000);
+}
+
 /**
  * Renders the attempt's text: the email itself, or in privacy mode an alert
  * with a one-time view link that expires with the raw email.
@@ -418,7 +423,7 @@ export async function renderAttemptMessage(
     db,
     deliveryLog.id,
     input.publicBaseUrl,
-    new Date(deliveryLog.receivedAt.getTime() + input.rawEmailTtlHours * 60 * 60 * 1000),
+    privacyViewExpiresAt(deliveryLog.receivedAt, input.rawEmailTtlHours),
   );
   return {
     text: renderPrivacyAlert(

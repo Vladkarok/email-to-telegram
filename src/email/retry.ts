@@ -24,6 +24,7 @@ import {
 } from "../db/repos/deliveryAttempts.js";
 import { readAttemptRoute } from "./deliveryRoute.js";
 import {
+  privacyViewExpiresAt,
   renderAttemptMessage,
   runDeliveryAttempt,
   sendFailureLogFields,
@@ -67,6 +68,11 @@ const PENDING_RAW_MIN_AGE_MS = 2 * 60 * 1000;
 // A pending raw email whose processing took the process down this often is
 // given up on, so one mail cannot keep the service in a crash loop.
 const MAX_PENDING_RAW_CRASHES = 3;
+
+// A privacy alert is sent only while its view link has at least this long to
+// live: longer than its send can take (three 30 s timeouts and the backoff),
+// so the link still opens when the alert arrives.
+const MIN_VIEW_LINK_LIFE_MS = 5 * 60 * 1000;
 
 export interface RetryWorkerOptions {
   settings: DeliverySettings;
@@ -390,6 +396,15 @@ async function retryDelivery(
     await afterClosedPermanentlyFailed();
   };
 
+  const closeUnsent = async (): Promise<void> => {
+    const released = await closeUnsentUnpreparedLog(db, deliveryLog, settings.attachmentDir);
+    if (released.handled) {
+      if (released.closed) await afterClosedPermanentlyFailed();
+    } else {
+      await closePermanentlyFailed();
+    }
+  };
+
   if (!deliveryLog.rawEmailPath) {
     await closePermanentlyFailed();
     return;
@@ -420,15 +435,22 @@ async function retryDelivery(
       { deliveryLogId: deliveryLog.id, aliasStatus: attemptRoute.aliasStatus ?? undefined },
       "retry worker: alias unavailable, giving up",
     );
-    const released = await closeUnavailableUnpreparedLog(db, deliveryLog, settings.attachmentDir);
-    if (released.handled) {
-      if (released.closed) await afterClosedPermanentlyFailed();
-    } else {
-      await closePermanentlyFailed();
-    }
+    await closeUnsent();
     return;
   }
   const { alias, route } = attemptRoute;
+  const privacyMode = alias.privacyModeEnabled ?? false;
+
+  // Plan retention can keep the raw email longer than its view link lives. An
+  // alert whose link no longer opens is not a delivery.
+  const viewExpiresAt = privacyViewExpiresAt(deliveryLog.receivedAt, settings.rawEmailTtlHours);
+  const viewLinkExpiring = (): boolean =>
+    privacyMode && viewExpiresAt.getTime() - Date.now() < MIN_VIEW_LINK_LIFE_MS;
+  if (viewLinkExpiring()) {
+    log.warn({ deliveryLogId: deliveryLog.id }, "retry worker: view link expired, giving up");
+    await closeUnsent();
+    return;
+  }
 
   // Re-read and re-parse raw email. Only a missing file is a lost mail; any
   // other read error (EIO, a failed decrypt) may pass, so it propagates and
@@ -457,7 +479,6 @@ async function retryDelivery(
     await closePermanentlyFailed();
     return;
   }
-  const privacyMode = alias.privacyModeEnabled ?? false;
 
   // Stores the attachments if the first attempt never did (it was deferred
   // over the in-flight cap, or the process died after the 202); otherwise
@@ -495,6 +516,13 @@ async function retryDelivery(
     publicBaseUrl: settings.publicBaseUrl,
     rawEmailTtlHours: settings.rawEmailTtlHours,
   });
+
+  // Parsing waits its turn behind other mail, so the time may have run out.
+  if (viewLinkExpiring()) {
+    log.warn({ deliveryLogId: deliveryLog.id }, "retry worker: view link expired, giving up");
+    await closePermanentlyFailed();
+    return;
+  }
 
   await runDeliveryAttempt(db, api, {
     path: "retry",
@@ -556,12 +584,12 @@ async function retryDelivery(
 }
 
 /**
- * Atomically closes an unprepared log whose alias is unavailable and releases
+ * Atomically closes an unprepared log that will not be sent and releases
  * its reserved attachment storage. Only a missing (`ENOENT`) or unparseable raw
  * file falls back to closing without releasing; transient read or DB errors propagate so
  * the retry worker leaves the log retryable instead of leaking bytes.
  */
-async function closeUnavailableUnpreparedLog(
+async function closeUnsentUnpreparedLog(
   db: Db,
   deliveryLog: {
     id: string;

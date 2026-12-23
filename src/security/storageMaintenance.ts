@@ -6,8 +6,8 @@ import {
   backfillAttachmentFile,
   backfillRawEmailFile,
   clearStorageBackfillMeta,
-  listPendingRawEmails,
   overwritePendingRawEmailMeta,
+  scanPendingRawEmails,
   type PendingRawEmailMeta,
 } from "../storage/disk.js";
 import {
@@ -25,6 +25,11 @@ export interface StorageMaintenanceSummary {
   metadataLogs: number;
   pendingRawEmails: number;
   skippedMissingFiles: number;
+  /**
+   * Pending metadata files that could not be read. The mail next to them may
+   * still need its old key, so check them before retiring one.
+   */
+  unreadablePendingMetadata: number;
 }
 
 export async function rewrapStoredEncryptionKeys(
@@ -37,6 +42,7 @@ export async function rewrapStoredEncryptionKeys(
     metadataLogs: 0,
     pendingRawEmails: 0,
     skippedMissingFiles: 0,
+    unreadablePendingMetadata: 0,
   };
 
   const encryptedAttachments = await db
@@ -153,8 +159,9 @@ export async function rewrapStoredEncryptionKeys(
     summary.metadataLogs++;
   }
 
-  const pendingRawEmails = await listPendingRawEmails(rawEmailDir);
-  for (const pendingRawEmail of pendingRawEmails) {
+  const { pending, unreadable } = await scanPendingRawEmails(rawEmailDir);
+  summary.unreadablePendingMetadata = unreadable.length;
+  for (const { meta: pendingRawEmail } of pending) {
     const pendingMode = parseStorageEncryptionMode(
       pendingRawEmail.rawEmailEncryptionMode,
       "pending raw email",
@@ -193,6 +200,7 @@ export async function backfillStoredEncryption(
     metadataLogs: 0,
     pendingRawEmails: 0,
     skippedMissingFiles: 0,
+    unreadablePendingMetadata: 0,
   };
   const rewrittenRawPaths = new Map<string, StorageEncryptionMetadata>();
 
@@ -322,8 +330,9 @@ export async function backfillStoredEncryption(
     summary.metadataLogs++;
   }
 
-  const pendingRawEmails = await listPendingRawEmails(rawEmailDir);
-  for (const pendingRawEmail of pendingRawEmails) {
+  const { pending, unreadable } = await scanPendingRawEmails(rawEmailDir);
+  summary.unreadablePendingMetadata = unreadable.length;
+  for (const { meta: pendingRawEmail } of pending) {
     if ((pendingRawEmail.rawEmailEncryptionMode ?? "none") !== "none") continue;
 
     try {

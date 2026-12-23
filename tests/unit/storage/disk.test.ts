@@ -68,7 +68,15 @@ describe("pending raw email metadata", () => {
 
     const dayDir = join(root, "2026-04-07");
     await mkdir(dayDir, { recursive: true });
-    await writeFile(join(dayDir, "broken.eml.pending.json"), "{not json");
+    for (const [name, text] of Object.entries({
+      broken: "{not json",
+      null: "null",
+      list: "[]",
+      empty: "{}",
+      pathless: '{"localPart":"alerts"}',
+    })) {
+      await writeFile(join(dayDir, `${name}.eml.pending.json`), text);
+    }
     await writePendingRawEmailMeta(join(dayDir, "ok.eml"), {
       localPart: "alerts",
       envelopeFrom: null,

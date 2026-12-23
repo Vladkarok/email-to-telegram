@@ -426,6 +426,8 @@ rewrapped.
 For staged local-key rotation, keep the new write key in `MASTER_ENCRYPTION_KEY`
 and list older read-only keys in `MASTER_ENCRYPTION_KEYRING` as
 `key-id=base64_or_hex_key;key-id-2=...` until you finish rewrapping stored DEKs.
+The rewrap summary must show `unreadablePendingMetadata: 0` before you remove an
+old key; the log names any file it could not read.
 
 Nightly backups created via `BACKUP_DIR` contain only the PostgreSQL dump. Keep
 the attachment/raw-mail directories alongside those backups, and if encryption
