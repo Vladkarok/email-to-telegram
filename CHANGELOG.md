@@ -18,6 +18,10 @@ that has been running in production.
 
 ## [Unreleased]
 
+## [1.22.1] — 2026-12-23
+
+The hosted bot links to its rules. No migrations or configuration changes.
+
 ### Changed & Fixed
 
 - **Links to the acceptable use rules:** `/help` of the hosted bot and the message
