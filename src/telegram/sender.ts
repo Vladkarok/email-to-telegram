@@ -32,6 +32,8 @@ export interface SendOptions {
   richMessagesEnabled?: boolean;
   /** Set when a non-empty body has no `richHtml` because a limit was hit. */
   richIneligibleReason?: RichIneligibleReason;
+  /** Classic text only. A message deleted meanwhile does not stop the send. */
+  replyToMessageId?: number;
 }
 
 export interface SendResult {
@@ -132,6 +134,7 @@ async function sendClassicTelegramMessage(
   const other: {
     parse_mode?: ParseMode;
     message_thread_id?: number;
+    reply_parameters?: { message_id: number; allow_sending_without_reply: true };
     link_preview_options: { is_disabled: true };
   } = {
     link_preview_options: { is_disabled: true },
@@ -141,6 +144,12 @@ async function sendClassicTelegramMessage(
   }
   if (opts.threadId !== null) {
     other.message_thread_id = Number(opts.threadId);
+  }
+  if (opts.replyToMessageId !== undefined) {
+    other.reply_parameters = {
+      message_id: opts.replyToMessageId,
+      allow_sending_without_reply: true,
+    };
   }
 
   const outcome = await sendWithRetries(

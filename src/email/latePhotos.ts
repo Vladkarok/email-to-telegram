@@ -1,0 +1,252 @@
+/**
+ * Photos that a delivered mail still owes its chat.
+ *
+ * The text of a mail is sent first and settles its log as `delivered`; its
+ * photos follow. A flood limit, a Telegram outage or a crash in between must
+ * not lose them, so the settle also records the photos as owed
+ * (`pending_photo_ids`, `photos_due_at`), and the photo phase of the attempt
+ * (deliveryAttempt.ts) clears what arrived. What is left the retry worker
+ * sends here, as download links: a photo that may already have arrived is not
+ * posted a second time.
+ */
+import type { Api } from "grammy";
+import type { Logger } from "pino";
+import { splitAttachmentFallback, type AttachmentLink } from "./renderer.js";
+import { mintDownloadLink } from "./deliveryAttachments.js";
+import { readAttemptRoute } from "./deliveryRoute.js";
+import type { DeliverySettings } from "./deliverySettings.js";
+import type { Db } from "./pipeline/types.js";
+import { listAttachmentsByDeliveryLogId } from "../db/repos/attachments.js";
+import { findSucceededAttempt } from "../db/repos/deliveryAttempts.js";
+import {
+  claimDuePhotos,
+  findLogsWithDuePhotos,
+  setPendingPhotos,
+  type LogWithDuePhotos,
+} from "../db/repos/deliveryLogs.js";
+import {
+  recordAttachmentsLost,
+  recordTelegramSendFailure,
+  type DeliveryPath,
+} from "../observability/metrics.js";
+import { repairChatMigration } from "../telegram/chatMigration.js";
+import {
+  isPermanentRefusal,
+  isRecipientSideFailure,
+  type TelegramSendFailure,
+} from "../telegram/errorClassifier.js";
+import { sendTelegramMessage } from "../telegram/sender.js";
+import { RETRY_TEXT_WAIT_BUDGET_MS, WaitBudget } from "../telegram/waitBudget.js";
+import { getLogger } from "../utils/logger.js";
+import { pipelineTracker } from "../utils/inFlight.js";
+
+/** How long the holder of owed photos has before another run takes them over. */
+export const PHOTO_PHASE_MAX_MS = 10 * 60 * 1000;
+/** The wait after a failure that names none, or a shorter one. */
+const PHOTO_RETRY_DELAY_MS = 2 * 60 * 1000;
+/** Photos still owed this long after their text are given up on. */
+const PHOTO_GIVE_UP_MS = 24 * 60 * 60 * 1000;
+
+/** What a download link needs to know about a stored photo. */
+export interface OwedPhoto {
+  id: string;
+  filename: string;
+  sizeBytes: number;
+}
+
+export interface PhotoLinksResult<T extends OwedPhoto> {
+  /** The photos whose link message did not land. */
+  missing: T[];
+  /** Why; absent when all landed. */
+  failure?: TelegramSendFailure;
+}
+
+/** Sends download links for photos, in as many messages as they need. Stops at the first failure. */
+export async function sendPhotoLinks<T extends OwedPhoto>(
+  db: Db,
+  api: Api,
+  input: {
+    photos: readonly T[];
+    chatId: bigint;
+    threadId: bigint | null;
+    replyToMessageId?: number;
+    publicBaseUrl: string;
+    attachmentTtlHours: number;
+  },
+  waitBudget: WaitBudget,
+): Promise<PhotoLinksResult<T>> {
+  const links = await Promise.all(
+    input.photos.map(async (photo): Promise<AttachmentLink> => {
+      const token = await mintDownloadLink(db, photo.id, input.attachmentTtlHours);
+      return {
+        filename: photo.filename,
+        sizeBytes: photo.sizeBytes,
+        url: `${input.publicBaseUrl}/dl/${token}`,
+      };
+    }),
+  );
+
+  let sent = 0;
+  for (const part of splitAttachmentFallback(links)) {
+    const result = await sendTelegramMessage(
+      api,
+      {
+        chatId: input.chatId,
+        threadId: input.threadId,
+        text: part.text,
+        ...(input.replyToMessageId !== undefined
+          ? { replyToMessageId: input.replyToMessageId }
+          : {}),
+      },
+      waitBudget,
+    );
+    if (!result.ok) {
+      recordTelegramSendFailure(result.error);
+      return { missing: input.photos.slice(sent), failure: result.failure };
+    }
+    sent += part.links.length;
+  }
+  return { missing: [] };
+}
+
+/**
+ * Records what is left after an attempt to send owed photos: nothing, a later
+ * try, or a loss when Telegram refused for good. Best effort: after a failed
+ * write the photos stay owed as they were, which can only repeat a link.
+ */
+export async function settleOwedPhotos(
+  db: Db,
+  input: {
+    path: DeliveryPath;
+    log: Logger;
+    deliveryLogId: string;
+    missingIds: string[];
+    failure: TelegramSendFailure | undefined;
+    waitBudget: WaitBudget;
+  },
+): Promise<void> {
+  const { deliveryLogId, missingIds, failure } = input;
+  try {
+    if (missingIds.length === 0) {
+      await setPendingPhotos(db, deliveryLogId, null);
+    } else if (failure && isPermanentRefusal(failure)) {
+      await setPendingPhotos(db, deliveryLogId, null);
+      recordAttachmentsLost(input.path, missingIds.length, isRecipientSideFailure(failure));
+    } else {
+      const delayMs = Math.max(PHOTO_RETRY_DELAY_MS, input.waitBudget.floodLeftMs);
+      await setPendingPhotos(db, deliveryLogId, {
+        ids: missingIds,
+        dueAt: new Date(Date.now() + delayMs),
+      });
+    }
+  } catch (err: unknown) {
+    input.log.error({ err, deliveryLogId }, "delivery.pending_photos_persist_failed");
+  }
+}
+
+/** The retry worker's pass over owed photos, one log at a time. */
+export async function sendDuePhotos(
+  db: Db,
+  api: Api,
+  { settings, shouldStop }: { settings: DeliverySettings; shouldStop: () => boolean },
+): Promise<void> {
+  const log = getLogger();
+  for (const dueLog of await findLogsWithDuePhotos(db, new Date())) {
+    if (shouldStop()) {
+      log.info("retry worker: stopping before the next pending photos");
+      return;
+    }
+    if (pipelineTracker.isActive(dueLog.id)) continue;
+    try {
+      const claimed = await claimDuePhotos(db, dueLog, new Date(Date.now() + PHOTO_PHASE_MAX_MS));
+      if (!claimed) continue;
+      await pipelineTracker.runFor(dueLog.id, () => sendOwedPhotos(db, api, dueLog, settings));
+    } catch (err: unknown) {
+      // The claim moved the due time, so a later run tries again.
+      log.error({ err, deliveryLogId: dueLog.id }, "retry worker: pending photos failed");
+    }
+  }
+}
+
+async function sendOwedPhotos(
+  db: Db,
+  api: Api,
+  dueLog: LogWithDuePhotos,
+  settings: DeliverySettings,
+): Promise<void> {
+  const log = getLogger();
+  const deliveryLogId = dueLog.id;
+
+  const giveUp = async (reason: string, recipientSide: boolean): Promise<void> => {
+    await setPendingPhotos(db, deliveryLogId, null);
+    recordAttachmentsLost("retry", dueLog.pendingPhotoIds.length, recipientSide);
+    log.warn(
+      { deliveryLogId, missingPhotos: dueLog.pendingPhotoIds.length, reason },
+      "retry worker: giving up on pending photos",
+    );
+  };
+
+  const textAttempt = await findSucceededAttempt(db, deliveryLogId);
+  if (!textAttempt || Date.now() - textAttempt.createdAt.getTime() > PHOTO_GIVE_UP_MS) {
+    await giveUp("too_old", false);
+    return;
+  }
+  const attemptRoute = await readAttemptRoute(db, dueLog.emailAddressId);
+  if (!attemptRoute.ok) {
+    await giveUp("alias_unavailable", true);
+    return;
+  }
+  // Links in the chat would show what privacy mode, switched on since, hides.
+  if (attemptRoute.alias.privacyModeEnabled) {
+    await giveUp("privacy_mode", true);
+    return;
+  }
+  const owed = new Set(dueLog.pendingPhotoIds);
+  const photos = (await listAttachmentsByDeliveryLogId(db, deliveryLogId))
+    .filter((row) => owed.has(row.id))
+    .map((row) => ({
+      id: row.id,
+      filename: row.originalFilename ?? "attachment",
+      sizeBytes: row.sizeBytes ?? 0,
+    }));
+  if (photos.length === 0) {
+    await giveUp("attachments_gone", false);
+    return;
+  }
+
+  const { route } = attemptRoute;
+  const sameChat =
+    textAttempt.targetChatId === route.chatId && textAttempt.targetThreadId === route.threadId;
+  const waitBudget = new WaitBudget(RETRY_TEXT_WAIT_BUDGET_MS);
+  const { missing, failure } = await sendPhotoLinks(
+    db,
+    api,
+    {
+      photos,
+      chatId: route.chatId,
+      threadId: route.threadId,
+      ...(sameChat && textAttempt.telegramMessageId !== null
+        ? { replyToMessageId: Number(textAttempt.telegramMessageId) }
+        : {}),
+      publicBaseUrl: settings.publicBaseUrl,
+      attachmentTtlHours: settings.attachmentTtlHours,
+    },
+    waitBudget,
+  );
+  if (failure?.migrateToChatId != null) {
+    // The next run reads the repaired route.
+    await repairChatMigration(db, api, route.chatId, failure.migrateToChatId);
+  }
+  await settleOwedPhotos(db, {
+    path: "retry",
+    log,
+    deliveryLogId,
+    missingIds: missing.map((photo) => photo.id),
+    failure,
+    waitBudget,
+  });
+  log.info(
+    { deliveryLogId, photos: photos.length, missingPhotos: missing.length },
+    "retry worker: tried links for pending photos",
+  );
+}

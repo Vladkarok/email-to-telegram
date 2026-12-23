@@ -32,6 +32,7 @@ const { isMissingFileError: actualIsMissingFileError } = await vi.importActual<
   typeof import("../../../src/storage/disk.js")
 >("../../../src/storage/disk.js");
 const mockReadPreparation = vi.fn();
+const mockClearReservation = vi.fn();
 const mockMarkPrepared = vi.fn();
 const mockMarkProcessing = vi.fn();
 const mockCreateAttachment = vi.fn();
@@ -47,8 +48,12 @@ vi.mock("../../../src/db/repos/deliveryLogs.js", () => ({
   findDeliveryLogByRawEmailPath: (...args: unknown[]): unknown =>
     mockFindDeliveryLogByRawEmailPath(...args),
   // Always a promise: the code chains .catch() on these, and a reset mock returns undefined.
-  settleDeliveryLogAfterSend: (...args: unknown[]): Promise<unknown> =>
-    Promise.resolve(mockSettleLog(...args)),
+  // The owed photos are left out: tests/db/latePhotos.pg.test.ts covers them.
+  settleDeliveryLogAfterSend: (db: unknown, id: unknown, outcome: unknown): Promise<unknown> =>
+    Promise.resolve(mockSettleLog(db, id, outcome)),
+  setPendingPhotos: (): Promise<void> => Promise.resolve(),
+  findLogsWithDuePhotos: (): Promise<unknown[]> => Promise.resolve([]),
+  clearAttachmentReservation: (...args: unknown[]): unknown => mockClearReservation(...args),
   closeDeliveryLogPermanentlyFailed: (...args: unknown[]): Promise<unknown> =>
     Promise.resolve(mockCloseLog(...args)),
   reopenDeliveryLogAfterMigration: (...args: unknown[]): Promise<unknown> =>
@@ -67,6 +72,7 @@ vi.mock("../../../src/db/repos/attachments.js", () => ({
   createAttachment: (...args: unknown[]): unknown => mockCreateAttachment(...args),
 }));
 vi.mock("../../../src/db/repos/storageUsage.js", () => ({
+  getUserStorageUsage: (): Promise<unknown> => Promise.resolve({}),
   decrementUserStorageUsage: (...args: unknown[]): unknown => mockDecrementStorage(...args),
 }));
 vi.mock("../../../src/db/repos/attachmentLinks.js", () => ({
@@ -232,6 +238,7 @@ describe("runRetryWorker", () => {
     mockSetCrashCount.mockResolvedValue(true);
     // Default: the first attempt already prepared the attachments.
     mockReadPreparation.mockResolvedValue({ prepared: true });
+    mockClearReservation.mockResolvedValue(null);
     mockMarkPrepared.mockResolvedValue(undefined);
     mockMarkProcessing.mockResolvedValue(true);
     mockDeleteDir.mockResolvedValue(undefined);
@@ -689,19 +696,19 @@ describe("runRetryWorker", () => {
     mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
     mockFindAliasById.mockResolvedValue({ ...fakeAlias, status: "paused" });
     mockReadPreparation.mockResolvedValue({ prepared: false });
+    mockClearReservation.mockResolvedValue({ userId: 7n, bytes: 26n });
     mockReadRawEmail.mockResolvedValue(MAIL_WITH_PDF);
 
     await runRetryWorker(fakeDb, fakeApi, { settings });
 
     expect(mockCloseLog).toHaveBeenCalledOnce();
     expect(mockCloseLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
-    expect(mockMarkPrepared).toHaveBeenCalledWith(fakeDb, fakeLog.id);
     expect(mockCloseLog.mock.invocationCallOrder[0]).toBeLessThan(
-      mockMarkPrepared.mock.invocationCallOrder[0] ?? 0,
+      mockClearReservation.mock.invocationCallOrder[0] ?? 0,
     );
     expect(mockDeleteDir).toHaveBeenCalledWith(`/data/attachments/${fakeLog.id}`);
     expect(mockDecrementStorage).toHaveBeenCalledWith(fakeDb, 7n, {
-      attachmentBytes: BigInt(PDF_CONTENT.length),
+      attachmentBytes: 26n,
     });
     expect(mockWriteAttachment).not.toHaveBeenCalled();
     expect(mockRefundAcceptedEmail).toHaveBeenCalledOnce();
@@ -715,22 +722,21 @@ describe("runRetryWorker", () => {
 
     await runRetryWorker(fakeDb, fakeApi, { settings });
 
-    expect(mockMarkPrepared).not.toHaveBeenCalled();
     expect(mockDecrementStorage).not.toHaveBeenCalled();
+    expect(mockDeleteDir).not.toHaveBeenCalled();
     expect(mockCloseLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
   });
 
-  it("closes the log when the raw email for an unavailable-alias release is missing (ENOENT)", async () => {
+  it("gives reserved storage back even when the raw email is missing (ENOENT)", async () => {
     mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
-    mockFindAliasById.mockResolvedValue({ ...fakeAlias, status: "deleted" });
-    mockReadPreparation.mockResolvedValue({ prepared: false });
+    mockClearReservation.mockResolvedValue({ userId: 7n, bytes: 26n });
     mockReadRawEmail.mockRejectedValue(
       Object.assign(new Error("ENOENT: no such file"), { code: "ENOENT" }),
     );
 
     await runRetryWorker(fakeDb, fakeApi, { settings });
 
-    expect(mockDecrementStorage).not.toHaveBeenCalled();
+    expect(mockDecrementStorage).toHaveBeenCalledWith(fakeDb, 7n, { attachmentBytes: 26n });
     expect(mockCloseLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
     expect(mockResetLog).not.toHaveBeenCalled();
   });
@@ -739,6 +745,7 @@ describe("runRetryWorker", () => {
     mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
     mockFindAliasById.mockResolvedValue({ ...fakeAlias, status: "paused" });
     mockReadPreparation.mockResolvedValue({ prepared: false });
+    mockClearReservation.mockResolvedValue({ userId: 7n, bytes: 26n });
     mockReadRawEmail.mockResolvedValue(MAIL_WITH_PDF);
     mockDecrementStorage.mockRejectedValueOnce(new Error("db connection lost"));
 
@@ -754,19 +761,19 @@ describe("runRetryWorker", () => {
       .mockResolvedValueOnce(fakeAlias)
       .mockResolvedValueOnce({ ...fakeAlias, status: "deleted" });
     mockReadPreparation.mockResolvedValue({ prepared: false });
+    mockClearReservation.mockResolvedValue({ userId: 7n, bytes: 26n });
     mockReadRawEmail.mockResolvedValue(MAIL_WITH_PDF);
 
     await runRetryWorker(fakeDb, fakeApi, { settings });
 
     expect(mockCloseLog).toHaveBeenCalledOnce();
     expect(mockCloseLog).toHaveBeenCalledWith(fakeDb, fakeLog.id);
-    expect(mockMarkPrepared).toHaveBeenCalledWith(fakeDb, fakeLog.id);
     expect(mockCloseLog.mock.invocationCallOrder[0]).toBeLessThan(
-      mockMarkPrepared.mock.invocationCallOrder[0] ?? 0,
+      mockClearReservation.mock.invocationCallOrder[0] ?? 0,
     );
     expect(mockDeleteDir).toHaveBeenCalledWith(`/data/attachments/${fakeLog.id}`);
     expect(mockDecrementStorage).toHaveBeenCalledWith(fakeDb, 7n, {
-      attachmentBytes: BigInt(PDF_CONTENT.length),
+      attachmentBytes: 26n,
     });
     expect(mockWriteAttachment).not.toHaveBeenCalled();
     expect(mockRefundAcceptedEmail).toHaveBeenCalledOnce();
@@ -965,13 +972,14 @@ describe("runRetryWorker", () => {
     mockFindFailedLogs.mockResolvedValue([{ ...fakeLog, userId: 7n }]);
     mockFindAliasById.mockResolvedValue({ ...fakeAlias, privacyModeEnabled: true });
     mockReadPreparation.mockResolvedValue({ prepared: false });
+    mockClearReservation.mockResolvedValue({ userId: 7n, bytes: 26n });
     mockReadRawEmail.mockResolvedValue(MAIL_WITH_PDF);
 
     await runRetryWorker(fakeDb, fakeApi, { settings });
 
     expect(mockSendTelegramMessage).not.toHaveBeenCalled();
     expect(mockDecrementStorage).toHaveBeenCalledWith(fakeDb, 7n, {
-      attachmentBytes: BigInt(PDF_CONTENT.length),
+      attachmentBytes: 26n,
     });
     expect(mockRefundAcceptedEmail).toHaveBeenCalledOnce();
   });

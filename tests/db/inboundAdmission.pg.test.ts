@@ -694,6 +694,18 @@ describe.skipIf(!hasTestDatabase)("inbound admission on Postgres", () => {
       const result = await queueInboundEmail(pgdb.db, queueInput(withAttachment));
       expect(result).toMatchObject({ queued: false, result: { reason: "storage_limit" } });
       expect(await usage()).toEqual({ deliveredCount: 1, rejectedCount: 1 });
+
+      // The log records the bytes the queue charged for the attachment.
+      await pgdb.db.update(schema.userStorageUsage).set({ rawEmailBytes: 0n });
+      expect(await queueInboundEmail(pgdb.db, queueInput(withAttachment))).toMatchObject({
+        queued: true,
+      });
+      const charged = (await storage())?.attachmentBytes;
+      expect(charged).toBeGreaterThan(0n);
+      expect((await logs()).map((row) => row.reservedAttachmentBytes).sort()).toEqual([
+        0n,
+        charged,
+      ]);
     });
 
     it("does not count a message size rejection", async () => {

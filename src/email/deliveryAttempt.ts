@@ -17,7 +17,6 @@
 import type { Api } from "grammy";
 import type { Logger } from "pino";
 import {
-  renderAttachmentFallback,
   renderEmailForDelivery,
   renderPrivacyAlert,
   normalizeRenderMode,
@@ -26,6 +25,7 @@ import {
 } from "./renderer.js";
 import type { ParsedEmail } from "./types.js";
 import type { DeliveryRoute } from "./deliveryRoute.js";
+import { PHOTO_PHASE_MAX_MS, sendPhotoLinks, settleOwedPhotos } from "./latePhotos.js";
 import { handleDeadRoute } from "./deadRoute.js";
 import { createPrivacyViewUrl } from "./privacy.js";
 import {
@@ -40,6 +40,7 @@ import {
   retryDispositionForError,
   type RetryDisposition,
   type TelegramErrorClass,
+  type TelegramSendFailure,
 } from "../telegram/errorClassifier.js";
 import { RETRY_TEXT_WAIT_BUDGET_MS, WaitBudget } from "../telegram/waitBudget.js";
 import { repairChatMigration } from "../telegram/chatMigration.js";
@@ -49,18 +50,14 @@ import {
   settleDeliveryLogAfterSend,
   type DeliverySendOutcome,
 } from "../db/repos/deliveryLogs.js";
-import { createAttachmentLink } from "../db/repos/attachmentLinks.js";
 import { markAliasFirstDelivered } from "../db/repos/aliasActivation.js";
 import type { DeliveryLog } from "../db/schema.js";
 import { refundAcceptedEmail } from "../billing/usageRefund.js";
 import {
-  recordAttachmentsLost,
   recordDeliveryLatency,
   recordDeliveryLost,
-  recordTelegramSendFailure,
   type DeliveryPath,
 } from "../observability/metrics.js";
-import { generateDownloadToken } from "../utils/tokens.js";
 import { retryAsync } from "../utils/retryAsync.js";
 import type { Db } from "./pipeline/types.js";
 
@@ -156,8 +153,8 @@ export async function runDeliveryAttempt(
 ): Promise<DeliveryAttemptResult> {
   const { log, deliveryLog, route, path } = input;
   const events = ATTEMPT_EVENTS[path];
-  // One budget for the waits of every send below, except a retry's text. Once
-  // the text is out nothing sends the photos again, so those may wait. A flood
+  // One budget for the waits of every send below, except a retry's text. A
+  // photo put off past it only arrives as a link, so those may wait. A flood
   // limit holds for every send, whichever budget it came up under.
   const waitBudget = new WaitBudget();
   const textWaitBudget =
@@ -175,6 +172,8 @@ export async function runDeliveryAttempt(
   const status: DeliverySendOutcome = result.ok
     ? "delivered"
     : input.failedStatus(retryDispositionForError(result.failure ?? result.error));
+
+  const owesPhotos = !input.privacyMode && input.photos.length > 0;
 
   // Persist the attempt row and the final status atomically, with bounded
   // retries: the send already happened, so a failed write here would leave the
@@ -194,7 +193,17 @@ export async function runDeliveryAttempt(
             errorText: result.error ?? null,
             errorClass,
           });
-          await settleDeliveryLogAfterSend(workDb, deliveryLog.id, status);
+          await settleDeliveryLogAfterSend(
+            workDb,
+            deliveryLog.id,
+            status,
+            result.ok && owesPhotos
+              ? {
+                  ids: input.photos.map((photo) => photo.id),
+                  dueAt: new Date(Date.now() + PHOTO_PHASE_MAX_MS),
+                }
+              : null,
+          );
         }),
       POST_SEND_PERSIST_RETRY,
     );
@@ -297,10 +306,10 @@ export async function runDeliveryAttempt(
   };
 
   // Send image attachments as Telegram photos (replied to the text message)
-  if (!input.privacyMode && input.photos.length > 0) {
-    // Photos the chat has neither as a photo nor as a link so far. The log is
-    // already `delivered`, so nothing sends these again.
-    let missingPhotos = input.photos.length;
+  if (owesPhotos) {
+    // Photos the chat has neither as a photo nor as a link so far.
+    let missingPhotos = input.photos;
+    let failure: TelegramSendFailure | undefined;
     try {
       const photoResult = await sendTelegramPhotos(
         api,
@@ -312,55 +321,55 @@ export async function runDeliveryAttempt(
         },
         waitBudget,
       );
-      missingPhotos = photoResult.failedPhotos.length;
+      missingPhotos = photoResult.failedPhotos;
 
       const photoMigrateTo = photoResult.failure?.migrateToChatId ?? null;
       if (photoMigrateTo != null) {
         return await abortAttemptForMigration(photoMigrateTo);
       } else if (photoResult.blocked) {
-        // A message with links would be refused as well, so none are created.
-        log.warn({ deliveryLogId: deliveryLog.id, missingPhotos }, events.photosBlocked);
-      } else if (photoResult.failedPhotos.length > 0) {
-        const fallbackLinks: AttachmentLink[] = await Promise.all(
-          photoResult.failedPhotos.map(async (photo) => {
-            const { token, expiresAt } = generateDownloadToken(photo.id, input.attachmentTtlHours);
-            await createAttachmentLink(db, photo.id, token, expiresAt);
-            return {
-              filename: photo.filename,
-              sizeBytes: photo.sizeBytes,
-              url: `${input.publicBaseUrl}/dl/${token}`,
-            };
-          }),
+        // A message with links would be refused as well: the retry worker
+        // sends it once the flood limit is over.
+        log.warn(
+          { deliveryLogId: deliveryLog.id, missingPhotos: missingPhotos.length },
+          events.photosBlocked,
         );
-
-        const fallbackResult = await sendTelegramMessage(
+      } else if (missingPhotos.length > 0) {
+        const fallback = await sendPhotoLinks(
+          db,
           api,
           {
+            photos: missingPhotos,
             chatId: route.chatId,
             threadId: route.threadId,
-            text: renderAttachmentFallback(fallbackLinks),
+            publicBaseUrl: input.publicBaseUrl,
+            attachmentTtlHours: input.attachmentTtlHours,
           },
           waitBudget,
         );
-
-        if (fallbackResult.ok) {
-          missingPhotos = 0;
-        } else {
-          recordTelegramSendFailure(fallbackResult.error);
+        missingPhotos = fallback.missing;
+        failure = fallback.failure;
+        if (failure) {
           log.error(
-            { deliveryLogId: deliveryLog.id, error: fallbackResult.error },
+            { deliveryLogId: deliveryLog.id, error: failure.description },
             events.fallbackFailed,
           );
           // The upgrade can just as easily land on this last send.
-          if (fallbackResult.failure?.migrateToChatId != null) {
-            return await abortAttemptForMigration(fallbackResult.failure.migrateToChatId);
+          if (failure.migrateToChatId != null) {
+            return await abortAttemptForMigration(failure.migrateToChatId);
           }
         }
       }
     } catch (err: unknown) {
       log.error({ err, deliveryLogId: deliveryLog.id }, events.secondaryFailed);
     }
-    if (missingPhotos > 0) recordAttachmentsLost(path, missingPhotos);
+    await settleOwedPhotos(db, {
+      path,
+      log,
+      deliveryLogId: deliveryLog.id,
+      missingIds: missingPhotos.map((photo) => photo.id),
+      failure,
+      waitBudget,
+    });
   }
 
   recordDeliveryLatency(path, deliveryLog.receivedAt, firstMessageAcceptedAt);

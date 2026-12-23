@@ -7,6 +7,8 @@ import {
   isNotNull,
   inArray,
   lt,
+  lte,
+  asc,
   count,
   exists,
   gte,
@@ -164,17 +166,102 @@ async function setDeliveryLogStatus(
   await db.update(deliveryLogs).set({ finalStatus }).where(eq(deliveryLogs.id, id));
 }
 
+/** Photos the text's chat still lacks, and when they may be sent as links. */
+export interface PendingPhotos {
+  ids: string[];
+  dueAt: Date;
+}
+
+const NO_PENDING_PHOTOS = { pendingPhotoIds: null, photosDueAt: null } as const;
+
 /**
  * Records the outcome of a send, inside the transaction that inserts its
  * attempt row: `delivered`, `failed` (left for the retry worker) or
- * `permanently_failed`.
+ * `permanently_failed`. `pendingPhotos`: the photos a delivered text is still
+ * to be followed by, so a crash before they are sent does not lose them.
  */
 export async function settleDeliveryLogAfterSend(
   db: Db,
   id: string,
   outcome: DeliverySendOutcome,
+  pendingPhotos: PendingPhotos | null = null,
 ): Promise<void> {
-  await setDeliveryLogStatus(db, id, outcome);
+  await db
+    .update(deliveryLogs)
+    .set({
+      finalStatus: outcome,
+      ...(pendingPhotos
+        ? { pendingPhotoIds: pendingPhotos.ids, photosDueAt: pendingPhotos.dueAt }
+        : NO_PENDING_PHOTOS),
+    })
+    .where(eq(deliveryLogs.id, id));
+}
+
+/** Replaces what a delivered log still owes; null once nothing is. */
+export async function setPendingPhotos(
+  db: Db,
+  id: string,
+  pendingPhotos: PendingPhotos | null,
+): Promise<void> {
+  await db
+    .update(deliveryLogs)
+    .set(
+      pendingPhotos
+        ? { pendingPhotoIds: pendingPhotos.ids, photosDueAt: pendingPhotos.dueAt }
+        : NO_PENDING_PHOTOS,
+    )
+    .where(eq(deliveryLogs.id, id));
+}
+
+export type LogWithDuePhotos = Pick<DeliveryLog, "id" | "emailAddressId"> & {
+  pendingPhotoIds: string[];
+  photosDueAt: Date;
+};
+
+/** Delivered logs whose photos are due, the longest waiting first. */
+export async function findLogsWithDuePhotos(db: Db, now: Date): Promise<LogWithDuePhotos[]> {
+  const rows = await db
+    .select({
+      id: deliveryLogs.id,
+      emailAddressId: deliveryLogs.emailAddressId,
+      pendingPhotoIds: deliveryLogs.pendingPhotoIds,
+      photosDueAt: deliveryLogs.photosDueAt,
+    })
+    .from(deliveryLogs)
+    .where(
+      and(
+        eq(deliveryLogs.finalStatus, "delivered" satisfies FinalDeliveryStatus),
+        lte(deliveryLogs.photosDueAt, now),
+      ),
+    )
+    .orderBy(asc(deliveryLogs.photosDueAt));
+  return rows.flatMap((row) =>
+    row.photosDueAt
+      ? [{ ...row, pendingPhotoIds: row.pendingPhotoIds ?? [], photosDueAt: row.photosDueAt }]
+      : [],
+  );
+}
+
+/**
+ * Takes a log's due photos by moving their due time to `nextDueAt`; false when
+ * they were sent, taken or rescheduled since the selection.
+ */
+export async function claimDuePhotos(
+  db: Db,
+  log: Pick<LogWithDuePhotos, "id" | "photosDueAt">,
+  nextDueAt: Date,
+): Promise<boolean> {
+  const result = await db
+    .update(deliveryLogs)
+    .set({ photosDueAt: nextDueAt })
+    .where(
+      and(
+        eq(deliveryLogs.id, log.id),
+        eq(deliveryLogs.finalStatus, "delivered" satisfies FinalDeliveryStatus),
+        eq(deliveryLogs.photosDueAt, log.photosDueAt),
+      ),
+    );
+  return (result.rowCount ?? 0) > 0;
 }
 
 /**
@@ -203,7 +290,11 @@ export async function closeDeliveryLogPermanentlyFailed(db: Db, id: string): Pro
  * the retry resends to the new chat.
  */
 export async function reopenDeliveryLogAfterMigration(db: Db, id: string): Promise<void> {
-  await setDeliveryLogStatus(db, id, "failed");
+  // The resend carries every photo again.
+  await db
+    .update(deliveryLogs)
+    .set({ finalStatus: "failed" satisfies DeliveryLogStatus, ...NO_PENDING_PHOTOS })
+    .where(eq(deliveryLogs.id, id));
 }
 
 /** Leaves a log retryable after an unexpected error in a delivery attempt. */
@@ -256,6 +347,29 @@ export async function readDeliveryLogPreparation(
     .from(deliveryLogs)
     .where(eq(deliveryLogs.id, id));
   return row ? { prepared: row.processingStartedAt != null } : null;
+}
+
+/**
+ * Zeroes what the queue stage reserved for a log's attachments and returns it.
+ * Null when the attachments were prepared (their rows own the bytes) or the
+ * log is gone. For the transaction that closed the log, which holds its row
+ * lock: the two statements see one state.
+ */
+export async function clearAttachmentReservation(
+  tx: Db,
+  id: string,
+): Promise<{ userId: bigint | null; bytes: bigint } | null> {
+  const [row] = await tx
+    .select({
+      userId: deliveryLogs.userId,
+      bytes: deliveryLogs.reservedAttachmentBytes,
+      processingStartedAt: deliveryLogs.processingStartedAt,
+    })
+    .from(deliveryLogs)
+    .where(eq(deliveryLogs.id, id));
+  if (!row || row.processingStartedAt !== null) return null;
+  await tx.update(deliveryLogs).set({ reservedAttachmentBytes: 0n }).where(eq(deliveryLogs.id, id));
+  return { userId: row.userId, bytes: row.bytes };
 }
 
 /**

@@ -562,7 +562,56 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
     expect((await readDeliveryLog(t.db, log.id)).finalStatus).toBe("delivered");
   });
 
-  describe("attachments lost after the text", () => {
+  describe("attachments lost or owed after the text", () => {
+    const owedPhotos = async (): Promise<{ ids: string[] | null; minutes: number | null }> => {
+      const { pendingPhotoIds, photosDueAt } = await readDeliveryLog(t.db, log.id);
+      return {
+        ids: pendingPhotoIds,
+        minutes: photosDueAt && Math.round((photosDueAt.getTime() - Date.now()) / 60_000),
+      };
+    };
+    const NOTHING = { ids: null, minutes: null };
+
+    it("owes every photo from the moment the text is settled until they arrive", async () => {
+      const photo = await seedPhoto("cat");
+      let during: unknown;
+      mockSendTelegramPhotos.mockImplementation(async () => {
+        during = await owedPhotos();
+        return { ok: true, failedPhotos: [] };
+      });
+      await attempt(photoInputs([photo]));
+      expect(during).toEqual({ ids: [photo.id], minutes: 10 });
+      expect(await owedPhotos()).toEqual(NOTHING);
+    });
+
+    it("owes nothing in privacy mode or after a failed text", async () => {
+      const photo = await seedPhoto("cat");
+      await attempt({ ...photoInputs([photo]), privacyMode: true });
+      expect(await owedPhotos()).toEqual(NOTHING);
+      mockSendTelegramMessage.mockResolvedValue(RETRYABLE);
+      await attempt({ ...photoInputs([photo]), attemptNo: 2 });
+      expect(await owedPhotos()).toEqual(NOTHING);
+    });
+
+    it("keeps owing the photos whose links an outage held back", async () => {
+      const [sent, held] = [await seedPhoto("a"), await seedPhoto("b")];
+      mockSendTelegramPhotos.mockResolvedValue({
+        ok: false,
+        failedPhotos: [photoItem(held)],
+        failure: RETRYABLE.failure,
+      });
+      mockSendTelegramMessage
+        .mockResolvedValueOnce({ ok: true, telegramMessageId: 42 })
+        .mockResolvedValueOnce({
+          ok: false,
+          error: "network",
+          failure: describeSendError(new Error("network")),
+        });
+      await attempt(photoInputs([sent, held]));
+      expect(await owedPhotos()).toEqual({ ids: [held.id], minutes: 2 });
+      expect(await lost("initial")).toBe(0);
+    });
+
     const lost = (path: string): Promise<number> =>
       metricValue("email_to_telegram_attachments_lost_total", { path });
 
@@ -618,7 +667,8 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
       // The text only.
       expect(mockSendTelegramMessage).toHaveBeenCalledOnce();
       expect(await t.db.select().from(schema.attachmentLinks)).toHaveLength(0);
-      expect(await lost("initial")).toBe(11);
+      expect(await lost("initial")).toBe(0);
+      expect((await owedPhotos()).ids).toHaveLength(11);
       expect(logger.warn).toHaveBeenCalledExactlyOnceWith(
         { deliveryLogId: log.id, missingPhotos: 11 },
         ATTEMPT_EVENTS.initial.photosBlocked,
@@ -626,11 +676,12 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
       expect((await readDeliveryLog(t.db, log.id)).finalStatus).toBe("delivered");
     });
 
-    it("counts photos when the attachment phase throws", async () => {
+    it("still owes the photos when the attachment phase throws", async () => {
       const photo = await seedPhoto("cat");
       mockSendTelegramPhotos.mockRejectedValue(new Error("disk gone"));
       await attempt(photoInputs([photo]));
-      expect(await lost("initial")).toBe(1);
+      expect(await lost("initial")).toBe(0);
+      expect(await owedPhotos()).toEqual({ ids: [photo.id], minutes: 2 });
     });
 
     it("counts nothing when the photos or their links arrive", async () => {
@@ -654,6 +705,7 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
       });
       expect(await attempt(photoInputs([photo]))).toBe("chat_migrated");
       expect(await lost("initial")).toBe(0);
+      expect(await owedPhotos()).toEqual(NOTHING);
     });
   });
 

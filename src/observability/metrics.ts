@@ -18,6 +18,7 @@ import {
 } from "../db/repos/usage.js";
 import { classifyTelegramError, type TelegramErrorClass } from "../telegram/errorClassifier.js";
 import { PLAN_CODES } from "../billing/plans.js";
+import { noteAttachmentsLost } from "./attachmentHealth.js";
 import { noteRawInboundOutcome } from "./inboundHealth.js";
 
 type Db = NodePgDatabase<typeof schema>;
@@ -164,7 +165,7 @@ const deliveriesLostTotal = new Counter({
 
 const attachmentsLostTotal = new Counter({
   name: "email_to_telegram_attachments_lost_total",
-  help: "Image attachments of a delivered mail that reached the chat neither as a photo nor as a download link, by path (initial, retry). The text was delivered, so the mail is not in email_to_telegram_deliveries_lost_total and is not retried.",
+  help: "Image attachments of a delivered mail that reached the chat neither as a photo nor as a download link, by path (initial, retry). Counted once they are given up on: photos a flood limit or an outage held back are first sent later as links. The text was delivered, so the mail is not in email_to_telegram_deliveries_lost_total.",
   labelNames: ["path"] as const,
   registers: [metricsRegistry],
 });
@@ -555,8 +556,18 @@ export function recordDeliveryLost(stage: DeliveryLostStage): void {
   deliveriesLostTotal.inc({ stage });
 }
 
-export function recordAttachmentsLost(path: DeliveryPath, count: number): void {
+/**
+ * One call per mail that lost attachments for good; photos still waiting for
+ * a later try are not lost. `recipientSide`: only the recipient could have
+ * prevented it.
+ */
+export function recordAttachmentsLost(
+  path: DeliveryPath,
+  count: number,
+  recipientSide: boolean,
+): void {
   attachmentsLostTotal.inc({ path }, count);
+  noteAttachmentsLost(recipientSide);
 }
 
 /**

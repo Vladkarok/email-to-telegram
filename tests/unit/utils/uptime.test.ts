@@ -26,6 +26,9 @@ const { runUptimeCheck, noteBackupResult, resetUptimeAlertStateForTests, healthc
 const { notePreflightAuth, noteRawInboundOutcome, resetInboundHealthForTests } =
   await import("../../../src/observability/inboundHealth.js");
 
+const { noteAttachmentsLost, resetAttachmentHealthForTests } =
+  await import("../../../src/observability/attachmentHealth.js");
+
 function makeDb(healthy: boolean) {
   return {
     execute: healthy
@@ -63,6 +66,7 @@ describe("runUptimeCheck", () => {
     vi.clearAllMocks();
     vi.unstubAllGlobals();
     resetInboundHealthForTests();
+    resetAttachmentHealthForTests();
     resetUptimeAlertStateForTests();
     mockCountLost.mockReset();
     mockCountLost.mockResolvedValue(0);
@@ -237,6 +241,18 @@ describe("runUptimeCheck", () => {
       const [, since, ignored] = mockCountLost.mock.calls[0] as [unknown, Date, unknown];
       expect(Math.abs(Date.now() - HOUR_MS - since.getTime())).toBeLessThan(5_000);
       expect(ignored).toBeNull();
+    });
+
+    it("alerts on three mails that lost photos in the last hour, not on two", async () => {
+      mockCountLost.mockResolvedValue(2);
+      noteAttachmentsLost(false, Date.now() - HOUR_MS - 1000);
+      noteAttachmentsLost(false);
+      noteAttachmentsLost(false);
+      expect(await alertsFor({})).toEqual([]);
+
+      noteAttachmentsLost(true);
+      expect(await alertsFor({ ignoreRecipientSideLosses: true })).toEqual([]);
+      expect(await alertsFor({})).toEqual([expect.stringContaining("failed (lost_mail)")]);
     });
 
     it("leaves out recipient-side losses when asked to", async () => {

@@ -5,6 +5,7 @@ import { and, eq, isNotNull, isNull, lt, ne, notExists, sql } from "drizzle-orm"
 import { deliveryLogs, attachments, users } from "../db/schema.js";
 import type * as schema from "../db/schema.js";
 import { deleteFile, deleteDir } from "./disk.js";
+import { releaseUnpreparedAttachments } from "./attachmentReservation.js";
 import { getLogger } from "../utils/logger.js";
 import { decrementUserStorageUsage } from "../db/repos/storageUsage.js";
 import { deleteExpiredDeliveryViewLinks } from "../db/repos/deliveryViewLinks.js";
@@ -59,7 +60,14 @@ export async function runCleanup(db: Db, config: CleanupConfig): Promise<void> {
   // this run keeps the logs; the next run tries again.
   const markersReconciled = await reconcileActivationMarkers(db, log);
   await cleanAttachments(db, config.attachmentDir, config.attachmentTtlHours, now, log);
-  await cleanRawEmails(db, config.rawEmailDir, config.rawEmailTtlHours, now, log);
+  await cleanRawEmails(
+    db,
+    config.rawEmailDir,
+    config.attachmentDir,
+    config.rawEmailTtlHours,
+    now,
+    log,
+  );
   if (markersReconciled) {
     await cleanDeliveryLogs(db, config.deliveryLogRetentionDays, now, log);
   } else {
@@ -266,6 +274,7 @@ async function cleanOrphanedDirs(
 async function cleanRawEmails(
   db: Db,
   rawEmailDir: string,
+  attachmentDir: string,
   ttlHours: number,
   now: number,
   log: ReturnType<typeof getLogger>,
@@ -320,6 +329,7 @@ async function cleanRawEmails(
         // The raw file is the only retry source; once it expires an
         // undelivered log can never deliver, so close it out.
         const closed = await closeDeliveryLogOnRawExpiry(tx, row.id, clearedRaw);
+        if (closed) await releaseUnpreparedAttachments(tx, row.id, attachmentDir);
         // A retry that claimed the log after the selection above keeps its
         // raw columns: it closes the log itself when the file is gone, and a
         // later run clears them and gives the storage back.

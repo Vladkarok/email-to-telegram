@@ -1,6 +1,6 @@
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { and, count, eq, isNull, notInArray, or } from "drizzle-orm";
-import { deliveryAttempts, type NewDeliveryAttempt } from "../schema.js";
+import { and, count, desc, eq, isNull, notInArray, or } from "drizzle-orm";
+import { deliveryAttempts, type DeliveryAttempt, type NewDeliveryAttempt } from "../schema.js";
 import type * as schema from "../schema.js";
 
 type Db = NodePgDatabase<typeof schema>;
@@ -18,6 +18,25 @@ export async function insertDeliveryAttempt(
     .onConflictDoNothing({
       target: [deliveryAttempts.deliveryLogId, deliveryAttempts.attemptNo],
     });
+}
+
+/** The latest attempt whose text the chat got; null when there is none. */
+export async function findSucceededAttempt(
+  db: Db,
+  deliveryLogId: string,
+): Promise<DeliveryAttempt | null> {
+  const [row] = await db
+    .select()
+    .from(deliveryAttempts)
+    .where(
+      and(
+        eq(deliveryAttempts.deliveryLogId, deliveryLogId),
+        eq(deliveryAttempts.status, "succeeded"),
+      ),
+    )
+    .orderBy(desc(deliveryAttempts.attemptNo))
+    .limit(1);
+  return row ?? null;
 }
 
 export async function countAttemptsByLog(db: Db, deliveryLogId: string): Promise<number> {
