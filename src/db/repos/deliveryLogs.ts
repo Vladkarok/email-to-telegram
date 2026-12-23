@@ -279,11 +279,13 @@ export async function closeDeliveryLogPermanentlyFailed(db: Db, id: string): Pro
  * the retry resends to the new chat.
  */
 export async function reopenDeliveryLogAfterMigration(db: Db, id: string): Promise<void> {
-  // The resend carries every photo again.
+  // The resend carries every photo again. It needs the raw email: a log whose
+  // raw email expired meanwhile stays delivered and owes its photos, which then
+  // reach the new chat as links.
   await db
     .update(deliveryLogs)
     .set({ finalStatus: "failed" satisfies DeliveryLogStatus, ...NO_PENDING_PHOTOS })
-    .where(eq(deliveryLogs.id, id));
+    .where(and(eq(deliveryLogs.id, id), isNotNull(deliveryLogs.rawEmailPath)));
 }
 
 /**
@@ -463,7 +465,7 @@ export const RAW_EXPIRY_CLOSABLE_STATUSES = [
  * source, so a non-final log can never deliver. Takes the caller's transaction
  * so the close commits with the storage decrement. True when this statement
  * closed the log (a lost mail); false when it was already final, claimed by a
- * retry or gone, and then nothing was written.
+ * retry, cleared by another run or gone, and then nothing was written.
  */
 export async function closeDeliveryLogOnRawExpiry(
   tx: Db,
@@ -478,6 +480,7 @@ export async function closeDeliveryLogOnRawExpiry(
     .where(
       and(
         eq(deliveryLogs.id, id),
+        isNotNull(deliveryLogs.rawEmailPath),
         inArray(deliveryLogs.finalStatus, [...RAW_EXPIRY_CLOSABLE_STATUSES]),
       ),
     );

@@ -28,6 +28,7 @@ import {
   markDeliveryLogProcessing,
   reopenDeliveryLogAfterMigration,
   resetDeliveryLogAfterError,
+  setPendingPhotos,
   settleDeliveryLogAfterSend,
   type ClearedRawEmailColumns,
   type DeliveryLogStatus,
@@ -296,6 +297,19 @@ describe.skipIf(!hasTestDatabase)("delivery-log lifecycle on real Postgres", () 
     expect(await claimDeliveryLogForRetry(t.db, id)).toBe(true);
   });
 
+  it("keeps a log without a raw email delivered after a migration, still owing its photos", async () => {
+    const id = await seedLog("delivered");
+    const owed = { ids: ["00000000-0000-4000-8000-000000000001"], dueAt: new Date() };
+    await setPendingPhotos(t.db, id, owed);
+    await clearRawColumnsOfFinalLog(t.db, id, CLEARED_RAW);
+    await reopenDeliveryLogAfterMigration(t.db, id);
+    expect(await readLog(id)).toMatchObject({
+      finalStatus: "delivered",
+      pendingPhotoIds: owed.ids,
+      photosDueAt: owed.dueAt,
+    });
+  });
+
   it.each([
     ["retrying", "failed"],
     ["processing", "failed"],
@@ -323,6 +337,15 @@ describe.skipIf(!hasTestDatabase)("delivery-log lifecycle on real Postgres", () 
   });
 
   describe("closeDeliveryLogOnRawExpiry", () => {
+    it("leaves a log whose raw columns another run cleared", async () => {
+      const { id } = await seedDeliveryLog(t.db, alias, {
+        finalStatus: "failed",
+        rawEmailPath: null,
+      });
+      expect(await closeDeliveryLogOnRawExpiry(t.db, id, CLEARED_RAW)).toBe(false);
+      expect((await readLog(id)).finalStatus).toBe("failed");
+    });
+
     it.each(RAW_EXPIRY_CLOSABLE_STATUSES)(
       "closes a %s log and clears its raw columns",
       async (status) => {
