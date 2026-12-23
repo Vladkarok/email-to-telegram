@@ -273,11 +273,12 @@ describe("creation result replies", () => {
     ]);
   });
 
-  it("the weekly limit names the day the next alias can be created", async () => {
+  it("the weekly limit names the day the next alias can be created and links the rules", async () => {
     const nextAt = new Date("2026-12-28T00:00:00.000Z");
-    expect(await replyFor({ kind: "weekly_limit", limit: 5, nextAt })).toEqual([
-      [en.newemail.weeklyLimitReached(5, "December 28")],
-    ]);
+    const [[text, opts]] = await replyFor({ kind: "weekly_limit", limit: 5, nextAt });
+    expect(text).toContain("You can create the next one on December 28.");
+    expect(text).toContain('/hosted/acceptable-use/">Acceptable use rules</a>');
+    expect(opts).toMatchObject({ parse_mode: "HTML" });
   });
 
   it("rate_limited replies with the throttle message", async () => {

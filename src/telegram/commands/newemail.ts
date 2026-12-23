@@ -5,6 +5,7 @@ import { getDb } from "../../db/client.js";
 import { FIRST_MAIL_WINDOW_MINUTES } from "../../db/repos/aliasActivation.js";
 import { findChatById } from "../../db/repos/chats.js";
 import { getConfig } from "../../config.js";
+import { ACCEPTABLE_USE_URL } from "../projectLinks.js";
 import { higherLimitsContactLine } from "../../billing/selfServe.js";
 import { hasActiveHostedUser, type LimitResult } from "../../billing/limits.js";
 import {
@@ -254,7 +255,9 @@ export async function replyForAliasCreation(
             month: "long",
             timeZone: "UTC",
           }).format(result.nextAt),
+          messages.common.acceptableUse(ACCEPTABLE_USE_URL),
         ),
+        { parse_mode: "HTML", link_preview_options: { is_disabled: true } },
       );
       return;
     case "chat_migrated":

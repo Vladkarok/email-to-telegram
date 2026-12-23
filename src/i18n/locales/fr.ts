@@ -27,6 +27,7 @@ export const fr = {
     chatNotFoundShort: "Chat introuvable.",
     ruleNotFoundShort: "Règle introuvable.",
     closeButton: "✖ Fermer",
+    acceptableUse: (url: string) => `<a href="${url}">Règles d'utilisation</a> (en anglais)`,
     languageHint:
       "🌐 Également disponible en English, Українська, Italiano — utilisez /language pour changer.",
   },
@@ -164,8 +165,8 @@ ${safetyNotes}
     deliveringTo: (chatTitle: string) => `\nLivraison vers : <b>${chatTitle}</b>`,
     aliasLimitReached: (used: number | undefined, limit: number, more: string) =>
       `📦 Limite du plan atteinte : ${used ?? limit}/${limit} alias utilisés. ${more}`,
-    weeklyLimitReached: (limit: number, date: string) =>
-      `📦 Le plan gratuit permet ${limit} nouveaux alias en 7 jours, et vous les avez tous utilisés. Les alias supprimés comptent aussi. Vous pourrez créer le suivant le ${date}.`,
+    weeklyLimitReached: (limit: number, date: string, rules: string) =>
+      `📦 Le plan gratuit permet ${limit} nouveaux alias en 7 jours, et vous les avez tous utilisés. Les alias supprimés comptent aussi. Vous pourrez créer le suivant le ${date}.\n\n${rules}`,
     cancelledToast: "Annulé.",
     invalidAllowFormat:
       "❌ Format invalide. Utilisez un domaine (ex. <code>github.com</code>) ou un e-mail (ex. <code>user@example.com</code>).",

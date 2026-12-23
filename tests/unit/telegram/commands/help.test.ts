@@ -23,6 +23,7 @@ describe("/help command", () => {
     expect(text).toContain("/language");
     expect(text).toContain("https://github.com/Vladkarok/email-to-telegram/issues");
     expect(text).toMatch(/Message .* or open an issue/);
+    expect(text).toContain("/hosted/acceptable-use/");
   });
 
   it("hides all billing commands in hosted mode without a billing provider", async () => {
@@ -65,6 +66,7 @@ describe("/help command", () => {
     expect(text).not.toContain("/billing");
     expect(text).not.toContain("/plan");
     expect(text).not.toContain("/usage");
+    expect(text).not.toContain("acceptable-use");
     expect(text).not.toContain("/upgrade");
     expect(text).not.toContain("/portal");
   });

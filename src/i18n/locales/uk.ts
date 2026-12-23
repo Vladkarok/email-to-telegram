@@ -33,6 +33,7 @@ export const uk = {
     chatNotFoundShort: "Чат не знайдено.",
     ruleNotFoundShort: "Правило не знайдено.",
     closeButton: "✖ Закрити",
+    acceptableUse: (url: string) => `<a href="${url}">Правила користування</a> (англійською)`,
     languageHint:
       "🌐 Також доступно: English, Français, Italiano — використайте /language, щоб переключити.",
   },
@@ -169,8 +170,8 @@ ${safetyNotes}
     deliveringTo: (chatTitle: string) => `\nДоставка в: <b>${chatTitle}</b>`,
     aliasLimitReached: (used: number | undefined, limit: number, more: string) =>
       `📦 Досягнуто ліміт плану: використано аліасів ${used ?? limit}/${limit}. ${more}`,
-    weeklyLimitReached: (limit: number, date: string) =>
-      `📦 Безкоштовний план дозволяє ${limit} нових аліасів за 7 днів, і ви їх уже використали. Видалені теж рахуються. Наступний можна створити ${date}.`,
+    weeklyLimitReached: (limit: number, date: string, rules: string) =>
+      `📦 Безкоштовний план дозволяє ${limit} нових аліасів за 7 днів, і ви їх уже використали. Видалені теж рахуються. Наступний можна створити ${date}.\n\n${rules}`,
     cancelledToast: "Скасовано.",
     invalidAllowFormat:
       "❌ Невірний формат. Введіть домен (наприклад <code>github.com</code>) або email (наприклад <code>user@example.com</code>).",
