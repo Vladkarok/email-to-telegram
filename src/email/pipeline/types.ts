@@ -9,6 +9,7 @@ import type * as schema from "../../db/schema.js";
 import type { EmailAddress, DeliveryLog } from "../../db/schema.js";
 import type { parseEmail } from "../parser.js";
 import type { StorageEncryptionMetadata } from "../../security/encryption.js";
+import type { AcceptedFor } from "../inboundAdmission/acceptedAlias.js";
 import type { QueueRejectionReason } from "../inboundAdmission/policy.js";
 
 export type Db = NodePgDatabase<typeof schema>;
@@ -19,6 +20,8 @@ export interface PipelineInput {
   rawEmailPath?: string;
   localPart: string;
   recipientDomain?: string;
+  /** The alias the mail was accepted for; the address must still resolve to it. */
+  acceptedFor: AcceptedFor;
   /** HTTP request ID for correlating pipeline log entries to an inbound request. */
   correlationId?: string;
   /**

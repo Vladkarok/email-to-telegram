@@ -103,6 +103,8 @@ function makeDb(rows: {
   };
 }
 
+const ACCEPTED_FOR = { aliasId: "alias-1", ownerId: "7001" };
+
 describe("storage maintenance", () => {
   beforeEach(() => {
     resetStorageEncryptionForTests();
@@ -129,6 +131,7 @@ describe("storage maintenance", () => {
     await writeFile(attachmentPath, Buffer.from("plain attachment"));
     await writeFile(rawEmailPath, Buffer.from("From: sender@example.com\r\n\r\nplain raw"));
     await writePendingRawEmailMeta(rawEmailPath, {
+      ...ACCEPTED_FOR,
       localPart: "alerts",
       envelopeFrom: "sender@example.com",
       rawEmailEncryptionMode: "none",
@@ -184,6 +187,7 @@ describe("storage maintenance", () => {
     const pending = await listPendingRawEmails(join(root, "raw"));
     expect(pending[0]?.rawEmailEncryptionMode).toBe("local-v1");
     expect(pending[0]?.rawEmailKekKeyId).toBe("current-v2");
+    expect(pending[0]).toMatchObject(ACCEPTED_FOR);
 
     const opened = await openAttachmentStream({
       id: "att-1",
@@ -257,7 +261,10 @@ describe("storage maintenance", () => {
     );
 
     const rawEmailPath = join(root, "2026-04-07", "message.eml");
+    await mkdir(dirname(rawEmailPath), { recursive: true });
+    await writeFile(rawEmailPath, "raw");
     await writePendingRawEmailMeta(rawEmailPath, {
+      ...ACCEPTED_FOR,
       localPart: "alerts",
       envelopeFrom: "sender@example.com",
       rawEmailEncryptionMode: rawMetadata.encryptionMode,
@@ -319,6 +326,7 @@ describe("storage maintenance", () => {
     expect(db._updates.deliveryLogs[1]?.values).toMatchObject({ metadataKekKeyId: "current-v2" });
     const pending = await listPendingRawEmails(root);
     expect(pending[0]?.rawEmailKekKeyId).toBe("current-v2");
+    expect(pending[0]).toMatchObject(ACCEPTED_FOR);
   });
 
   it("resumes interrupted backfills from persisted metadata without re-encrypting the files again", async () => {

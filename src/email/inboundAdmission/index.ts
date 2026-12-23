@@ -15,6 +15,7 @@ export {
   type QueueRejectionReason,
   type RejectionPolicy,
 } from "./policy.js";
+export { isAcceptedAlias, type AcceptedFor } from "./acceptedAlias.js";
 export { settlePlanLimitRejection } from "./checks.js";
 export {
   admitPreflight,

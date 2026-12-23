@@ -13,7 +13,11 @@ import {
   type SimpleParserOptions,
 } from "mailparser";
 import { sliceWholeCharacters } from "../utils/html.js";
-import { renderStructuredEmailHtml } from "../utils/structuredEmailHtml.js";
+import {
+  createRenderAllowance,
+  renderMarkedPlainText,
+  withoutLinkMarks,
+} from "../utils/structuredEmailHtml.js";
 
 /**
  * Most lines the text and HTML parts of a message may have together, as sent
@@ -23,6 +27,15 @@ export const MAX_TEXT_LINES = 500_000;
 
 /** Most bytes of the text and HTML parts together, as sent and again as UTF-8. */
 export const MAX_TEXT_BYTES = 6 * 1024 * 1024;
+
+/**
+ * How many bytes as sent stand for one byte of text at most, so that encoding a
+ * text within the limit never puts it over. Line ends come on top.
+ */
+const SENT_BYTES_PER_TEXT_BYTE: Record<string, number> = { base64: 4 / 3, "quoted-printable": 3 };
+
+/** What an encoder adds to a line: a soft line break, or the padding of the last one. */
+const ENCODED_LINE_END_BYTES = 3;
 
 /** The same for charsets that can only be decoded in one piece, such as ISO-2022-JP. */
 export const MAX_UNSTREAMED_TEXT_BYTES = 1024 * 1024;
@@ -42,25 +55,32 @@ export const MAX_TOTAL_HEADER_BYTES = 256 * 1024;
  */
 export const MAIL_PARSE_TIMEOUT_MS = 60_000;
 
-/** How much of one plain text part is converted to HTML; the renderer reads no more. */
+/** How much of the plain text parts is converted to HTML; the renderer reads no more. */
 export const MAX_TEXT_LENGTH_TO_CONVERT = 1_000_000;
 
 /**
- * A plain text part as it joins the HTML body: `<p>` between blank lines,
- * `<br/>` within them, trailing spaces dropped. Quotes and non-ASCII text stay
- * as they are.
+ * Converts the plain text parts of one mail as they join its HTML body: `<p>`
+ * between blank lines, `<br/>` within them, trailing spaces dropped. Quotes and
+ * non-ASCII text stay as they are. The parts share one length limit; the first
+ * one over it is cut with a notice, and the ones after that give null.
  */
-function textToHtml(text: string): string {
-  const input = sliceWholeCharacters(text, MAX_TEXT_LENGTH_TO_CONVERT);
-  const paragraphs = escapeMarkup(input)
-    .replace(/\r?\n/g, "\n")
-    // The group keeps this linear: a match only starts where a run does.
-    .replace(/(^|[^ \t])[ \t]+(?=\n|$)/g, "$1")
-    .trim()
-    .replace(/\n\n+/g, "</p><p>")
-    .replace(/\n/g, "<br/>");
-  const notice = input.length < text.length ? "<p>[... truncated]</p>" : "";
-  return `<p>${paragraphs}</p>${notice}`;
+function createTextConverter(): (text: string) => string | null {
+  let remaining = MAX_TEXT_LENGTH_TO_CONVERT;
+  let isCut = false;
+  return (text) => {
+    if (isCut) return null;
+    const input = sliceWholeCharacters(text, remaining);
+    remaining -= input.length;
+    isCut = input.length < text.length;
+    const paragraphs = escapeMarkup(input)
+      .replace(/\r?\n/g, "\n")
+      // The group keeps this linear: a match only starts where a run does.
+      .replace(/(^|[^ \t])[ \t]+(?=\n|$)/g, "$1")
+      .trim()
+      .replace(/\n\n+/g, "</p><p>")
+      .replace(/\n/g, "<br/>");
+    return `<p>${paragraphs}</p>${isCut ? "<p>[... truncated]</p>" : ""}`;
+  };
 }
 
 function escapeMarkup(text: string): string {
@@ -81,6 +101,7 @@ interface ParsedNode {
   /** Missing for a multipart node. */
   decoder?: Transform;
   contentType?: string | false;
+  encoding?: string;
   textContent?: string;
   children?: ParsedNode[];
   /** Set for a message in the message, which shows a few of its headers. */
@@ -127,6 +148,8 @@ const original = {
 interface ParserUsage {
   headerBytes: number;
   sentLines: number;
+  /** The least text that the bytes sent can stand for. */
+  sentTextBytes: number;
   textLines: number;
   textBytes: number;
   convertedBytes: number;
@@ -141,6 +164,7 @@ function usageOf(parser: ParserInternals): ParserUsage {
     usage = {
       headerBytes: 0,
       sentLines: 0,
+      sentTextBytes: 0,
       textLines: 0,
       textBytes: 0,
       convertedBytes: 0,
@@ -155,7 +179,11 @@ function usageOf(parser: ParserInternals): ParserUsage {
 function failOverLimit(parser: ParserInternals, message: string): void {
   if (parser.hasFailed) return;
   parser.hasFailed = true;
-  parser.emit("error", Object.assign(new Error(message), { code: LIMIT_ERROR_CODE }));
+  parser.emit("error", limitError(message));
+}
+
+function limitError(message: string): Error {
+  return Object.assign(new Error(message), { code: LIMIT_ERROR_CODE });
 }
 
 /**
@@ -209,10 +237,16 @@ function createNode(this: ParserInternals, part: MimePart): ParsedNode {
   if (!node.decoder || node.isAttachment) return node;
 
   const usage = usageOf(this);
+  const expansion = SENT_BYTES_PER_TEXT_BYTE[node.encoding ?? ""] ?? 1;
+  usage.sentTextBytes -= ENCODED_LINE_END_BYTES / expansion;
   watchInput(this, node.decoder, (chunk) => {
-    usage.sentLines += countLines(chunk);
+    const lines = countLines(chunk);
+    usage.sentLines += lines;
+    usage.sentTextBytes += Math.max(0, chunk.length - lines * ENCODED_LINE_END_BYTES) / expansion;
     if (usage.sentLines > MAX_TEXT_LINES) {
       failOverLimit(this, `more than ${MAX_TEXT_LINES} lines of encoded text`);
+    } else if (usage.sentTextBytes > MAX_TEXT_BYTES) {
+      failOverLimit(this, `more than ${MAX_TEXT_BYTES} bytes of encoded text`);
     }
   });
   watchOutput(this, node.decoder, (chunk) => {
@@ -297,19 +331,29 @@ interface Body {
  * it, `text` either has converted parts or is empty, for HTML-only mail.
  */
 function getTextContent(this: ParserInternals): TextContent {
+  // Bytes that are not valid in their charset only grow when they become a string.
+  if (this.tree && measureText(this.tree) > MAX_TEXT_BYTES) {
+    throw limitError(`more than ${MAX_TEXT_BYTES} bytes of text as shown`);
+  }
   const body = this.tree ? collectBody(this, this.tree) : { text: [], html: [] };
   const content: TextContent = { type: "text" };
   if (body.html.some(isHtmlOnly)) {
+    const textToHtml = createTextConverter();
     content.html = body.html
       .map(({ text, html }) => html ?? textToHtml(text ?? ""))
+      .filter((html) => html !== null)
       .join("<br/>\n");
     // Read by mailparser after this.
     this.html = content.html;
   }
   if (body.text.some(isHtmlOnly)) {
     content.textConversionError = new Error("part of the message has no text version");
+    const htmlToText = createHtmlConverter();
     content.text = body.text.some(isWrittenText)
-      ? body.text.map(({ text, html }) => text ?? htmlToText(html ?? "")).join("\n")
+      ? body.text
+          .map(({ text, html }) => text ?? htmlToText(html ?? ""))
+          .filter((text) => text !== null)
+          .join("\n")
       : "";
   } else if (body.text.length > 0) {
     content.text = body.text.map(({ text }) => text ?? "").join("\n");
@@ -326,8 +370,21 @@ function isWrittenText({ text, html }: BodyPart): boolean {
   return html === undefined && text !== undefined && text.trim() !== "";
 }
 
-function htmlToText(html: string): string {
-  return renderStructuredEmailHtml(html, { forPlainText: true }).plainText;
+/** The same for HTML parts in a text body, with the limits of a single HTML body. */
+function createHtmlConverter(): (html: string) => string | null {
+  const allowance = createRenderAllowance();
+  let isCut = false;
+  return (html) => {
+    if (isCut) return null;
+    isCut = html.length > allowance.inputCharacters;
+    return withoutLinkMarks(renderMarkedPlainText(html, allowance));
+  };
+}
+
+/** UTF-8 bytes of all text parts, whether or not they end up in the body. */
+function measureText(node: ParsedNode): number {
+  const own = Buffer.byteLength(node.textContent ?? "");
+  return (node.children ?? []).reduce((sum, child) => sum + measureText(child), own);
 }
 
 function collectBody(parser: ParserInternals, node: ParsedNode): Body {

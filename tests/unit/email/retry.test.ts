@@ -123,7 +123,8 @@ const mockLogger = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.f
 vi.mock("../../../src/utils/logger.js", () => ({
   getLogger: () => mockLogger,
 }));
-vi.mock("../../../src/utils/inFlight.js", () => ({
+vi.mock("../../../src/utils/inFlight.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../src/utils/inFlight.js")>()),
   pipelineTracker: {
     isActive: (...args: unknown[]): unknown => mockPipelineTrackerIsActive(...args),
     runFor: (...args: unknown[]): unknown => mockPipelineTrackerRunFor(...args),

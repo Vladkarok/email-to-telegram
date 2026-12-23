@@ -4,7 +4,7 @@ import {
   deliverQueuedEmail,
   type DeliverySettings,
 } from "../../../src/email/pipeline.js";
-import { processInboundEmail } from "../../helpers/processInboundEmail.js";
+import { ACCEPTED_FOR, processInboundEmail } from "../../helpers/processInboundEmail.js";
 import { insertDeliveryAttempt } from "../../../src/db/repos/deliveryAttempts.js";
 import { WaitBudget } from "../../../src/telegram/waitBudget.js";
 import { getPlanDefinition } from "../../../src/billing/plans.js";
@@ -279,6 +279,7 @@ describe("processInboundEmail", () => {
       const { db, execute } = fakeDbHarness();
 
       const result = await queueInboundEmail(db, {
+        acceptedFor: ACCEPTED_FOR,
         rawEmail: simpleEmail(),
         localPart: "alerts",
         envelopeFrom: "sender@example.com",
@@ -314,6 +315,7 @@ describe("processInboundEmail", () => {
         mockCountRecentDeliveries.mockResolvedValue(0);
 
         await queueInboundEmail(db, {
+          acceptedFor: ACCEPTED_FOR,
           rawEmail: simpleEmail(),
           localPart: "alerts",
           envelopeFrom: "sender@example.com",
@@ -553,6 +555,7 @@ describe("processInboundEmail", () => {
 describe("queueInboundEmail", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    mockFindAliasById.mockResolvedValue(activeAlias);
     mockCheckInboundLimit.mockResolvedValue({ ok: true });
     mockIncrementOrganizationUsageMonth.mockResolvedValue({ deliveredCount: 1, rejectedCount: 0 });
     mockIncrementOrganizationStorageUsage.mockResolvedValue(undefined);
@@ -576,6 +579,7 @@ describe("queueInboundEmail", () => {
     const harness = fakeDbHarness();
 
     const result = await queueInboundEmail(harness.db, {
+      acceptedFor: ACCEPTED_FOR,
       rawEmail: simpleEmail(),
       rawEmailPath: "/data/rawemails/test.eml",
       localPart: "alerts",

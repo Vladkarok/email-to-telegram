@@ -297,6 +297,7 @@ describe.skipIf(!hasTestDatabase)("inbound admission on Postgres", () => {
       rawEmailPath: `/data/rawemails/${randomName()}.eml`,
       localPart: "inbox",
       recipientDomain: DOMAIN,
+      acceptedFor: { aliasId: alias.id, ownerId: OWNER.toString() },
       envelopeFrom: "bounce@sender.example.net",
     };
   }
@@ -526,6 +527,47 @@ describe.skipIf(!hasTestDatabase)("inbound admission on Postgres", () => {
       await expectNothingWritten();
     });
 
+    it.each([
+      ["another alias", () => ({ aliasId: domainId, ownerId: OWNER.toString() })],
+      ["another owner", () => ({ aliasId: alias.id, ownerId: MISSING_OWNER.toString() })],
+      ["an alias without its owner", () => ({ aliasId: alias.id, createdAt: "2999-01-01" })],
+      ["no alias and no readable date", () => ({ createdAt: "not a date" })],
+      ["no alias, before this one existed", () => ({ createdAt: "2020-01-01T00:00:00.000Z" })],
+    ])("refuses a mail accepted for %s, before authenticating it", async (_name, acceptedFor) => {
+      const result = await queueInboundEmail(pgdb.db, {
+        ...queueInput(mail()),
+        acceptedFor: acceptedFor(),
+      });
+      expect(result).toEqual({ queued: false, result: { ok: false, reason: "alias_not_found" } });
+      expect(mockAuthenticateSender).not.toHaveBeenCalled();
+      await expectNothingWritten();
+    });
+
+    it("rechecks the alias under the owner's lock, and queues after a move", async () => {
+      const setAlias = (values: Partial<schema.EmailAddress>) =>
+        pgdb.db
+          .update(schema.emailAddresses)
+          .set(values)
+          .where(eq(schema.emailAddresses.id, alias.id));
+
+      mockAuthenticateSender.mockImplementationOnce(async () => {
+        await setAlias({ status: "paused" });
+        return pass();
+      });
+      expect(await queueInboundEmail(pgdb.db, queueInput(mail()))).toEqual({
+        queued: false,
+        result: { ok: false, reason: "alias_not_found" },
+      });
+      await expectNothingWritten();
+
+      await setAlias({ status: "active" });
+      mockAuthenticateSender.mockImplementationOnce(async () => {
+        await setAlias({ chatId: OWNER + 1n, routingVersion: 1 });
+        return pass();
+      });
+      expect(await queueInboundEmail(pgdb.db, queueInput(mail()))).toMatchObject({ queued: true });
+    });
+
     it("refuses a From with no rule candidate without authenticating it", async () => {
       await setUsage({ deliveredCount: LIMITS.deliveredEmailsMonth });
       const result = await queueInboundEmail(
@@ -662,8 +704,11 @@ describe.skipIf(!hasTestDatabase)("inbound admission on Postgres", () => {
     });
 
     it("propagates a failed rejection counter and rolls back", async () => {
-      await seedOwnerlessAlias();
-      await expect(queueInboundEmail(pgdb.db, queueInput(mail()))).rejects.toThrow();
+      const { id: aliasId } = await seedOwnerlessAlias();
+      const acceptedFor = { aliasId, ownerId: MISSING_OWNER.toString() };
+      await expect(
+        queueInboundEmail(pgdb.db, { ...queueInput(mail()), acceptedFor }),
+      ).rejects.toThrow();
       expect(await usage(MISSING_OWNER)).toBeNull();
       expect(await pgdb.db.select().from(schema.deliveryLogs)).toEqual([]);
     });

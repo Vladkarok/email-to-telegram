@@ -292,6 +292,29 @@ describe("pending raw email metadata", () => {
   });
 });
 
+it.skipIf(process.getuid?.() === 0)(
+  "rejects when a plain attachment cannot be opened",
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "email-to-telegram-disk-"));
+    try {
+      const storagePath = join(root, "attachment.bin");
+      await writeFile(storagePath, "x", { mode: 0o000 });
+      await expect(
+        openAttachmentStream({
+          id: "att-plain",
+          storagePath,
+          sizeBytes: 1,
+          encryptionMode: "none",
+          wrappedDek: null,
+          kekKeyId: null,
+        }),
+      ).rejects.toThrow("EACCES");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
 describe("openAttachmentStream temp files", () => {
   let savedTmpdir: string | undefined;
   let scratch: string;
@@ -351,10 +374,24 @@ describe("openAttachmentStream temp files", () => {
     expect(await readdir(scratch)).toEqual([]);
   });
 
+  it("leaves no temp dir behind when the file and its metadata are missing", async () => {
+    const attachment = {
+      ...(await writeEncrypted("att-gone", Buffer.from("gone"))),
+      wrappedDek: null,
+    };
+    await rm(attachment.storagePath);
+
+    // The missing file comes first: its error must reach the caller.
+    await expect(openAttachmentStream(attachment)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readdir(scratch)).toEqual([]);
+  });
+
   it("removes the temp dir on dispose without the stream being read", async () => {
     const attachment = await writeEncrypted("att-dispose", Buffer.from("never read"));
 
     const opened = await openAttachmentStream(attachment);
+    // An open still under way would fail once dispose() deletes the file.
+    expect(opened.stream).toMatchObject({ pending: false });
     expect(await readdir(scratch)).toHaveLength(1);
 
     await opened.dispose?.();
@@ -377,6 +414,8 @@ describe("openAttachmentStream temp files", () => {
   });
 });
 
+const ACCEPTED_FOR = { aliasId: "alias-1", ownerId: "7001" };
+
 describe("crash count in pending raw email metadata", () => {
   let rawEmailPath: string;
 
@@ -387,6 +426,7 @@ describe("crash count in pending raw email metadata", () => {
     const dayDir = join(root, "2026-12-22");
     await mkdir(dayDir, { recursive: true });
     rawEmailPath = join(dayDir, "mail.eml");
+    await writeFile(rawEmailPath, "raw");
     await writePendingRawEmailMeta(rawEmailPath, {
       localPart: "alerts",
       recipientDomain: "mail.example.com",
@@ -395,6 +435,7 @@ describe("crash count in pending raw email metadata", () => {
       rawEmailWrappedDek: "wrapped",
       rawEmailKekKeyId: "kek-1",
       correlationId: "req-1",
+      ...ACCEPTED_FOR,
     });
   });
 
@@ -411,6 +452,7 @@ describe("crash count in pending raw email metadata", () => {
 
   it("is absent at first, survives a scan, and goes away on reset", async () => {
     const original = await scan();
+    expect(original).toMatchObject(ACCEPTED_FOR);
     expect(original).not.toHaveProperty("crashCount");
 
     expect(await setPendingRawEmailCrashCount(rawEmailPath, 2)).toBe(true);
@@ -423,7 +465,11 @@ describe("crash count in pending raw email metadata", () => {
   it("is kept when a key rotation overwrites the metadata", async () => {
     await setPendingRawEmailCrashCount(rawEmailPath, 2);
     await overwritePendingRawEmailMeta({ ...(await scan()), rawEmailKekKeyId: "kek-2" });
-    expect(await scan()).toMatchObject({ rawEmailKekKeyId: "kek-2", crashCount: 2 });
+    expect(await scan()).toMatchObject({
+      rawEmailKekKeyId: "kek-2",
+      crashCount: 2,
+      ...ACCEPTED_FOR,
+    });
   });
 
   it("keeps fields written since the caller's scan", async () => {
@@ -435,6 +481,14 @@ describe("crash count in pending raw email metadata", () => {
   it("does not bring back metadata that is gone", async () => {
     await deletePendingRawEmailMeta(rawEmailPath);
     expect(await setPendingRawEmailCrashCount(rawEmailPath, 1)).toBe(false);
+    expect(await listPendingRawEmails(join(rawEmailPath, "../.."))).toEqual([]);
+  });
+
+  it("leaves no metadata when the mail is discarded during a rewrite", async () => {
+    // What a rewrite sees that read the metadata just before the discard.
+    const stale = await scan();
+    await discardPendingRawEmail(rawEmailPath);
+    expect(await overwritePendingRawEmailMeta({ ...stale, crashCount: 1 })).toBe(false);
     expect(await listPendingRawEmails(join(rawEmailPath, "../.."))).toEqual([]);
   });
 });
@@ -459,6 +513,7 @@ describe("discardPendingRawEmail", () => {
       rawEmailWrappedDek: null,
       rawEmailKekKeyId: null,
       correlationId: "req-1",
+      ...ACCEPTED_FOR,
     });
     return { dir: dirname(rawEmailPath), rawEmailPath };
   }
@@ -473,6 +528,7 @@ describe("discardPendingRawEmail", () => {
 
   it("keeps the .pending.json when the .eml cannot be deleted", async () => {
     const { dir, rawEmailPath } = await pendingRawEmail();
+    const [accepted] = await listPendingRawEmails(join(dir, ".."));
     // A non-empty directory at the .eml path: unlink fails with EISDIR/EPERM.
     await rm(rawEmailPath);
     await mkdir(rawEmailPath);
@@ -487,7 +543,7 @@ describe("discardPendingRawEmail", () => {
     // and never admits the rejected mail again.
     expect((await readdir(dir)).sort()).toEqual(["message.eml", "message.eml.pending.json"]);
     expect(await listPendingRawEmails(join(dir, ".."))).toEqual([
-      expect.objectContaining({ rawEmailPath, localPart: "alerts", discardOnly: true }),
+      { ...accepted, ...ACCEPTED_FOR, discardOnly: true },
     ]);
 
     // A second failed discard keeps the mark.

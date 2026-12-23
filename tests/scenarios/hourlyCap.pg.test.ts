@@ -16,6 +16,7 @@ import {
   ALIAS_CHAT,
   ALLOWED_DOMAIN,
   ALLOWED_SENDER,
+  OWNER,
   SCENARIO_TEST_TIMEOUT_MS,
   envelopeFor,
   useScenarioHarness,
@@ -103,6 +104,8 @@ describe.skipIf(!hasTestDatabase)(
         localPart: envelope.localPart,
         recipientDomain: envelope.recipientDomain,
         envelopeFrom: envelope.envelopeFrom,
+        aliasId: alias.id,
+        ownerId: OWNER.toString(),
       });
 
       // Once the hour has passed and the marker is old enough, the retry

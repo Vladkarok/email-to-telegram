@@ -5,7 +5,7 @@
  * before being interpolated — verified by snapshot tests.
  */
 import sanitizeHtml from "sanitize-html";
-import { escapeHtml, escapeHtmlAttribute } from "../../../utils/html.js";
+import { escapeHtml, escapeHtmlAttribute, hasVisibleText } from "../../../utils/html.js";
 import type { parseEmail } from "../../../email/parser.js";
 
 // ─── Utility helpers ──────────────────────────────────────────────────────────
@@ -79,21 +79,29 @@ const ALLOWED_TAGS = [
 class HtmlTooDeepError extends Error {}
 
 export function renderEmailBodyHtml(parsed: Awaited<ReturnType<typeof parseEmail>>): string {
-  let emptyNote = EMPTY_NOTE;
+  let fallback = EMPTY_NOTE;
   if (parsed.htmlBody) {
     const input = truncateHtml(parsed.htmlBody);
     const truncated = input.length < parsed.htmlBody.length;
+    const withNote = (html: string): string => (truncated ? `${html}\n${TRUNCATED_NOTE}` : html);
     const sanitized = sanitizeEmailHtml(input);
-    if (sanitized) return truncated ? `${sanitized}\n${TRUNCATED_NOTE}` : sanitized;
-    if (sanitized === null) emptyNote = TOO_COMPLEX_NOTE;
-    else if (truncated) emptyNote = TRUNCATED_NOTE;
+    if (sanitized === null) fallback = TOO_COMPLEX_NOTE;
+    else if (showsText(sanitized.html)) return withNote(sanitized.html);
+    else if (sanitized.imageLabels.length > 0) {
+      fallback = withNote(`<p>${sanitized.imageLabels.map(escapeHtml).join("<br>")}</p>`);
+    } else if (truncated) fallback = TRUNCATED_NOTE;
   }
 
-  if (parsed.textBody) {
+  if (parsed.textBody && hasVisibleText(parsed.textBody)) {
     return `<pre>${escapeHtml(parsed.textBody)}</pre>`;
   }
 
-  return emptyNote;
+  return fallback;
+}
+
+/** Expects sanitized HTML, where a `<` or `>` outside of a tag is escaped. */
+function showsText(sanitizedHtml: string): boolean {
+  return hasVisibleText(sanitizedHtml.replace(/<[^>]*>/g, ""));
 }
 
 function truncateHtml(html: string): string {
@@ -104,24 +112,31 @@ function truncateHtml(html: string): string {
   return html.slice(0, splitsPair ? MAX_HTML_BODY_CHARACTERS - 1 : MAX_HTML_BODY_CHARACTERS);
 }
 
-/** Returns null when the markup is nested too deeply to render. */
-function sanitizeEmailHtml(html: string): string | null {
+/**
+ * The HTML without images, and the descriptions (alt text, not escaped) of the
+ * images it had. Returns null when the markup is nested too deeply to render.
+ */
+function sanitizeEmailHtml(html: string): { html: string; imageLabels: string[] } | null {
   let openElements = 0;
+  const imageLabels: string[] = [];
   try {
-    return sanitizeHtml(html, {
+    const sanitized = sanitizeHtml(html, {
       allowedTags: ALLOWED_TAGS,
       allowedAttributes: { a: ["href"] },
       allowedSchemes: ["http", "https", "mailto"],
       disallowedTagsMode: "discard",
       nestingLimit: MAX_RENDERED_NESTING,
-      onOpenTag: () => {
+      onOpenTag: (name, attribs) => {
         openElements++;
         if (openElements > MAX_OPEN_ELEMENTS) throw new HtmlTooDeepError();
+        const label = name === "img" ? attribs["alt"]?.replace(/\s+/g, " ").trim() : undefined;
+        if (label) imageLabels.push(label);
       },
       onCloseTag: () => {
         openElements--;
       },
-    }).trim();
+    });
+    return { html: sanitized.trim(), imageLabels };
   } catch (err: unknown) {
     if (err instanceof HtmlTooDeepError) return null;
     throw err;

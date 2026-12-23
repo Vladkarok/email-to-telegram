@@ -2,15 +2,17 @@
  * The queue stage of inbound admission, run by the raw route and by raw
  * recovery.
  *
- * Resolves the destination alias, enforces allow-rules, checks for
- * duplicates and rate limits, then atomically commits the delivery log
- * and charges monthly usage within a single advisory-locked transaction.
+ * Resolves the destination alias, which must be the one the mail was accepted
+ * for, enforces allow-rules, checks for duplicates and rate limits, then
+ * atomically commits the delivery log and charges monthly usage within a
+ * single advisory-locked transaction.
  */
 import { randomUUID } from "crypto";
 import { sql } from "drizzle-orm";
 import { MailParseTimeoutError, UnparseableEmailError } from "../mailParsing.js";
 import { parseEmail, sanitizeAddressField } from "../parser.js";
 import { isDuplicate } from "../dedup.js";
+import { findAliasById } from "../../db/repos/aliases.js";
 import { listAllowRules } from "../../db/repos/allowRules.js";
 import { findAliasForInbound } from "../inboundRouting.js";
 import { createDeliveryLog } from "../../db/repos/deliveryLogs.js";
@@ -24,6 +26,7 @@ import { getLogger } from "../../utils/logger.js";
 import { normalizeEnvelopeSender } from "../envelopeSender.js";
 import { evaluateAllowRules, hasAuthenticatedRuleCandidate } from "../allowRuleEvaluator.js";
 import { authenticateSender } from "../authenticateSender.js";
+import { isAcceptedAlias } from "./acceptedAlias.js";
 import { isOverHourlyCap } from "./checks.js";
 import { isQuotaRejection, type QueueRejectionReason } from "./policy.js";
 
@@ -56,7 +59,7 @@ async function admitAndQueue(db: Db, input: PipelineInput): Promise<QueueInbound
     localPart,
     recipientDomain: input.recipientDomain,
   });
-  if (!alias || alias.status !== "active") {
+  if (!alias || alias.status !== "active" || !isAcceptedAlias(alias, input.acceptedFor)) {
     return { queued: false, result: { ok: false, reason: "alias_not_found" } };
   }
 
@@ -113,6 +116,12 @@ async function queueAllowedInboundEmail(
     // Serialize per-alias queue decisions so the hourly cap cannot be exceeded
     // by concurrent requests racing between COUNT(*) and INSERT.
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${alias.id}))`);
+
+    // Read again under the owner's lock, which an account erasure takes too.
+    const currentAlias = await findAliasById(tx, alias.id);
+    if (currentAlias?.status !== "active" || currentAlias.createdBy !== alias.createdBy) {
+      return { kind: "alias_not_found" as const };
+    }
 
     // One plan for the quota check and the hourly cap, read under the locks
     // (this also covers recovery, which queues through here too).
@@ -207,6 +216,10 @@ async function queueAllowedInboundEmail(
       deliveredCount: usageAfterCharge.deliveredCount,
     };
   });
+
+  if (queueResult.kind === "alias_not_found") {
+    return { queued: false, result: { ok: false, reason: "alias_not_found" } };
+  }
 
   if (queueResult.kind === "duplicate") {
     return { queued: false, result: { ok: false, reason: "duplicate" } };

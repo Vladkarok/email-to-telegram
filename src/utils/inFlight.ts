@@ -81,3 +81,9 @@ export class InFlightTracker {
 
 /** Module-level singleton used by the inbound pipeline. */
 export const pipelineTracker = new InFlightTracker();
+
+/**
+ * The raw email paths live requests are still working on, which raw recovery
+ * leaves alone. The app runs as one process, so this covers every live request.
+ */
+export const liveRawEmailTracker = new InFlightTracker();

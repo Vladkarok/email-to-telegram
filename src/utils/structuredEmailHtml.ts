@@ -8,7 +8,7 @@ import {
   type Element,
   type ParentNode,
 } from "domhandler";
-import { escapeHtml, escapeHtmlAttribute, sliceWholeCharacters } from "./html.js";
+import { escapeHtml, escapeHtmlAttribute, hasVisibleText, sliceWholeCharacters } from "./html.js";
 
 const MAX_INPUT_CHARACTERS = 1_000_000;
 const MAX_DOM_NODES = 20_000;
@@ -26,8 +26,12 @@ const MAX_RICH_TABLE_COLUMNS = 20;
 const MAX_TABLE_COLUMNS = 500;
 /** Uneven rows are filled up with empty cells only while the table stays this small. */
 const MAX_PADDED_TABLE_CELLS = 20_000;
+/** A link around several blocks repeats its destination in each; the first copy is not counted. */
+const MAX_REPEATED_LINK_BYTES = 64 * 1024;
 /** A column header is repeated in front of every value below it. */
 const MAX_REPEATED_LABEL_CHARACTERS = 128;
+/** All repeated column headers of a mail. A single document has too few cells to reach it. */
+const MAX_REPEATED_LABELS_TOTAL = 1_280_000;
 const MAX_IMAGE_LABEL_CHARACTERS = 256;
 const OMITTED_NOTICE = "[... content omitted]";
 
@@ -110,8 +114,20 @@ const INLINE_TAGS = new Map([
 
 type TableKind = "key_value" | "records" | "grid";
 
+/**
+ * What the levels above need to know about a text, so that none of them has to
+ * read it again. A text with nothing visible has its line breaks on both sides.
+ */
+interface TextLayout {
+  isVisible: boolean;
+  breakBefore: boolean;
+  breakInside: boolean;
+  breakAfter: boolean;
+}
+
 interface InlineContent {
   text: string;
+  layout: TextLayout;
   /** `text` with each link's marked destination after its label, for a message without markup. */
   plainText: string;
   classicHtml: string;
@@ -120,6 +136,8 @@ interface InlineContent {
   maxDepth: number;
   containsCode: boolean;
   containsAnchor: boolean;
+  /** Belongs to a link that is only on a later block; no other link may take this text. */
+  isUnlinkedLabel?: boolean;
   /**
    * True when the content is escaped text with no markup of its own, so
    * adjacent plain parts can be joined and linkified as one string (a URL
@@ -129,6 +147,19 @@ interface InlineContent {
   plain?: boolean;
 }
 
+const EMPTY_INLINE: Readonly<InlineContent> = Object.freeze({
+  text: "",
+  layout: { isVisible: false, breakBefore: false, breakInside: false, breakAfter: false },
+  plainText: "",
+  classicHtml: "",
+  richHtml: "",
+  hasLinks: false,
+  maxDepth: 0,
+  containsCode: false,
+  containsAnchor: false,
+  plain: true,
+});
+
 interface TableCell extends InlineContent {
   isHeader: boolean;
   isStrong: boolean;
@@ -137,6 +168,15 @@ interface TableCell extends InlineContent {
   align?: "left" | "center" | "right";
   valign?: "top" | "middle" | "bottom";
 }
+
+/** One object for every cell a table is filled up with. */
+const EMPTY_TABLE_CELL: Readonly<TableCell> = Object.freeze({
+  ...EMPTY_INLINE,
+  isHeader: false,
+  isStrong: false,
+  colspan: 1,
+  rowspan: 1,
+});
 
 interface PositionedTableCell {
   cell: TableCell;
@@ -167,6 +207,32 @@ interface ParseContext {
   nodeLimitExceeded: boolean;
   modelTruncated: boolean;
   forPlainText: boolean;
+  /** Off when only text is asked for: `classicHtml` and `richHtml` then stay empty. */
+  withHtml: boolean;
+  /** The caller only asks whether there is any block. */
+  stopAtFirstBlock: boolean;
+  allowance: RenderAllowance;
+  /** Cells without visible text that are read again as part of a malformed table. */
+  parsedCells: WeakMap<Element, InlineContent>;
+  /** Anchors searched for an image without finding one; a link around them skips them. */
+  withoutImage: WeakSet<Element>;
+}
+
+/** What is left of the limits that all documents of one mail share. */
+export interface RenderAllowance {
+  inputCharacters: number;
+  paddedCells: number;
+  repeatedLinkBytes: number;
+  repeatedLabelCharacters: number;
+}
+
+export function createRenderAllowance(): RenderAllowance {
+  return {
+    inputCharacters: MAX_INPUT_CHARACTERS,
+    paddedCells: MAX_PADDED_TABLE_CELLS,
+    repeatedLinkBytes: MAX_REPEATED_LINK_BYTES,
+    repeatedLabelCharacters: MAX_REPEATED_LABELS_TOTAL,
+  };
 }
 
 /** What the elements around a node mean for it. */
@@ -204,7 +270,7 @@ export interface StructuredHtmlResult {
   markedPlainText: string;
   richHtml: string | null;
   hasLinks: boolean;
-  /** True when source HTML produced visible content before any synthetic notice. */
+  /** True when the source shows text. A divider or a synthetic notice does not count. */
   hasVisibleContent: boolean;
   richIneligibleReason:
     | "input_limit"
@@ -260,33 +326,8 @@ export function renderStructuredEmailHtml(
   source: string,
   options: StructuredHtmlOptions = {},
 ): StructuredHtmlResult {
-  const input = sliceWholeCharacters(source, MAX_INPUT_CHARACTERS);
-  const parsed = parseBoundedDocument(input);
-  const context: ParseContext = {
-    visitedNodes: 0,
-    sourceTruncated: source.length > input.length,
-    domTruncated: parsed.truncated,
-    nodeLimitExceeded: false,
-    modelTruncated: false,
-    forPlainText: options.forPlainText ?? false,
-  };
-  const blocks = parseBlocks(parsed.document.children, context, {
-    bareUrls: options.linkBareUrls === false ? "none" : "all",
-    preserveLines: options.preserveLines ?? false,
-    insideCode: false,
-    insideQuote: false,
-  });
-  const hasVisibleContent = blocks.length > 0;
-
-  if (inputWasTruncated(context)) {
-    const notice: StructuredBlock = {
-      kind: "paragraph",
-      content: inlineText(OMITTED_NOTICE),
-    };
-    if (blocks.length >= MAX_MODEL_BLOCKS) blocks[MAX_MODEL_BLOCKS - 1] = notice;
-    else blocks.push(notice);
-  }
-
+  const { document, context } = openDocument(source, options);
+  const { blocks, hasVisibleContent } = parseModel(document, context, options);
   const stats = measureRichStats(blocks);
   const richIneligibleReason = richEligibilityReason(context, stats);
   const markedPlainText = renderPlainBlocks(blocks);
@@ -301,6 +342,79 @@ export function renderStructuredEmailHtml(
     richIneligibleReason,
     stats,
   };
+}
+
+/**
+ * The `markedPlainText` of an HTML body, with the text of forms, buttons and
+ * images. Builds no markup. Several bodies of one mail share an `allowance`.
+ */
+export function renderMarkedPlainText(
+  source: string,
+  allowance: RenderAllowance = createRenderAllowance(),
+): string {
+  const { document, context } = openDocument(source, { forPlainText: true }, allowance);
+  context.withHtml = false;
+  return renderPlainBlocks(parseModel(document, context).blocks);
+}
+
+/** Whether an HTML body shows any text. Also true for one that is too large to tell. */
+export function hasVisibleEmailText(source: string): boolean {
+  const { document, context } = openDocument(source, { forPlainText: true });
+  context.withHtml = false;
+  context.stopAtFirstBlock = true;
+  if (inputWasTruncated(context)) return true;
+  return parseModel(document, context).hasBlocks || inputWasTruncated(context);
+}
+
+function openDocument(
+  source: string,
+  options: StructuredHtmlOptions,
+  allowance: RenderAllowance = createRenderAllowance(),
+): { document: Document; context: ParseContext } {
+  const input = sliceWholeCharacters(source, allowance.inputCharacters);
+  allowance.inputCharacters -= input.length;
+  const parsed = parseBoundedDocument(input);
+  return {
+    document: parsed.document,
+    context: {
+      visitedNodes: 0,
+      sourceTruncated: source.length > input.length,
+      domTruncated: parsed.truncated,
+      nodeLimitExceeded: false,
+      modelTruncated: false,
+      forPlainText: options.forPlainText ?? false,
+      withHtml: true,
+      stopAtFirstBlock: false,
+      allowance,
+      parsedCells: new WeakMap(),
+      withoutImage: new WeakSet(),
+    },
+  };
+}
+
+function parseModel(
+  document: Document,
+  context: ParseContext,
+  options: StructuredHtmlOptions = {},
+): { blocks: StructuredBlock[]; hasBlocks: boolean; hasVisibleContent: boolean } {
+  const blocks = parseBlocks(document.children, context, {
+    bareUrls: options.linkBareUrls === false ? "none" : "all",
+    preserveLines: options.preserveLines ?? false,
+    insideCode: false,
+    insideQuote: false,
+  });
+  const hasBlocks = blocks.length > 0;
+  const hasVisibleContent = blocks.some(blockHasVisibleText);
+
+  if (inputWasTruncated(context)) {
+    const notice: StructuredBlock = {
+      kind: "paragraph",
+      content: inlineText(OMITTED_NOTICE, context),
+    };
+    if (blocks.length >= MAX_MODEL_BLOCKS) blocks[MAX_MODEL_BLOCKS - 1] = notice;
+    else blocks.push(notice);
+  }
+  return { blocks, hasBlocks, hasVisibleContent };
 }
 
 function parseBlocks(
@@ -329,6 +443,9 @@ function parseBlocks(
   };
 
   for (const node of nodes) {
+    // Nothing after this would be kept.
+    if (context.modelTruncated && blocks.length >= MAX_MODEL_BLOCKS) break;
+    if (context.stopAtFirstBlock && blocks.length > 0) break;
     if (!enterNode(context)) break;
     if (isText(node)) {
       if (inlineRun.length > 0 || node.data.trim()) inlineRun.push(node);
@@ -436,21 +553,39 @@ function parseLinkedBlocks(
   const href = safeHref(anchor.attribs["href"]);
   if (!href) return blocks;
 
-  let named = false;
-  const linked = blocks.reverse().map((block): StructuredBlock => {
-    if (!("content" in block) || block.content.containsAnchor) return block;
-    const content = linkTo(block.content, href, !named);
-    named = true;
+  const carriers = blocks.filter(canCarryLink);
+  const last = carriers.at(-1);
+  const linksAll = carriers.length <= 1 || takeRepeatedLinks(href, carriers.length - 1, context);
+  const linked = blocks.map((block): StructuredBlock => {
+    if (!canCarryLink(block)) return block;
+    const content =
+      block === last || linksAll
+        ? linkTo(block.content, href, context, block === last)
+        : { ...block.content, isUnlinkedLabel: true };
     return { ...block, content };
   });
-  linked.reverse();
-  if (named || linked.some(blockHasAnchor)) return linked;
+  if (last || linked.some(blockHasAnchor)) return linked;
   // Nothing but images, or content that cannot carry a link.
   if (linked.length === 0) {
-    const content = imageLink(anchor, href);
+    const content = imageLink(anchor, href, context);
     return content ? [{ kind: "paragraph", content }] : [];
   }
-  return [...linked, { kind: "paragraph", content: destinationLink(href) }];
+  return [...linked, { kind: "paragraph", content: destinationLink(href, context) }];
+}
+
+type ContentBlock = Extract<StructuredBlock, { content: InlineContent }>;
+
+function canCarryLink(block: StructuredBlock): block is ContentBlock {
+  return "content" in block && !block.content.containsAnchor && !block.content.isUnlinkedLabel;
+}
+
+/** Whether `copies` more copies of a destination still fit. Decided before any is made. */
+function takeRepeatedLinks(href: string, copies: number, context: ParseContext): boolean {
+  if (!context.withHtml) return true;
+  const bytes = copies * Buffer.byteLength(escapeHtmlAttribute(href));
+  if (bytes > context.allowance.repeatedLinkBytes) return false;
+  context.allowance.repeatedLinkBytes -= bytes;
+  return true;
 }
 
 /**
@@ -483,12 +618,14 @@ function parseTableElement(
   // A layout table is only a container: its cells are read like any other block.
   const flatten = (): StructuredBlock[] => parseBlocks(tableElement.children, context, scope);
   if (role === "presentation" || containsTable(tableElement)) return flatten();
+  const cellElements = directTableRows(tableElement).map(directTableCells);
+  if (cellElements.every(isSingleCell)) return flatten();
 
-  let rows = directTableRows(tableElement)
-    .map((row) => directTableCells(row).map((cell) => parseTableCell(cell, context, scope)))
+  let rows = cellElements
+    .map((row) => row.map((cell) => parseTableCell(cell, context, scope)))
     .filter((row) => row.some((cell) => cell.text));
   if (rows.length === 0) return flatten();
-  rows = removeEmptyUnspannedColumns(rows);
+  rows = removeEmptyUnspannedColumns(rows, context.allowance);
 
   const logicalColumns = measureLogicalTableColumns(rows);
   if (logicalColumns <= 1) return flatten();
@@ -504,9 +641,9 @@ function parseTableElement(
   const kind: TableKind =
     headerRowCount > 1 || logicalColumns > MAX_TABLE_COLUMNS
       ? "grid"
-      : inferredHeader
+      : inferredHeader && takeRepeatedLabels(rows, context.allowance)
         ? "records"
-        : isKeyValueTable(rows)
+        : !inferredHeader && isKeyValueTable(rows)
           ? "key_value"
           : "grid";
   if (kind === "key_value") {
@@ -516,6 +653,26 @@ function parseTableElement(
   }
 
   return [{ kind: "table", table: { rows, caption, kind, logicalColumns } }];
+}
+
+/** Whether the headers of a table still fit in front of all values below them. */
+function takeRepeatedLabels(rows: TableCell[][], allowance: RenderAllowance): boolean {
+  const longest = (rows[0] ?? []).reduce((max, { text }) => Math.max(max, text.length), 0);
+  const values = rows.slice(1).reduce((sum, row) => sum + row.filter(({ text }) => text).length, 0);
+  const characters = values * Math.min(longest, MAX_REPEATED_LABEL_CHARACTERS);
+  if (characters > allowance.repeatedLabelCharacters) return false;
+  allowance.repeatedLabelCharacters -= characters;
+  return true;
+}
+
+/** A row that adds no second column to its table. */
+function isSingleCell(row: Element[]): boolean {
+  return (
+    row.length <= 1 &&
+    row.every(
+      ({ attribs }) => boundedSpan(attribs["colspan"]) * boundedSpan(attribs["rowspan"]) === 1,
+    )
+  );
 }
 
 function parseTableCell(cell: Element, context: ParseContext, scope: ParseScope): TableCell {
@@ -534,12 +691,16 @@ function parseTableCell(cell: Element, context: ParseContext, scope: ParseScope)
 
 /** The content of one block. Whitespace is settled here, once for all levels below. */
 function parseInline(nodes: ChildNode[], context: ParseContext, scope: ParseScope): InlineContent {
-  const content = joinInline(nodes, context, scope);
+  return settleWhitespace(joinInline(nodes, context, scope));
+}
+
+function settleWhitespace(content: InlineContent): InlineContent {
+  if (!content.layout.isVisible) return EMPTY_INLINE;
   const text = normalizeInlineWhitespace(content.text);
-  if (!text) return emptyInline();
   return {
     ...content,
     text,
+    layout: { ...content.layout, breakBefore: false, breakAfter: false },
     plainText: normalizeInlineWhitespace(content.plainText),
     classicHtml: normalizeInlineWhitespace(content.classicHtml),
     richHtml: normalizeInlineRichHtml(content.richHtml),
@@ -547,27 +708,66 @@ function parseInline(nodes: ChildNode[], context: ParseContext, scope: ParseScop
   };
 }
 
+/** Text that may still be joined with the text next to it, or complete content. */
+type InlinePart = string | InlineContent;
+
 function joinInline(nodes: ChildNode[], context: ParseContext, scope: ParseScope): InlineContent {
-  const parts: InlineContent[] = [];
+  const parts: InlinePart[] = [];
   for (const node of nodes) expandInlineNode(node, context, scope, parts);
-  return joinParts(linkifyPlainRuns(parts, scope));
+  return joinParts(linkifyPlainRuns(parts, context, scope));
 }
 
 function joinParts(parts: readonly InlineContent[]): InlineContent {
   const joined = { text: "", plainText: "", classicHtml: "", richHtml: "" };
+  let layout = EMPTY_INLINE.layout;
   for (const part of parts) {
     joined.text += part.text;
     joined.plainText += part.plainText;
     joined.classicHtml += part.classicHtml;
     joined.richHtml += part.richHtml;
+    layout = joinLayouts(layout, part.layout);
   }
   return {
     ...joined,
+    layout,
     hasLinks: parts.some((part) => part.hasLinks),
     maxDepth: deepest(parts),
     containsCode: parts.some((part) => part.containsCode),
     containsAnchor: parts.some((part) => part.containsAnchor),
     plain: parts.every((part) => part.plain === true),
+  };
+}
+
+function readLayout(text: string): TextLayout {
+  const shown = text.trim();
+  if (!shown) {
+    const hasBreak = text.includes("\n");
+    return { isVisible: false, breakBefore: hasBreak, breakInside: false, breakAfter: hasBreak };
+  }
+  const start = text.length - text.trimStart().length;
+  return {
+    isVisible: true,
+    breakBefore: text.slice(0, start).includes("\n"),
+    breakInside: shown.includes("\n"),
+    breakAfter: text.slice(start + shown.length).includes("\n"),
+  };
+}
+
+function joinLayouts(first: TextLayout, second: TextLayout): TextLayout {
+  const isBreakBetween = first.breakAfter || second.breakBefore;
+  if (!first.isVisible || !second.isVisible) {
+    return {
+      isVisible: first.isVisible || second.isVisible,
+      breakBefore: first.isVisible ? first.breakBefore : isBreakBetween,
+      breakInside: first.breakInside || second.breakInside,
+      breakAfter: second.isVisible ? second.breakAfter : isBreakBetween,
+    };
+  }
+  return {
+    isVisible: true,
+    breakBefore: first.breakBefore,
+    breakInside: first.breakInside || second.breakInside || isBreakBetween,
+    breakAfter: second.breakAfter,
   };
 }
 
@@ -581,11 +781,11 @@ function expandInlineNode(
   node: ChildNode,
   context: ParseContext,
   scope: ParseScope,
-  parts: InlineContent[],
+  parts: InlinePart[],
 ): void {
   if (!enterNode(context)) return;
   if (isText(node)) {
-    parts.push(inlineText(readText(node.data, scope)));
+    parts.push(readText(node.data, scope));
     return;
   }
   if (!isTag(node)) return;
@@ -594,7 +794,7 @@ function expandInlineNode(
   if (name === "img") {
     // In a link the image only matters when there is no other text.
     const description = scope.bareUrls === "none" ? "" : imageLabel(node.attribs["alt"] ?? "");
-    if (description) parts.push({ ...inlineText(` ${description} `), plain: false });
+    if (description) parts.push({ ...inlineText(` ${description} `, context), plain: false });
     return;
   }
   if (
@@ -621,16 +821,21 @@ function readText(data: string, scope: ParseScope): string {
 }
 
 /** Join each maximal run of plain parts and linkify the joined text once. */
-function linkifyPlainRuns(parts: InlineContent[], scope: ParseScope): InlineContent[] {
+function linkifyPlainRuns(
+  parts: InlinePart[],
+  context: ParseContext,
+  scope: ParseScope,
+): InlineContent[] {
   const out: InlineContent[] = [];
-  let run: InlineContent[] = [];
+  let run: string[] = [];
   const flush = (): void => {
     if (run.length === 0) return;
-    out.push(inlineText(run.map((part) => part.text).join(""), scope.bareUrls));
+    out.push(inlineText(run.join(""), context, scope.bareUrls));
     run = [];
   };
   for (const part of parts) {
-    if (part.plain === true) run.push(part);
+    if (typeof part === "string") run.push(part);
+    else if (part.plain === true) run.push(part.text);
     else {
       flush();
       out.push(part);
@@ -647,8 +852,10 @@ function parseInlineElement(
   scope: ParseScope,
 ): InlineContent {
   if (name === "br") {
-    return lineBreak();
+    return lineBreak(context);
   }
+  const parsedCell = context.parsedCells.get(node);
+  if (parsedCell) return onOwnLines(parsedCell, context);
   if (name === "a") return parseInlineLink(node, context, scope);
   if (name === "table") return parseInlineTable(node, context, scope);
   if (name === "blockquote") return parseInlineQuote(node, context, scope);
@@ -656,6 +863,7 @@ function parseInlineElement(
   if (name === "pre") {
     return onOwnLines(
       joinInline(node.children, context, withoutRichUrls({ ...scope, preserveLines: true })),
+      context,
     );
   }
 
@@ -669,12 +877,13 @@ function parseInlineElement(
     );
     if (!child.text || scope.insideCode) return { ...child, plain: false };
     if (child.containsAnchor) return { ...child, containsCode: false };
-    const escaped = escapeHtml(child.text);
+    const html = context.withHtml ? `<code>${escapeHtml(child.text)}</code>` : "";
     return {
       text: child.text,
+      layout: child.layout,
       plainText: child.plainText,
-      classicHtml: `<code>${escaped}</code>`,
-      richHtml: `<code>${escaped}</code>`,
+      classicHtml: html,
+      richHtml: html,
       hasLinks: child.hasLinks,
       maxDepth: 1,
       containsCode: true,
@@ -683,39 +892,39 @@ function parseInlineElement(
   }
 
   const child = joinInline(node.children, context, scope);
-  if (name === "hr") return lineBreak();
+  if (name === "hr") return lineBreak(context);
   if (name === "li") {
-    if (!child.text.trim()) return gap();
+    if (!child.layout.isVisible) return gap(context);
     const next = nextContent(node.next);
     const inList = isTagNamed(node.parent, isList) && !next;
     const after = inList || isTagNamed(next, isListItem) ? "" : "\n";
-    return onOwnLines(child, listItemPrefix(node), "\n", after);
+    return onOwnLines(child, context, listItemPrefix(node), "\n", after);
   }
   if (isList(name)) {
     // Its items already begin on new lines.
     const before = isTagNamed(nextContent(node.children[0]), isListOrItem) ? "" : "\n";
     const endsItem = isTagNamed(node.parent, isListItem) && !nextContent(node.next);
-    return onOwnLines(child, "", before, endsItem ? "" : "\n");
+    return onOwnLines(child, context, "", before, endsItem ? "" : "\n");
   }
   if (safeTag) {
     if (!child.text || child.containsCode) return child;
     return {
       ...child,
-      classicHtml: `<${safeTag}>${child.classicHtml}</${safeTag}>`,
-      richHtml: `<${safeTag}>${child.richHtml}</${safeTag}>`,
+      classicHtml: context.withHtml ? `<${safeTag}>${child.classicHtml}</${safeTag}>` : "",
+      richHtml: context.withHtml ? `<${safeTag}>${child.richHtml}</${safeTag}>` : "",
       maxDepth: child.maxDepth + 1,
       plain: false,
     };
   }
-  return onOwnLines(child);
+  return onOwnLines(child, context);
 }
 
-function lineBreak(): InlineContent {
-  return { ...inlineText("\n"), plain: false };
+function lineBreak(context: ParseContext): InlineContent {
+  return { ...inlineText("\n", context), plain: false };
 }
 
-function gap(): InlineContent {
-  return { ...inlineText(" "), plain: false };
+function gap(context: ParseContext): InlineContent {
+  return { ...inlineText(" ", context), plain: false };
 }
 
 function separate(parts: InlineContent[], separator: InlineContent): InlineContent[] {
@@ -724,18 +933,24 @@ function separate(parts: InlineContent[], separator: InlineContent): InlineConte
 
 function onOwnLines(
   content: InlineContent,
+  context: ParseContext,
   prefix = "",
   before = "\n",
   after = "\n",
 ): InlineContent {
   // Nothing to show, but the text before and after it stays apart.
-  if (!content.text.trim() && !content.text.includes("\n")) return gap();
+  if (!content.layout.isVisible && !content.layout.breakBefore) return gap(context);
+  const { withHtml } = context;
   return {
     ...content,
     text: `${before}${prefix}${content.text}${after}`,
+    layout: joinLayouts(
+      joinLayouts(readLayout(before + prefix), content.layout),
+      readLayout(after),
+    ),
     plainText: `${before}${prefix}${content.plainText}${after}`,
-    classicHtml: `${before}${prefix}${content.classicHtml}${after}`,
-    richHtml: `${before && BREAK}${prefix}${content.richHtml}${after && BREAK}`,
+    classicHtml: withHtml ? `${before}${prefix}${content.classicHtml}${after}` : "",
+    richHtml: withHtml ? `${before && BREAK}${prefix}${content.richHtml}${after && BREAK}` : "",
     plain: false,
   };
 }
@@ -761,9 +976,9 @@ function parseInlineLink(node: Element, context: ParseContext, scope: ParseScope
   // A dropped destination leaves its label as text that must not be
   // re-linked from the label's own words.
   if (!href) return { ...label, plain: false };
-  if (label.text.trim()) return linkTo(label, href);
-  const link = imageLink(node, href);
-  return link ? joinParts([gap(), link, gap()]) : { ...label, plain: false };
+  if (label.layout.isVisible) return linkTo(label, href, context);
+  const link = imageLink(node, href, context);
+  return link ? joinParts([gap(context), link, gap(context)]) : { ...label, plain: false };
 }
 
 /** An anchor without an address only names a place; the text in it is ordinary text. */
@@ -771,18 +986,27 @@ function isNamedPlace(anchor: Element): boolean {
   return anchor.attribs["href"] === undefined;
 }
 
-function linkTo(label: InlineContent, href: string, nameDestination = true): InlineContent {
+function linkTo(
+  label: InlineContent,
+  href: string,
+  context: ParseContext,
+  nameDestination = true,
+): InlineContent {
   // Malformed email HTML can nest anchors. Keep the already-normalized
   // inner link and discard the outer destination; Telegram link entities
   // cannot contain another link entity.
   if (label.containsAnchor) return { ...label, hasLinks: true };
-  const classicContent = label.containsCode ? escapeHtml(label.text) : label.classicHtml;
-  const richContent = label.containsCode ? escapeHtml(label.text) : label.richHtml;
+  const anchor = (content: string): string => {
+    if (!context.withHtml) return "";
+    const shown = label.containsCode ? escapeHtml(label.text) : content;
+    return `<a href="${escapeHtmlAttribute(href)}">${shown}</a>`;
+  };
   return {
     text: label.text,
+    layout: label.layout,
     plainText: nameDestination ? withDestination(label.plainText, href) : label.plainText,
-    classicHtml: `<a href="${escapeHtmlAttribute(href)}">${classicContent}</a>`,
-    richHtml: `<a href="${escapeHtmlAttribute(href)}">${richContent}</a>`,
+    classicHtml: anchor(label.classicHtml),
+    richHtml: anchor(label.richHtml),
     hasLinks: true,
     maxDepth: label.containsCode ? 1 : label.maxDepth + 1,
     containsCode: false,
@@ -791,13 +1015,13 @@ function linkTo(label: InlineContent, href: string, nameDestination = true): Inl
 }
 
 /** A link without text of its own: images show their description, a button its text. */
-function imageLink(anchor: Element, href: string): InlineContent | null {
+function imageLink(anchor: Element, href: string, context: ParseContext): InlineContent | null {
   const labels: string[] = [];
   let found = false;
   const pending: ChildNode[] = [...anchor.children].reverse();
   for (let node = pending.pop(); node; node = pending.pop()) {
     if (isText(node)) labels.push(node.data);
-    if (!isTag(node)) continue;
+    if (!isTag(node) || context.withoutImage.has(node)) continue;
     const name = node.name.toLowerCase();
     if (name === "img") labels.push(node.attribs["alt"] ?? "");
     if (name === "img" || name === "svg" || name === "button") found = true;
@@ -805,9 +1029,12 @@ function imageLink(anchor: Element, href: string): InlineContent | null {
       for (const child of [...node.children].reverse()) pending.push(child);
     }
   }
-  if (!found) return null;
+  if (!found) {
+    context.withoutImage.add(anchor);
+    return null;
+  }
   const label = imageLabel(labels.join(" "));
-  return label ? linkTo(inlineText(label), href) : destinationLink(href);
+  return label ? linkTo(inlineText(label, context), href, context) : destinationLink(href, context);
 }
 
 function imageLabel(raw: string): string {
@@ -816,15 +1043,15 @@ function imageLabel(raw: string): string {
 }
 
 /** A link shown as where it leads: its host in formatted messages, all of it in plain text. */
-function destinationLink(href: string): InlineContent {
+function destinationLink(href: string, context: ParseContext): InlineContent {
   const { host, pathname } = new URL(href);
-  const link = linkTo(inlineText(host || pathname), href);
+  const link = linkTo(inlineText(host || pathname, context), href, context);
   return { ...link, plainText: markDestination(shownDestination(href)) };
 }
 
 function parseInlineQuote(node: Element, context: ParseContext, scope: ParseScope): InlineContent {
   const child = joinInline(node.children, context, { ...scope, insideQuote: true });
-  const lines = onOwnLines(child);
+  const lines = onOwnLines(child, context);
   // One level of marks is enough to tell quoted lines from the reply.
   if (scope.insideQuote || !child.text) return lines;
   const quoted = normalizeInlineWhitespace(child.plainText);
@@ -834,26 +1061,28 @@ function parseInlineQuote(node: Element, context: ParseContext, scope: ParseScop
 /** A table inside a list item, a quote or a cell: one line per row. */
 function parseInlineTable(table: Element, context: ParseContext, scope: ParseScope): InlineContent {
   const cellScope = withoutRichUrls(scope);
-  const lines = directChildrenNamed(table, "caption").map((caption) =>
-    joinInline(caption.children, context, cellScope),
-  );
+  const parsed: [Element, InlineContent][] = [];
+  const parse = (element: Element): InlineContent => {
+    const content = joinInline(element.children, context, cellScope);
+    parsed.push([element, content]);
+    return content;
+  };
+  const lines = directChildrenNamed(table, "caption").map(parse);
   for (const row of directTableRows(table)) {
     const cells = directTableCells(row)
-      .map((cell) => {
-        // Text in several nested tables is trimmed once, in the innermost one.
-        const parse = containsTable(cell) ? joinInline : parseInline;
-        return parse(cell.children, context, cellScope);
-      })
-      .filter((cell) => cell.text.trim());
-    const separator = cells.some((cell) => cell.text.trim().includes("\n"))
-      ? lineBreak()
-      : inlineText(" · ");
+      // Text in several nested tables is trimmed once, in the innermost one.
+      .map((cell) => (containsTable(cell) ? parse(cell) : settleWhitespace(parse(cell))))
+      .filter((cell) => cell.layout.isVisible);
+    const separator = cells.some((cell) => cell.layout.breakInside)
+      ? lineBreak(context)
+      : inlineText(" · ", context);
     lines.push(joinParts(separate(cells, separator)));
   }
-  const rows = lines.filter((line) => line.text.trim());
+  const rows = lines.filter((line) => line.layout.isVisible);
+  if (rows.length > 0) return onOwnLines(joinParts(separate(rows, lineBreak(context))), context);
   // Malformed tables hold their text outside cells.
-  if (rows.length === 0) return onOwnLines(joinInline(table.children, context, cellScope));
-  return onOwnLines(joinParts(separate(rows, lineBreak())));
+  for (const [element, content] of parsed) context.parsedCells.set(element, content);
+  return onOwnLines(joinInline(table.children, context, cellScope), context);
 }
 
 /** Code and flattened tables: a bare URL there may be a label, so it gets no link of its own. */
@@ -1236,6 +1465,23 @@ function blockHasAnchor(block: StructuredBlock): boolean {
   );
 }
 
+function blockHasVisibleText(block: StructuredBlock): boolean {
+  if ("content" in block) return hasVisibleText(block.content.text);
+  switch (block.kind) {
+    case "divider":
+      return false;
+    case "pre":
+      return hasVisibleText(block.text);
+    case "list":
+      return block.items.some((item) => hasVisibleText(item.text));
+    case "table":
+      return (
+        hasVisibleText(block.table.caption?.text ?? "") ||
+        block.table.rows.some((row) => row.some((cell) => hasVisibleText(cell.text)))
+      );
+  }
+}
+
 function blockHasLinks(block: StructuredBlock): boolean {
   switch (block.kind) {
     case "paragraph":
@@ -1381,7 +1627,10 @@ function lastFontWeight(style: string | undefined): "bold" | "normal" | null {
   return result;
 }
 
-function removeEmptyUnspannedColumns(rows: TableCell[][]): TableCell[][] {
+function removeEmptyUnspannedColumns(
+  rows: TableCell[][],
+  allowance: RenderAllowance,
+): TableCell[][] {
   if (rows.some((row) => row.some((cell) => cell.colspan > 1 || cell.rowspan > 1))) return rows;
   const used: boolean[] = [];
   for (const row of rows) {
@@ -1390,10 +1639,12 @@ function removeEmptyUnspannedColumns(rows: TableCell[][]): TableCell[][] {
     });
   }
   const keep = Array.from(used.keys()).filter((index) => used[index]);
-  if (keep.length * rows.length > MAX_PADDED_TABLE_CELLS) {
-    return rows.map((row) => row.filter((_, index) => used[index]));
-  }
-  return rows.map((row) => keep.map((index) => row[index] ?? emptyTableCell()));
+  const sparse = rows.map((row) => row.filter((_, index) => used[index]));
+  const size = keep.length * rows.length;
+  const missing = size - sparse.reduce((sum, row) => sum + row.length, 0);
+  if (size > MAX_PADDED_TABLE_CELLS || missing > allowance.paddedCells) return sparse;
+  allowance.paddedCells -= missing;
+  return rows.map((row) => keep.map((index) => row[index] ?? EMPTY_TABLE_CELL));
 }
 
 function isHeaderRow(firstRow: TableCell[], otherRows: TableCell[][]): boolean {
@@ -1484,17 +1735,20 @@ function listItemPrefix(item: Element): string {
   if (!parent || !isTag(parent) || parent.name.toLowerCase() !== "ol") return "• ";
   const explicitValue = safeListNumber(item.attribs["value"]);
   if (explicitValue !== null) return `${explicitValue}. `;
-  return `${boundedListStart(parent.attribs["start"]) + listItemIndex(parent, item)}. `;
+  return `${listItemNumber(parent, item)}. `;
 }
 
-const listItemIndexes = new WeakMap<Element, number>();
+const listItemNumbers = new WeakMap<Element, number>();
 
 /** Numbers all items of the list when the first one asks, not each one anew. */
-function listItemIndex(list: Element, item: Element): number {
-  if (!listItemIndexes.has(item)) {
-    directChildrenNamed(list, "li").forEach((child, index) => listItemIndexes.set(child, index));
+function listItemNumber(list: Element, item: Element): number {
+  if (!listItemNumbers.has(item)) {
+    const start = boundedListStart(list.attribs["start"]);
+    directChildrenNamed(list, "li").forEach((child, index) =>
+      listItemNumbers.set(child, start + index),
+    );
   }
-  return listItemIndexes.get(item) ?? 0;
+  return listItemNumbers.get(item) ?? 1;
 }
 
 function boundedListStart(raw: string | undefined): number {
@@ -1608,7 +1862,15 @@ function enterNode(context: ParseContext): boolean {
 }
 
 function codePointLength(value: string): number {
-  return Array.from(value).length;
+  let length = value.length;
+  for (let index = 1; index < value.length; index++) {
+    if (isSurrogatePair(value.charCodeAt(index - 1), value.charCodeAt(index))) length--;
+  }
+  return length;
+}
+
+function isSurrogatePair(first: number, second: number): boolean {
+  return first >= 0xd800 && first <= 0xdbff && second >= 0xdc00 && second <= 0xdfff;
 }
 
 /**
@@ -1617,10 +1879,16 @@ function codePointLength(value: string): number {
  * and the sender disables previews. Rich payloads are sent with entity
  * detection off, so without this a bare URL would not be clickable.
  */
-function inlineText(text: string, bareUrls: ParseScope["bareUrls"] = "none"): InlineContent {
-  const escaped = escapeHtml(text);
+function inlineText(
+  text: string,
+  context: ParseContext,
+  bareUrls: ParseScope["bareUrls"] = "none",
+): InlineContent {
+  const { withHtml } = context;
+  const escaped = withHtml ? escapeHtml(text) : "";
   const plain: InlineContent = {
     text,
+    layout: readLayout(text),
     plainText: text,
     classicHtml: escaped,
     richHtml: escaped.replace(/\n/g, BREAK),
@@ -1642,9 +1910,11 @@ function inlineText(text: string, bareUrls: ParseScope["bareUrls"] = "none"): In
     if (candidate === null) continue;
     const href = synthesizedHref(candidate);
     if (!href) continue;
-    richHtml +=
-      escapeHtml(text.slice(cursor, start)) +
-      `<a href="${escapeHtmlAttribute(href)}">${escapeHtml(candidate)}</a>`;
+    if (withHtml && bareUrls === "all") {
+      richHtml +=
+        escapeHtml(text.slice(cursor, start)) +
+        `<a href="${escapeHtmlAttribute(href)}">${escapeHtml(candidate)}</a>`;
+    }
     // Marked only when the text alone gives the same destination.
     plainText +=
       text.slice(cursor, start) +
@@ -1655,7 +1925,7 @@ function inlineText(text: string, bareUrls: ParseScope["bareUrls"] = "none"): In
   if (linked === 0) return plain;
   plainText += text.slice(cursor);
   if (bareUrls === "plain") return { ...plain, plainText, plain: false };
-  richHtml += escapeHtml(text.slice(cursor));
+  if (withHtml) richHtml += escapeHtml(text.slice(cursor));
   return {
     ...plain,
     plainText,
@@ -1718,18 +1988,4 @@ function synthesizedHref(candidate: string): string | null {
       : null;
   }
   return href;
-}
-
-function emptyInline(): InlineContent {
-  return inlineText("");
-}
-
-function emptyTableCell(): TableCell {
-  return {
-    ...emptyInline(),
-    isHeader: false,
-    isStrong: false,
-    colspan: 1,
-    rowspan: 1,
-  };
 }

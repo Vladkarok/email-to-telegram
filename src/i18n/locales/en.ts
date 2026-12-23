@@ -492,7 +492,7 @@ This action <b>cannot be undone</b>. Confirm to proceed.`,
     cancelled: "Deletion cancelled. Your data is unchanged.",
     failed: "❌ Deletion failed. Please contact the operator.",
     partial:
-      "⚠️ Your account and database records were removed, but some stored email files could not be deleted. Please contact the operator to complete the erasure.",
+      "⚠️ Your account and database records were removed, but some stored email files could not be deleted or checked. Please contact the operator to complete the erasure.",
   },
   exportMe: {
     preparing: "⏳ Preparing your export… one moment.",

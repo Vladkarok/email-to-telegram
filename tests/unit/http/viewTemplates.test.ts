@@ -132,4 +132,45 @@ describe("renderEmailBodyHtml", () => {
     } as never);
     expect(result).toBe(`<b>${kept}</b>\n<p class="muted">(message truncated)</p>`);
   });
+
+  it.each([
+    "<p><br></p>",
+    "<div>&nbsp;</div><table><tr><td> </td></tr></table>",
+    "<div>&nbsp;&zwnj;&nbsp;&zwnj;&shy;</div><hr>",
+  ])("shows the text part when the HTML part has no visible content: %s", (htmlBody) => {
+    const render = (textBody: string | null) =>
+      renderEmailBodyHtml({ htmlBody, textBody, attachments: [] } as never);
+    expect(render("Code 482913")).toBe("<pre>Code 482913</pre>");
+    expect(render(null)).toBe('<p class="muted">(empty body)</p>');
+    expect(render(" \n")).toBe('<p class="muted">(empty body)</p>');
+  });
+
+  it("prefers an HTML part with content", () => {
+    const result = renderEmailBodyHtml({
+      htmlBody: '<p>Code 482913</p><img src="https://example.com/a.png" alt="Logo">',
+      textBody: "text",
+      attachments: [],
+    } as never);
+    expect(result).toBe("<p>Code 482913</p>");
+  });
+
+  it("shows the escaped descriptions of images when there is nothing else", () => {
+    const htmlBody =
+      '<a href="https://example.com/"><img src="https://example.com/a.png" alt="50% <b>off</b> & more"></a>' +
+      '<img src="https://example.com/b.png" alt=" "><img src="cid:c" alt="Ends\n today">';
+    const render = (textBody: string | null) =>
+      renderEmailBodyHtml({ htmlBody, textBody, attachments: [] } as never);
+    expect(render(null)).toBe("<p>50% &lt;b&gt;off&lt;/b&gt; &amp; more<br>Ends today</p>");
+    expect(render("text")).toBe("<pre>text</pre>");
+  });
+
+  it("keeps the note on a cut body without visible content", () => {
+    const render = (htmlBody: string) =>
+      renderEmailBodyHtml({ htmlBody, textBody: null, attachments: [] } as never);
+    const blank = `<p></p><!--${"-".repeat(1_000_000)}-->`;
+    expect(render(`${blank}hello`)).toBe('<p class="muted">(message truncated)</p>');
+    expect(render(`<img alt="Sale">${blank}hello`)).toBe(
+      '<p>Sale</p>\n<p class="muted">(message truncated)</p>',
+    );
+  });
 });

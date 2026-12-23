@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  createRenderAllowance,
   markedLinksToHtml,
+  renderMarkedPlainText,
   renderStructuredEmailHtml,
   withoutLinkMarks,
 } from "../../../src/utils/structuredEmailHtml.js";
@@ -690,6 +692,143 @@ describe("renderStructuredEmailHtml", () => {
       const start = performance.now();
       renderStructuredEmailHtml(source);
       expect(performance.now() - start).toBeLessThan(1_000);
+    });
+  });
+
+  describe("bounded growth", () => {
+    const repeat = (count: number, value: (index: number) => string) =>
+      Array.from({ length: count }, (_, index) => value(index)).join("");
+    const hrefBytes = (html: string) =>
+      [...html.matchAll(/href="([^"]*)"/g)].reduce((sum, [, href]) => sum + (href ?? "").length, 0);
+    const bothFormats = (source: string) => {
+      const { classicHtml, richHtml } = renderStructuredEmailHtml(source);
+      return [classicHtml, richHtml ?? ""];
+    };
+    const url = (length: number) => `https://example.com/${"a".repeat(length)}`;
+    const labels = (count: number, name = "Label") =>
+      repeat(count, (index) => `<p>${name} ${index}.</p>`);
+
+    it("links only the last block when a repeated destination takes too much room", () => {
+      const href = url(1_000);
+      for (const html of bothFormats(`<a href="${href}">${labels(100)}</a>`)) {
+        for (let index = 0; index < 100; index++) expect(html).toContain(`Label ${index}.`);
+        expect(html.split(href)).toHaveLength(2);
+        expect(html).toContain(`<a href="${href}">Label 99.</a>`);
+      }
+    });
+
+    it("shares the room for repeated destinations between nested and separate links", () => {
+      const link = (index: number, content: string) =>
+        `<a href="${url(5_000)}${index}">${content}</a>`;
+      const separate = repeat(20, (index) => link(index, labels(6, `Item ${index}`)));
+      const nested = link(98, `<div>${link(99, labels(40, "Inner"))}${labels(2, "Outer")}</div>`);
+      for (const html of bothFormats(separate + nested)) {
+        const firstCopies = 22 * 5_030;
+        expect(hrefBytes(html)).toBeLessThanOrEqual(firstCopies + 64 * 1024);
+        // A label of the inner link must not lead to the outer destination.
+        expect(html).toMatch(/(?<!">)Inner 0\./);
+        expect(html).toContain(`<a href="${url(5_000)}99">Inner 39.</a>`);
+        expect(html).toContain(`<a href="${url(5_000)}98">Outer 1.</a>`);
+      }
+    });
+
+    it("keeps every one of many long links", () => {
+      const source = repeat(200, (index) => `<a href="${url(1_500)}${index}"><p>x</p></a>`);
+      for (const html of bothFormats(source)) {
+        for (let index = 0; index < 200; index++) expect(html).toContain(`a${index}">x</a>`);
+      }
+    });
+
+    it("fills up uneven tables only as far as one document may", () => {
+      const row = (cells: number, name: string) =>
+        `<tr>${repeat(cells, (index) => `<td>${name}${index}</td>`)}</tr>`;
+      const table = (name: string) =>
+        `<table>${row(120, name)}${repeat(119, (index) => row(1, `${name}row${index}-`))}</table>`;
+      const allowance = createRenderAllowance();
+      const { paddedCells } = allowance;
+      const plainText = renderMarkedPlainText(table("a") + table("b"), allowance);
+      expect(paddedCells - allowance.paddedCells).toBe(119 * 119);
+      for (const name of ["a", "b"]) {
+        expect(plainText).toContain(`${name}118 · ${name}119\n`);
+        expect(plainText).toContain(`${name}row118-0`);
+      }
+    });
+
+    it("repeats column headers only as far as the documents of one mail may", () => {
+      const header = "h".repeat(128);
+      const source = `<table><tr>${`<th>${header}</th>`.repeat(4)}</tr>${"<tr><td>1<td>2<td>3<td>4".repeat(3)}</table>`;
+      const allowance = { ...createRenderAllowance(), repeatedLabelCharacters: 12 * 128 };
+      const [first, second] = [source, source].map((html) =>
+        renderMarkedPlainText(html, allowance),
+      );
+      expect(first).toContain(`${header}: 4`);
+      expect(second).toBe(
+        `${Array(4).fill(header).join(" · ")}\n${"1 · 2 · 3 · 4\n".repeat(3)}`.trim(),
+      );
+    });
+
+    it.each([
+      ["quotes", "<blockquote>"],
+      ["tables", "<table><tr><td>"],
+      ["lists", "<ul><li>"],
+    ])("reads a long text in nested %s as often as in a few of them", (name, tag) => {
+      const text = "word ".repeat(20_000);
+      const readings = (depth: number) => {
+        let count = 0;
+        const methods = ["trim", "includes", "replace"] as const;
+        const spies = methods.map((method) => {
+          // eslint-disable-next-line @typescript-eslint/unbound-method
+          const original = String.prototype[method] as (...args: unknown[]) => unknown;
+          return vi.spyOn(String.prototype, method).mockImplementation(function (
+            this: string,
+            ...args: unknown[]
+          ) {
+            if (this.length >= text.length - 1) count++;
+            return original.apply(this, args) as never;
+          });
+        });
+        try {
+          const source = `<blockquote>${tag.repeat(depth)}one<br>${text}`;
+          const { plainText } = renderStructuredEmailHtml(source);
+          if (name === "quotes") expect(plainText).toMatch(/^> one\n> word [^>]*$/);
+          return count;
+        } finally {
+          for (const spy of spies) spy.mockRestore();
+        }
+      };
+      expect(readings(150)).toBe(readings(3));
+    });
+
+    it.each([
+      ["in a quote", "<blockquote>", "</blockquote>"],
+      ["at the top level", "", ""],
+    ])("reads the text after nested empty tables %s", (_, before, after) => {
+      const depth = 100;
+      const tables = "<table><tr><td>".repeat(depth) + "</td></tr></table>".repeat(depth);
+      const result = renderStructuredEmailHtml(`${before}${tables}${after}<p>After</p>`);
+      expect(result.plainText).toBe("After");
+      expect(result.richIneligibleReason).toBeNull();
+    });
+
+    it("keeps text outside the cells of nested tables without cell text", () => {
+      const inner = "<table><tr><td><br></td></tr></table>";
+      const source = `<blockquote><table>a<tr>b<td>${inner}</td>c</tr></table></blockquote>`;
+      expect(renderStructuredEmailHtml(source).plainText).toBe("> a\n> b\n>\n> c");
+    });
+
+    it("reads the first number of a list once", () => {
+      const start = `${"0".repeat(500)}7`;
+      const trim = vi.spyOn(String.prototype, "trim");
+      try {
+        const { plainText } = renderStructuredEmailHtml(
+          `<blockquote><ol start="${start}">${"<li>x</li>".repeat(2_000)}</ol></blockquote>`,
+        );
+        expect(trim.mock.contexts.filter((value) => String(value) === start)).toHaveLength(1);
+        expect(plainText.startsWith("> 7. x\n> 8. x\n")).toBe(true);
+        expect(plainText.endsWith("\n> 2006. x")).toBe(true);
+      } finally {
+        trim.mockRestore();
+      }
     });
   });
 

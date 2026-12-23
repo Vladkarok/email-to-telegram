@@ -123,6 +123,47 @@ describe("parseMail", () => {
       await expect(mail(MAX_TEXT_BYTES / 2 + 100)).rejects.toBeInstanceOf(UnparseableEmailError);
     });
 
+    it("counts the text of all parts as it is after replacing invalid bytes", async () => {
+      // One byte each as sent, three as U+FFFD.
+      const invalid = (bytes: number) => part(TEXT, Buffer.alloc(bytes, 0x80));
+      const third = MAX_TEXT_BYTES / 3;
+      const mail = (extra: number) =>
+        parseMail(
+          multipart("alternative", invalid(third / 2), invalid(third / 2 + extra), part(HTML, "x")),
+        );
+      await expect(mail(-10)).resolves.toBeDefined();
+      await expect(mail(10)).rejects.toMatchObject({
+        name: "UnparseableEmailError",
+        cause: { code: "EMAXLEN" },
+      });
+    });
+
+    it("counts encoded bytes that give no text", async () => {
+      const mail = (encoding: string, junk: string) =>
+        parseMail(Buffer.from(`${TEXT}\r\nContent-Transfer-Encoding: ${encoding}\r\n\r\n${junk}`));
+      const spaces = (count: number) => " ".repeat(count);
+      await expect(mail("base64", spaces(MAX_TEXT_BYTES))).resolves.toBeDefined();
+      await expect(mail("base64", spaces(MAX_TEXT_BYTES * 1.4))).rejects.toBeInstanceOf(
+        UnparseableEmailError,
+      );
+      await expect(mail("quoted-printable", spaces(MAX_TEXT_BYTES * 3.1))).rejects.toBeInstanceOf(
+        UnparseableEmailError,
+      );
+    });
+
+    it.each([
+      ["quoted-printable", `${"=D1=97".repeat(12)}=\r\n`, 24],
+      ["base64", `${Buffer.from("ї".repeat(27)).toString("base64")}\r\n`, 54],
+    ])("accepts a text within the limit in %s", async (encoding, line, bytesPerLine) => {
+      const count = Math.floor(MAX_TEXT_BYTES / bytesPerLine);
+      const mail = await parseMail(
+        Buffer.from(
+          `${TEXT}; charset=utf-8\r\nContent-Transfer-Encoding: ${encoding}\r\n\r\n${line.repeat(count)}`,
+        ),
+      );
+      expect(mail.text).toBe("ї".repeat((count * bytesPerLine) / 2));
+    });
+
     it.each(["iso-2022-jp", "ISO-2022-JP", "jis"])(
       "bounds text in %s, which is converted in one piece",
       async (charset) => {
@@ -343,6 +384,27 @@ describe("parseMail", () => {
       const mail = await withHtmlPart(`${text}more`);
       expect(mail.html).toBe(`<i>html</i><br/>\n<p>${text}</p><p>[... truncated]</p>`);
       expect(mail.text).toContain(`${text}more`);
+    });
+
+    it("shares the limit between all text parts", async () => {
+      const long = "ї".repeat(MAX_TEXT_LENGTH_TO_CONVERT - 2);
+      const parts = [part(HTML, "<i>html</i>"), ...[long, "one", "two"].map((t) => part(TEXT, t))];
+      const mail = await parseMail(
+        multipart("mixed", ...parts.map((raw) => Buffer.from(raw)), part(HTML, "<i>end</i>")),
+      );
+      expect(mail.html).toBe(
+        ["<i>html</i>", `<p>${long}</p>`, "<p>on</p><p>[... truncated]</p>", "<i>end</i>"].join(
+          "<br/>\n",
+        ),
+      );
+      expect(mail.text).toBe(["html", long, "one", "two", "end"].join("\n"));
+    });
+
+    it("converts as much HTML to text as one HTML body may have", async () => {
+      const html = `<p>first</p>${" ".repeat(MAX_TEXT_LENGTH_TO_CONVERT)}`;
+      const parts = [part(HTML, html), part(HTML, "<p>second</p>"), part(TEXT, "end")];
+      const mail = await parseMail(multipart("mixed", ...parts));
+      expect(mail.text).toBe("first\n\n[... content omitted]\nend");
     });
 
     it("handles long whitespace runs", async () => {

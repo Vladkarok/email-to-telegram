@@ -498,7 +498,7 @@ L'azione <b>non è reversibile</b>. Conferma per procedere.`,
     cancelled: "Eliminazione annullata. I dati non sono stati modificati.",
     failed: "❌ Eliminazione non riuscita. Contatta l'operatore.",
     partial:
-      "⚠️ L'account e i record nel database sono stati rimossi, ma alcuni file email memorizzati non sono stati eliminati. Contatta l'operatore per completare l'eliminazione.",
+      "⚠️ L'account e i record nel database sono stati rimossi, ma alcuni file email memorizzati non sono stati eliminati o non è stato possibile verificarli. Contatta l'operatore per completare l'eliminazione.",
   },
   exportMe: {
     preparing: "⏳ Sto preparando la tua esportazione… un momento.",

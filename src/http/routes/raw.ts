@@ -34,7 +34,7 @@ import {
   deleteFile,
 } from "../../storage/disk.js";
 import { getLogger } from "../../utils/logger.js";
-import { pipelineTracker } from "../../utils/inFlight.js";
+import { liveRawEmailTracker, pipelineTracker } from "../../utils/inFlight.js";
 import type { AppConfig } from "../../config.js";
 import { deliverySettingsFromConfig, type DeliverySettings } from "../../email/deliverySettings.js";
 import { recordDeliveryDeferred, recordRawInbound } from "../../observability/metrics.js";
@@ -392,48 +392,55 @@ export function rawRoute(
 
       // Persist the raw email and create its delivery log before acknowledging.
       // After 202, the VPS must already have a durable record for retry/recovery.
-      const rawEmailStorage = await writeRawEmail(storedPath, body);
-      try {
-        await writePendingRawEmailMeta(storedPath, {
+      const acceptedFor = { aliasId: alias.id, ownerId: alias.createdBy.toString() };
+      const { queued, rejection } = await liveRawEmailTracker.runFor(storedPath, async () => {
+        const rawEmailStorage = await writeRawEmail(storedPath, body);
+        try {
+          await writePendingRawEmailMeta(storedPath, {
+            localPart,
+            recipientDomain: recipientDomain ?? null,
+            envelopeFrom: envelopeFrom ?? null,
+            rawEmailEncryptionMode: rawEmailStorage.encryptionMode,
+            rawEmailWrappedDek: rawEmailStorage.wrappedDek,
+            rawEmailKekKeyId: rawEmailStorage.kekKeyId,
+            correlationId: req.id,
+            ...acceptedFor,
+          });
+        } catch (err: unknown) {
+          await deleteFile(storedPath).catch(() => {});
+          throw err;
+        }
+
+        const queued = await queueInboundEmail(getDb(), {
+          rawEmail: body,
+          rawEmailPath: storedPath,
           localPart,
-          recipientDomain: recipientDomain ?? null,
-          envelopeFrom: envelopeFrom ?? null,
-          rawEmailEncryptionMode: rawEmailStorage.encryptionMode,
-          rawEmailWrappedDek: rawEmailStorage.wrappedDek,
-          rawEmailKekKeyId: rawEmailStorage.kekKeyId,
+          recipientDomain,
+          acceptedFor,
+          envelopeFrom,
           correlationId: req.id,
+          rawEmailEncryption: rawEmailStorage,
         });
-      } catch (err: unknown) {
-        await deleteFile(storedPath).catch(() => {});
-        throw err;
-      }
 
-      const queued = await queueInboundEmail(getDb(), {
-        rawEmail: body,
-        rawEmailPath: storedPath,
-        localPart,
-        recipientDomain,
-        envelopeFrom,
-        correlationId: req.id,
-        rawEmailEncryption: rawEmailStorage,
+        const rejection = queued.queued ? null : rejectionPolicy(queued.result.reason);
+        const isTerminalRejection = rejection?.deleteLive ?? false;
+
+        if (isTerminalRejection) {
+          // The email never reaches delivery_logs, so the raw .eml on disk has
+          // no lifecycle owner: discard it now (.eml first; a failure keeps the
+          // pending metadata, so recovery retries the discard).
+          await discardPendingRawEmail(storedPath).catch((err: unknown) => {
+            getLogger().warn({ err, storedPath }, "failed to delete rejected raw email");
+          });
+        } else if (queued.queued) {
+          // The delivery log now owns the raw email; recovery must not.
+          await deletePendingRawEmailMeta(storedPath).catch((err: unknown) => {
+            getLogger().warn({ err, storedPath }, "failed to delete pending raw email metadata");
+          });
+        }
+
+        return { queued, rejection };
       });
-
-      const rejection = queued.queued ? null : rejectionPolicy(queued.result.reason);
-      const isTerminalRejection = rejection?.deleteLive ?? false;
-
-      if (isTerminalRejection) {
-        // The email never reaches delivery_logs, so the raw .eml on disk has
-        // no lifecycle owner: discard it now (.eml first; a failure keeps the
-        // pending metadata, so recovery retries the discard).
-        await discardPendingRawEmail(storedPath).catch((err: unknown) => {
-          getLogger().warn({ err, storedPath }, "failed to delete rejected raw email");
-        });
-      } else if (queued.queued) {
-        // The delivery log now owns the raw email; recovery must not.
-        await deletePendingRawEmailMeta(storedPath).catch((err: unknown) => {
-          getLogger().warn({ err, storedPath }, "failed to delete pending raw email metadata");
-        });
-      }
 
       if (!queued.queued && rejection) {
         // The policy for a missing reason is the unknown row: 202, kept.

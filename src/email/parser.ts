@@ -1,7 +1,7 @@
 import { createHash } from "crypto";
 import { formatAddressDisplay } from "./addressDisplay.js";
 import { fromMailboxes, mailboxDomain, parseMail } from "./mailParsing.js";
-import { renderStructuredEmailHtml } from "../utils/structuredEmailHtml.js";
+import { hasVisibleEmailText } from "../utils/structuredEmailHtml.js";
 import type { ParsedEmail, ParsedEmailAttachment } from "./types.js";
 
 export async function parseEmail(raw: Buffer, rawSizeBytes: number): Promise<ParsedEmail> {
@@ -63,11 +63,7 @@ function sha256(value: string | Buffer): string {
 
 /** Mail without a visible body, such as one that is all subject, has no body to compare. */
 function isBlankHtml(html: string): boolean {
-  if (/<img\b/i.test(html)) return false;
-  const { hasVisibleContent, richIneligibleReason } = renderStructuredEmailHtml(html, {
-    forPlainText: true,
-  });
-  return !hasVisibleContent && richIneligibleReason !== "input_limit";
+  return !/<img\b/i.test(html) && !hasVisibleEmailText(html);
 }
 
 /** A body of one kind hashes as itself. NUL keeps two bodies apart. */

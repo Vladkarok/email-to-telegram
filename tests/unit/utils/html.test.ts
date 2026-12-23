@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { escapeHtml, escapeHtmlAttribute, sliceWholeCharacters } from "../../../src/utils/html.js";
+import {
+  escapeHtml,
+  escapeHtmlAttribute,
+  hasVisibleText,
+  sliceWholeCharacters,
+} from "../../../src/utils/html.js";
 
 describe("escapeHtml", () => {
   it("escapes ampersands", () => {
@@ -21,6 +26,11 @@ describe("escapeHtml", () => {
   it("escapes single quotes", () => {
     expect(escapeHtml("it's")).toBe("it&#39;s");
   });
+
+  it("escapes long text completely", () => {
+    const text = "\u{1F600}a<&".repeat(40_000);
+    expect(escapeHtml(text)).toBe("\u{1F600}a&lt;&amp;".repeat(40_000));
+  });
 });
 
 describe("escapeHtmlAttribute", () => {
@@ -35,6 +45,18 @@ describe("escapeHtmlAttribute", () => {
   it("leaves safe text unchanged", () => {
     expect(escapeHtmlAttribute("safe")).toBe("safe");
   });
+});
+
+describe("hasVisibleText", () => {
+  it.each(["", " \n\t\u00a0", "\u00ad\u00ad", "\u034f \u200c\u00a0\u200b", "\ufeff\u2060"])(
+    "is false for text that shows nothing: %j",
+    (text) => expect(hasVisibleText(text)).toBe(false),
+  );
+
+  it.each(["a", "\u200c1\u200c", "\u{1F600}", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"])(
+    "is true for %j",
+    (text) => expect(hasVisibleText(text)).toBe(true),
+  );
 });
 
 describe("sliceWholeCharacters", () => {
