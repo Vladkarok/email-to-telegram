@@ -18,6 +18,11 @@ that has been running in production.
 
 ## [Unreleased]
 
+### Changed
+
+- **App memory limit:** the Compose files now allow the app container 512 MB
+  instead of 256 MB. This is a ceiling, not a reservation.
+
 ## [1.19.1] — 2026-12-23
 
 Maintenance release for message rendering, pending mail, account erasure and

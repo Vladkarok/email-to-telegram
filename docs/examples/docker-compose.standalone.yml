@@ -44,7 +44,8 @@ services:
       - backups:/data/backups
     networks:
       - internal
-    mem_limit: 256m
+    # Includes files in the /tmp tmpfs below.
+    mem_limit: 512m
     pids_limit: 200
     read_only: true
     tmpfs:
