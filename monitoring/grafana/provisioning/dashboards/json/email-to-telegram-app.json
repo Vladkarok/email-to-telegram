@@ -1012,7 +1012,7 @@
       "id": 13,
       "type": "timeseries",
       "title": "Raw rejections by reason per hour",
-      "description": "Why an uploaded mail was not queued. sender_not_allowed / sender_auth_failed: failed the alias allow rules; duplicate: already received. rate_limited (kept for recovery) and sender_auth_temperror (503, the sender retries) are not losses. Any *_signature reason: the Worker and app disagree on the signing secret or version.",
+      "description": "Why an uploaded mail was not queued. sender_not_allowed / sender_auth_failed: failed the alias allow rules; duplicate: already received. rate_limited (kept for recovery), sender_auth_temperror and first_mail_deferred (503, the sender retries) are not losses. Any *_signature reason: the Worker and app disagree on the signing secret or version.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
