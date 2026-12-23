@@ -124,11 +124,13 @@ type AuthorizedAlias = Pick<EmailAddress, "id" | "chatId" | "routingVersion">;
 /**
  * Opens (or restarts) the window; false when the alias is not active or moved
  * to another chat since it was read. The row lock waits for a move under way.
+ * Both ends of the window use the statement's time: `now()` is the start of a
+ * transaction that may have waited for locks since.
  */
 export async function openFirstMailWindow(db: Db, alias: AuthorizedAlias): Promise<boolean> {
   const result = await db.execute(sql`
     insert into alias_activation (alias_id, accept_first_until)
-    select id, now() + make_interval(mins => ${FIRST_MAIL_WINDOW_MINUTES})
+    select id, statement_timestamp() + make_interval(mins => ${FIRST_MAIL_WINDOW_MINUTES})
     from email_addresses
     where id = ${alias.id} and status = 'active'
       and chat_id = ${alias.chatId} and routing_version = ${alias.routingVersion}
@@ -142,7 +144,7 @@ export async function openFirstMailWindow(db: Db, alias: AuthorizedAlias): Promi
 export async function isFirstMailWindowOpen(db: Db, aliasId: string): Promise<boolean> {
   const result = await db.execute(sql`
     select 1 from alias_activation
-    where alias_id = ${aliasId} and accept_first_until > now()
+    where alias_id = ${aliasId} and accept_first_until > statement_timestamp()
   `);
   return rowsOf(result).length > 0;
 }

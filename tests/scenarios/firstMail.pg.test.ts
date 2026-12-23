@@ -12,6 +12,7 @@ import {
   offerFirstMailSender,
 } from "../../src/activation/firstMail.js";
 import { addAllowRuleForOwner } from "../../src/aliases/allowRules.js";
+import { createAliasForChat } from "../../src/aliases/creation.js";
 import { pauseAlias, resumeAlias } from "../../src/aliases/settings.js";
 import { getMessages } from "../../src/i18n/index.js";
 import { getPending, markPromptEnded, setPending } from "../../src/telegram/session.js";
@@ -22,6 +23,7 @@ import {
   ALIAS_ADDRESS,
   ALLOWED_DOMAIN,
   ALLOWED_SENDER,
+  HOSTED_DOMAIN,
   OTHER_DOMAIN,
   OTHER_SENDER,
   OWNER,
@@ -146,6 +148,50 @@ describe.skipIf(!hasTestDatabase)(
         text: en.activationNotice.expired,
         show_alert: true,
       });
+    });
+
+    it("a new alias takes its first mail without a tap, then rejects other senders", async () => {
+      await seedBareAlias();
+      await h.query("delete from email_addresses");
+      const created = await createAliasForChat(
+        getDb(),
+        {
+          createdBy: OWNER,
+          chatId: OWNER,
+          threadId: null,
+          requestedName: ALIAS_ADDRESS.split("@")[0],
+        },
+        { appMode: "hosted", hostedMailDomain: HOSTED_DOMAIN, mailDomain: HOSTED_DOMAIN },
+      );
+      expect(created).toMatchObject({ kind: "created", alias: { fullAddress: ALIAS_ADDRESS } });
+
+      expect((await h.preflight(envelopeFor(ALLOWED_SENDER))).json()).toEqual({ accept: true });
+      expect(await send(ALLOWED_SENDER)).toBe(202);
+      expect(offers().map((offer) => offer.text)).toEqual([
+        en.firstMail.offer(ALIAS_ADDRESS, ALLOWED_DOMAIN),
+      ]);
+      expect(await send(OTHER_SENDER)).toBe(403);
+    });
+
+    it("rejects a mail that waited for a lock until the window was over", async () => {
+      await tap(firstMailOpenCallback, await seedBareAlias());
+      const raw = await mailFrom(ALLOWED_SENDER);
+      const owner = await h.pg.client();
+      try {
+        await owner.query("begin");
+        await owner.query("select pg_advisory_xact_lock($1)", [OWNER.toString()]);
+        await h.query(
+          "update alias_activation set accept_first_until = clock_timestamp() + interval '1 second'",
+        );
+        const sending = h.raw(raw, envelopeFor(ALLOWED_SENDER));
+        await waitForLockWaiter();
+        await owner.query("select pg_sleep(1.1)");
+        await owner.query("commit");
+        expect((await sending).statusCode).toBe(403);
+      } finally {
+        await owner.end();
+      }
+      expect(await h.deliveryLogs()).toEqual([]);
     });
 
     it("closes after one mail", async () => {

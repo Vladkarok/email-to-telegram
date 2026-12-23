@@ -289,9 +289,9 @@ then be forwarded to the VPS over HTTPS.
 /allow add alerts github.com
 ```
 
-Without an allow rule, all mail to that alias is rejected. If you do not know the
-sender's address yet, use the first 15 minutes instead: a new alias accepts one
-mail from any verified sender and offers to allow it.
+If you do not know the sender's address yet, use the first 15 minutes instead: a
+new alias accepts one mail from any verified sender and offers to allow it. All
+other mail is rejected until an allow rule matches its sender.
 
 ### 12. Send a real test message
 

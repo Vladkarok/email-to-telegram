@@ -15,8 +15,9 @@ Five things that commonly go wrong, and how to fix them.
 
 **Most likely cause: no allow rule matches the sender.**
 
-Every new alias starts with no allow rules. Mail from a sender that no rule
-allows bounces back to that sender. There are two ways to add the first rule:
+Every new alias starts with no allow rules. Apart from its first mail, mail from
+a sender that no rule allows bounces back to that sender. There are two ways to
+add the first rule:
 
 - **Accept the first mail.** A new alias waits 15 minutes for one mail from any
   sender whose domain authenticates it (DKIM or DMARC). The mail is delivered,

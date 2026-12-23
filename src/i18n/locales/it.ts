@@ -84,7 +84,7 @@ export const it = {
 ${settingsHelp}
 
 <b>Allow rules</b>
-Solo i mittenti corrispondenti a un'allow rule possono consegnare posta a un alias. Una regola confronta l'indirizzo nella riga From (Da); l'inoltro automatico di Gmail mantiene il mittente originale.
+Un'allow rule permette a un mittente di consegnare posta a un alias. Una regola confronta l'indirizzo nella riga From (Da); l'inoltro automatico di Gmail mantiene il mittente originale.
 /allow list &lt;alias&gt;
 /allow add &lt;alias&gt; &lt;email_or_domain&gt;
 /allow remove &lt;alias&gt; &lt;email_or_domain&gt;
@@ -183,7 +183,7 @@ ${safetyNotes}
   },
   senderIntent: {
     question: (fullAddress: string) =>
-      `📧 <code>${fullAddress}</code>\n\nChi scriverà a questo indirizzo? Quando indichi un mittente, ogni altra email viene rifiutata.`,
+      `📧 <code>${fullAddress}</code>\n\nChi scriverà a questo indirizzo? Quando aggiungi un mittente, possono scriverci solo quelli che autorizzi.`,
     ownButton: "✉️ Il mio indirizzo",
     gmailButton: "↪️ Inoltro da Gmail",
     appButton: "🌐 Un servizio o un'app",

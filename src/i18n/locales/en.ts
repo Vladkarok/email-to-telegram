@@ -81,7 +81,7 @@ export const en = {
 ${settingsHelp}
 
 <b>Allow rules</b>
-Only senders matching an allow rule can deliver mail to an alias. A rule matches the address in the email's From line; Gmail's automatic forwarding keeps the original sender.
+An allow rule lets a sender deliver mail to an alias. A rule matches the address in the email's From line; Gmail's automatic forwarding keeps the original sender.
 /allow list &lt;alias&gt;
 /allow add &lt;alias&gt; &lt;email_or_domain&gt;
 /allow remove &lt;alias&gt; &lt;email_or_domain&gt;
@@ -177,7 +177,7 @@ ${safetyNotes}
   },
   senderIntent: {
     question: (fullAddress: string) =>
-      `📧 <code>${fullAddress}</code>\n\nWho will send to it? Once you name a sender, all other mail is rejected.`,
+      `📧 <code>${fullAddress}</code>\n\nWho will send to it? Once you add a sender, only senders you allow can reach it.`,
     ownButton: "✉️ My own address",
     gmailButton: "↪️ Gmail forwarding",
     appButton: "🌐 A service or app",

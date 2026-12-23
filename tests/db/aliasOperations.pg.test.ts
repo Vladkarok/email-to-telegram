@@ -666,6 +666,21 @@ describe.skipIf(!hasTestDatabase)("allow-rule insertion on Postgres", () => {
       expect(await rules()).toEqual(["github.com", "gitlab.com"]);
     });
 
+    it("adds a rule under the owner lock, as the inbound queue decides", async () => {
+      const holder = await pgdb.client();
+      try {
+        await holder.query("begin");
+        await holder.query("select pg_advisory_xact_lock($1)", [OWNER.toString()]);
+        const adding = addAllowRuleForOwner(pgdb.db, alias, github);
+        await waitForAdvisoryLockWaiters(holder, 1);
+        expect(await rules()).toEqual([]);
+        await holder.query("commit");
+        expect(await adding).toEqual({ kind: "added" });
+      } finally {
+        await holder.end();
+      }
+    });
+
     it("with `expected`, writes nothing when the alias no longer matches the snapshot", async () => {
       const insert = (
         expected: { chatId: bigint; routingVersion: number },

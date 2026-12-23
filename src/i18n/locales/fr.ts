@@ -84,7 +84,7 @@ export const fr = {
 ${settingsHelp}
 
 <b>Allow rules</b>
-Seuls les expéditeurs correspondant à une allow rule peuvent envoyer du courrier à un alias. Une règle porte sur l'adresse de la ligne From (De) ; le transfert automatique de Gmail conserve l'expéditeur d'origine.
+Une allow rule permet à un expéditeur d'envoyer du courrier à un alias. Une règle porte sur l'adresse de la ligne From (De) ; le transfert automatique de Gmail conserve l'expéditeur d'origine.
 /allow list &lt;alias&gt;
 /allow add &lt;alias&gt; &lt;email_or_domain&gt;
 /allow remove &lt;alias&gt; &lt;email_or_domain&gt;
@@ -183,7 +183,7 @@ ${safetyNotes}
   },
   senderIntent: {
     question: (fullAddress: string) =>
-      `📧 <code>${fullAddress}</code>\n\nQui écrira à cette adresse ? Dès que vous indiquez un expéditeur, tout autre e-mail est rejeté.`,
+      `📧 <code>${fullAddress}</code>\n\nQui écrira à cette adresse ? Dès que vous ajoutez un expéditeur, seuls ceux que vous autorisez peuvent y écrire.`,
     ownButton: "✉️ Ma propre adresse",
     gmailButton: "↪️ Transfert Gmail",
     appButton: "🌐 Un service ou une appli",

@@ -90,7 +90,7 @@ export const uk = {
 ${settingsHelp}
 
 <b>Allow rules</b>
-Лише відправники, що збігаються з allow rule, можуть доставляти листи на аліас. Правило звіряється з адресою в полі From; автоматичне пересилання з Gmail зберігає початкового відправника.
+Allow rule дозволяє відправнику доставляти листи на аліас. Правило звіряється з адресою в полі From; автоматичне пересилання з Gmail зберігає початкового відправника.
 /allow list &lt;alias&gt;
 /allow add &lt;alias&gt; &lt;email_or_domain&gt;
 /allow remove &lt;alias&gt; &lt;email_or_domain&gt;
@@ -188,7 +188,7 @@ ${safetyNotes}
   },
   senderIntent: {
     question: (fullAddress: string) =>
-      `📧 <code>${fullAddress}</code>\n\nХто писатиме на цю адресу? Коли ви вкажете відправника, усю іншу пошту буде відхилено.`,
+      `📧 <code>${fullAddress}</code>\n\nХто писатиме на цю адресу? Коли ви додасте відправника, листи доходитимуть лише від дозволених.`,
     ownButton: "✉️ Моя власна адреса",
     gmailButton: "↪️ Пересилання з Gmail",
     appButton: "🌐 Сервіс або застосунок",
