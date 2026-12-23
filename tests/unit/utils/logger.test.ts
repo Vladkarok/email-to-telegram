@@ -165,6 +165,25 @@ describe("logger", () => {
       expect(output).toContain("duplicate key value violates unique constraint");
     });
 
+    it("keeps the bot token of a failed Telegram request out of the line", () => {
+      const secret = "x_Y-9".repeat(7);
+      const cause = Object.assign(
+        new Error(`request to https://api.telegram.org/bot123456789:${secret}/getMe failed`),
+        { code: "ETIMEDOUT" },
+      );
+      const err = Object.assign(new Error("Network request for 'getMe' failed!"), { error: cause });
+
+      const output = captureLog((logger) => {
+        logger.error({ err }, "polling");
+        logger.child({ part: "worker" }).warn({ url: cause.message }, cause.message);
+      });
+
+      expect(output).not.toContain(secret);
+      expect(output).toContain("https://api.telegram.org/bot[redacted]/getMe failed");
+      expect(output).toContain("ETIMEDOUT");
+      for (const line of output.trim().split("\n")) expect(JSON.parse(line)).toHaveProperty("msg");
+    });
+
     it("logs ordinary errors unchanged", () => {
       const err = new Error("disk full");
       expect(sanitizeErrorForLog(err)).toBe(err);

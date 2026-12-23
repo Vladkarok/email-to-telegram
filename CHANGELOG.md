@@ -18,6 +18,14 @@ that has been running in production.
 
 ## [Unreleased]
 
+## [1.20.1] — 2026-12-23
+
+A small logging fix. No migrations or configuration changes.
+
+### Changed & Fixed
+
+- **Logs:** the bot token in the URL of a failed Telegram request is redacted.
+
 ## [1.20.0] — 2026-12-23
 
 Photos held back by a flood limit or an outage now arrive later instead of
