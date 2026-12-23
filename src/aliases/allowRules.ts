@@ -92,22 +92,53 @@ export async function insertAllowRule(
   return { kind: "added" };
 }
 
+/** Undoes the rules saved before the one the plan's limit refused. */
+class AllowRulesRefused extends Error {
+  constructor(readonly refusal: Exclude<AllowRuleInsertResult, { kind: "added" | "duplicate" }>) {
+    super(refusal.kind);
+  }
+}
+
 /**
- * The ordinary add (`/allow add`, quick-add, text reply): `insertAllowRule`
- * in one transaction under the owner's lock, which the inbound queue takes
- * too, in every mode: no mail gets in between the new rule and the end of the
- * wait for a first mail. Without `expected` there is no snapshot check, so the
- * result is never `stale`.
+ * Adds all of `rules` or none: `insertAllowRule` for each, in one transaction
+ * under the owner's lock, which the inbound queue takes too, in every mode. So
+ * no mail gets in between the new rule and the end of the wait for a first
+ * mail, and a refusal leaves that wait as it was. `duplicate` when the alias
+ * had them all; never `stale`, there is no snapshot check.
  */
+export async function addAllowRulesForOwner(
+  db: Db,
+  alias: Pick<EmailAddress, "id" | "createdBy">,
+  rules: ParsedAllowValue[],
+): Promise<AllowRuleInsertResult> {
+  try {
+    return await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(${alias.createdBy})`);
+      let result: AllowRuleInsertResult = { kind: "duplicate" };
+      for (const rule of rules) {
+        const one = await insertAllowRule(tx, {
+          aliasId: alias.id,
+          ownerId: alias.createdBy,
+          rule,
+        });
+        if (one.kind === "limit" || one.kind === "stale") throw new AllowRulesRefused(one);
+        if (one.kind === "added") result = one;
+      }
+      return result;
+    });
+  } catch (err) {
+    if (err instanceof AllowRulesRefused) return err.refusal;
+    throw err;
+  }
+}
+
+/** The ordinary add of one rule (`/allow add`, quick-add, text reply). */
 export async function addAllowRuleForOwner(
   db: Db,
   alias: Pick<EmailAddress, "id" | "createdBy">,
   rule: ParsedAllowValue,
 ): Promise<AllowRuleInsertResult> {
-  return db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(${alias.createdBy})`);
-    return insertAllowRule(tx, { aliasId: alias.id, ownerId: alias.createdBy, rule });
-  });
+  return addAllowRulesForOwner(db, alias, [rule]);
 }
 
 export type AllowRuleRemoveResult = { kind: "removed" } | { kind: "not_found" };

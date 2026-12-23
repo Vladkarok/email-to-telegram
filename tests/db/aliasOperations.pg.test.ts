@@ -22,6 +22,7 @@ import {
 } from "../../src/aliases/creation.js";
 import {
   addAllowRuleForOwner,
+  addAllowRulesForOwner,
   insertAllowRule,
   removeAllowRuleFromAlias,
 } from "../../src/aliases/allowRules.js";
@@ -35,6 +36,7 @@ import {
   toggleAliasPrivacyMode,
 } from "../../src/aliases/settings.js";
 import { softDeleteAliasWithCas } from "../../src/db/repos/aliasRouting.js";
+import { isFirstMailWindowOpen, openFirstMailWindow } from "../../src/db/repos/aliasActivation.js";
 import { updateAliasLabel, updateAliasStatus } from "../../src/db/repos/aliases.js";
 import { listAllowRules, removeAllowRuleById } from "../../src/db/repos/allowRules.js";
 import { reserveHostedAliasCreateAttempt } from "../../src/abuse/hostedAliasCreation.js";
@@ -640,6 +642,34 @@ describe.skipIf(!hasTestDatabase)("allow-rule insertion on Postgres", () => {
       expect(await addAllowRuleForOwner(pgdb.db, alias, gitlab)).toEqual({
         kind: "limit",
         limit: { ok: false, code: "allow_rule_limit", limit: 1, used: 1 },
+      });
+      expect(await rules()).toEqual(["github.com"]);
+    });
+
+    it("adds all rules or none, and a refusal leaves the wait for a first mail", async () => {
+      expect(await openFirstMailWindow(pgdb.db, alias)).toBe(true);
+
+      expect(await addAllowRulesForOwner(pgdb.db, alias, [github, gitlab])).toMatchObject({
+        kind: "limit",
+      });
+      expect(await rules()).toEqual([]);
+      expect(await isFirstMailWindowOpen(pgdb.db, alias.id)).toBe(true);
+
+      applyPlanLimitOverrides({ free: { allowRules: 2 } });
+      expect(await addAllowRulesForOwner(pgdb.db, alias, [github, gitlab])).toEqual({
+        kind: "added",
+      });
+      expect(await rules()).toEqual(["github.com", "gitlab.com"]);
+      expect(await isFirstMailWindowOpen(pgdb.db, alias.id)).toBe(false);
+      expect(await addAllowRulesForOwner(pgdb.db, alias, [github, gitlab])).toEqual({
+        kind: "duplicate",
+      });
+    });
+
+    it("a refusal keeps a rule the alias already had", async () => {
+      await addAllowRuleForOwner(pgdb.db, alias, github);
+      expect(await addAllowRulesForOwner(pgdb.db, alias, [github, gitlab])).toMatchObject({
+        kind: "limit",
       });
       expect(await rules()).toEqual(["github.com"]);
     });

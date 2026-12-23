@@ -180,12 +180,10 @@ describe.skipIf(!hasTestDatabase)(
       try {
         await owner.query("begin");
         await owner.query("select pg_advisory_xact_lock($1)", [OWNER.toString()]);
-        await h.query(
-          "update alias_activation set accept_first_until = clock_timestamp() + interval '1 second'",
-        );
         const sending = h.raw(raw, envelopeFor(ALLOWED_SENDER));
         await waitForLockWaiter();
-        await owner.query("select pg_sleep(1.1)");
+        // Over now, though not yet when the waiting transaction began.
+        await h.query("update alias_activation set accept_first_until = clock_timestamp()");
         await owner.query("commit");
         expect((await sending).statusCode).toBe(403);
       } finally {

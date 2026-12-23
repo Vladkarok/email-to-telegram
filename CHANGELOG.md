@@ -32,6 +32,8 @@ changes.
   wait.
 - **An allow rule added on a self-hosted instance ends the wait in the same
   transaction,** so no other mail can get in between.
+- **The Gmail answer that hits the rule limit changes nothing:** it used to end
+  the wait although no rule was saved.
 
 ## [1.21.0] — 2026-12-23
 

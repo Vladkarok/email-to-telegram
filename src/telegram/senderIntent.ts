@@ -1,8 +1,7 @@
 import { InlineKeyboard, type Context } from "grammy";
-import { addAllowRuleForOwner } from "../aliases/allowRules.js";
+import { addAllowRulesForOwner } from "../aliases/allowRules.js";
 import type { getDb } from "../db/client.js";
 import { bounceAwaitsResend, FIRST_MAIL_WINDOW_MINUTES } from "../db/repos/aliasActivation.js";
-import { removeAllowRule } from "../db/repos/allowRules.js";
 import { findChatById } from "../db/repos/chats.js";
 import type { EmailAddress } from "../db/schema.js";
 import {
@@ -111,9 +110,8 @@ export function parseSenderIntentAnswer(
 /**
  * Saves the answer as allow rules (a Gmail answer adds google.com too) and
  * says what to do next. A rule that already exists counts as saved. Both
- * Gmail rules or neither: when the plan's rule limit stops the second, the
- * first is taken back. False when the limit stopped it; the limit reply is
- * sent.
+ * Gmail rules or neither. False when the plan's rule limit stopped it; the
+ * limit reply is sent.
  */
 export async function saveSenderIntent(
   ctx: Context,
@@ -123,17 +121,10 @@ export async function saveSenderIntent(
   answer: ParsedAllowValue,
 ): Promise<boolean> {
   const rules = intent === "gmail" ? [answer, GMAIL_CONFIRMATION_DOMAIN] : [answer];
-  const added: ParsedAllowValue[] = [];
-  for (const rule of rules) {
-    const outcome = await addAllowRuleForOwner(db, alias, rule);
-    if (outcome.kind === "limit") {
-      for (const done of added) {
-        await removeAllowRule(db, { emailAddressId: alias.id, matchValue: done.normalized });
-      }
-      await replyForAllowRuleLimitFailure(ctx, alias.fullAddress, outcome.limit);
-      return false;
-    }
-    if (outcome.kind === "added") added.push(rule);
+  const outcome = await addAllowRulesForOwner(db, alias, rules);
+  if (outcome.kind === "limit") {
+    await replyForAllowRuleLimitFailure(ctx, alias.fullAddress, outcome.limit);
+    return false;
   }
   recordSenderIntent(intent, "saved");
 
@@ -150,7 +141,8 @@ export async function saveSenderIntent(
         : messages.senderIntent.appSaved(address, sender, where);
   // As for any rule added by hand: mail it would have let through may have
   // bounced already. The hint is optional; a failed lookup must not stop the reply.
-  const resend = added.length > 0 && (await bounceAwaitsResend(db, alias.id).catch(() => false));
+  const resend =
+    outcome.kind === "added" && (await bounceAwaitsResend(db, alias.id).catch(() => false));
   const keyboard = new InlineKeyboard()
     .text(messages.senderIntent.addSenderButton, CB_ADD_RULE.build(alias.id))
     .row()
