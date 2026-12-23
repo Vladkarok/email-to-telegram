@@ -9,7 +9,7 @@
 
 ## 两种使用方式
 
-**直接使用托管机器人。** 打开 [@tgemails_Bot](https://t.me/tgemails_Bot)，发送 `/start`，然后点击 **Create my first address**（创建我的第一个地址）按钮，或者直接发送 `/newemail`。机器人会询问谁会向该地址发信，并根据你的回答添加允许规则。在添加规则之前，该地址会拒绝所有邮件。不需要域名、服务器或 Cloudflare 账号。提供免费套餐，当前额度可在机器人中发送 `/plan` 查看。如果你的场景需要更多，请联系 [@yolovlad](https://t.me/yolovlad)。机器人界面暂无中文，可用 `/language` 在英语、乌克兰语、法语和意大利语之间切换。
+**直接使用托管机器人。** 打开 [@tgemails_Bot](https://t.me/tgemails_Bot)，发送 `/start`，然后点击 **Create my first address**（创建我的第一个地址）按钮，或者直接发送 `/newemail`。在你允许某个发件人之前，新地址会拒绝所有邮件。点击 **Accept the first mail**（接收第一封邮件）可先放行一封邮件，再允许它的发件人；你也可以自己输入发件人。不需要域名、服务器或 Cloudflare 账号。提供免费套餐，当前额度可在机器人中发送 `/plan` 查看。如果你的场景需要更多，请联系 [@yolovlad](https://t.me/yolovlad)。机器人界面暂无中文，可用 `/language` 在英语、乌克兰语、法语和意大利语之间切换。
 
 托管机器人的文档（英文）放在[项目网站](https://vladkarok.github.io/email-to-telegram/)上。遇到问题时，请先看[支持页面](https://vladkarok.github.io/email-to-telegram/hosted/support/)。正式依赖这项服务之前，请先阅读[使用规范](https://vladkarok.github.io/email-to-telegram/hosted/acceptable-use/)和[隐私说明](https://vladkarok.github.io/email-to-telegram/hosted/privacy-and-data-requests/)。
 

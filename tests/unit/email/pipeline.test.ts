@@ -77,6 +77,9 @@ vi.mock("../../../src/db/repos/deliveryAttempts.js", () => ({
 const mockMarkAliasFirstDelivered = vi.fn();
 vi.mock("../../../src/db/repos/aliasActivation.js", () => ({
   markAliasFirstDelivered: (...args: unknown[]): unknown => mockMarkAliasFirstDelivered(...args),
+  isFirstMailWindowOpen: vi.fn().mockResolvedValue(false),
+  takeFirstMailWindow: vi.fn().mockResolvedValue(false),
+  findFirstMailOffer: vi.fn().mockResolvedValue(null),
 }));
 
 const mockSendTelegram = vi.fn();

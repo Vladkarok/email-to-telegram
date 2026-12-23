@@ -62,6 +62,10 @@ const mockCheckAllow = vi.fn();
 vi.mock("../../../src/db/repos/allowRules.js", () => ({
   checkPreflightAllowRules: (...args: unknown[]): unknown => mockCheckAllow(...args),
 }));
+vi.mock("../../../src/db/repos/aliasActivation.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../src/db/repos/aliasActivation.js")>()),
+  isFirstMailWindowOpen: vi.fn().mockResolvedValue(false),
+}));
 vi.mock("../../../src/db/repos/workerRequestNonces.js", () => ({
   claimWorkerRequestNonce: vi.fn().mockResolvedValue(true),
 }));

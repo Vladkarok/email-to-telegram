@@ -15,11 +15,17 @@ import {
 import { recordSenderIntent, type SenderIntent } from "../observability/metrics.js";
 import { escapeHtml } from "../utils/html.js";
 import { parseAllowValue, type ParsedAllowValue } from "./allowValue.js";
-import { CB_ADD_RULE, CB_ALIAS_DETAIL, CB_SENDER_INTENT } from "./callbacks.js";
+import {
+  CB_ADD_RULE,
+  CB_ALIAS_DETAIL,
+  CB_FIRST_MAIL_OPEN,
+  CB_SENDER_INTENT,
+  CB_SENDER_INTENT_BACK,
+} from "./callbacks.js";
 import { replyForAllowRuleLimitFailure } from "./commands/allow.js";
 
 /**
- * "Who will send to this address?" on the alias-created message. A new alias
+ * "Who will send to this address?", one tap from the alias-created message. A new alias
  * rejects all mail until it has an allow rule; each answer asks for the one
  * value it needs and saves the rules, so the user leaves with a working
  * address and, for an own or Gmail address, a test they can send right away.
@@ -33,12 +39,32 @@ const GMAIL_CONFIRMATION_DOMAIN: ParsedAllowValue = {
   matchType: "domain",
 };
 
+/**
+ * The next step of an alias that allows no sender yet: wait for the first
+ * mail, or open the question below for someone who knows the sender.
+ */
+export function buildNewAliasKeyboard(
+  aliasId: string,
+  locale: Locale = DEFAULT_LOCALE,
+): InlineKeyboard {
+  const messages = getMessages(locale);
+  return new InlineKeyboard()
+    .text(messages.firstMail.acceptButton, CB_FIRST_MAIL_OPEN.build(aliasId))
+    .row()
+    .text(messages.firstMail.nameSenderButton, CB_SENDER_INTENT_BACK.build(aliasId))
+    .row()
+    .text(messages.newemail.manageAliasButton, CB_ALIAS_DETAIL.build(aliasId));
+}
+
+/** Every way to say who will send. */
 export function buildSenderIntentKeyboard(
   aliasId: string,
   locale: Locale = DEFAULT_LOCALE,
 ): InlineKeyboard {
   const messages = getMessages(locale);
   return new InlineKeyboard()
+    .text(messages.firstMail.acceptButton, CB_FIRST_MAIL_OPEN.build(aliasId))
+    .row()
     .text(messages.senderIntent.ownButton, CB_SENDER_INTENT.build(aliasId, "o"))
     .row()
     .text(messages.senderIntent.gmailButton, CB_SENDER_INTENT.build(aliasId, "g"))

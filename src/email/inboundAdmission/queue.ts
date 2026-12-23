@@ -3,7 +3,8 @@
  * recovery.
  *
  * Resolves the destination alias, which must be the one the mail was accepted
- * for, enforces allow-rules, checks for duplicates and rate limits, then
+ * for, enforces allow-rules (or lets a first mail in while the alias waits for
+ * one), checks for duplicates and rate limits, then
  * atomically commits the delivery log and charges monthly usage within a
  * single advisory-locked transaction.
  */
@@ -13,6 +14,7 @@ import { MailParseTimeoutError, UnparseableEmailError } from "../mailParsing.js"
 import { parseEmail, sanitizeAddressField } from "../parser.js";
 import { isDuplicate } from "../dedup.js";
 import { findAliasById } from "../../db/repos/aliases.js";
+import { isFirstMailWindowOpen, takeFirstMailWindow } from "../../db/repos/aliasActivation.js";
 import { listAllowRules } from "../../db/repos/allowRules.js";
 import { findAliasForInbound } from "../inboundRouting.js";
 import { createDeliveryLog } from "../../db/repos/deliveryLogs.js";
@@ -26,6 +28,7 @@ import { getLogger } from "../../utils/logger.js";
 import { normalizeEnvelopeSender } from "../envelopeSender.js";
 import { evaluateAllowRules, hasAuthenticatedRuleCandidate } from "../allowRuleEvaluator.js";
 import { authenticateSender } from "../authenticateSender.js";
+import { firstMailRuleFor } from "../firstMail.js";
 import { isAcceptedAlias } from "./acceptedAlias.js";
 import { isOverHourlyCap } from "./checks.js";
 import { isQuotaRejection, type QueueRejectionReason } from "./policy.js";
@@ -75,8 +78,21 @@ async function admitAndQueue(db: Db, input: PipelineInput): Promise<QueueInbound
     senderAuth = await authenticateSender(rawEmail, envelopeFrom);
   }
   const allowEvaluation = evaluateAllowRules(allowRules, senderAuth);
-  if (!allowEvaluation.allowed) {
-    const reason = allowEvaluation.reason ?? "sender_not_allowed";
+  let firstMailSender: string | null = null;
+  let reason = allowEvaluation.allowed
+    ? null
+    : (allowEvaluation.reason ?? ("sender_not_allowed" as const));
+  if (reason === "sender_not_allowed" && (await isFirstMailWindowOpen(db, alias.id))) {
+    // The alias waits for its first mail: any authenticated sender gets in once.
+    senderAuth ??= await authenticateSender(rawEmail, envelopeFrom);
+    if (senderAuth.status === "temperror") {
+      reason = "sender_auth_temperror";
+    } else {
+      firstMailSender = firstMailRuleFor(senderAuth);
+      if (firstMailSender !== null) reason = null;
+    }
+  }
+  if (reason !== null) {
     return {
       queued: false,
       result: {
@@ -91,7 +107,7 @@ async function admitAndQueue(db: Db, input: PipelineInput): Promise<QueueInbound
     };
   }
 
-  return await queueAllowedInboundEmail(db, input, alias, parsed, envelopeFrom);
+  return await queueAllowedInboundEmail(db, input, alias, parsed, envelopeFrom, firstMailSender);
 }
 
 async function queueAllowedInboundEmail(
@@ -100,6 +116,8 @@ async function queueAllowedInboundEmail(
   alias: NonNullable<Awaited<ReturnType<typeof findAliasForInbound>>>,
   parsed: Awaited<ReturnType<typeof parseEmail>>,
   envelopeFrom: string | null,
+  /** Set when no allow rule matched and the mail needs the first-mail window. */
+  firstMailSender: string | null,
 ): Promise<QueueInboundResult> {
   const { rawEmail } = input;
 
@@ -157,6 +175,11 @@ async function queueAllowedInboundEmail(
       return { kind: "duplicate" as const };
     }
 
+    // Another mail may have taken the window while this one was authenticated.
+    if (firstMailSender !== null && !(await isFirstMailWindowOpen(tx, alias.id))) {
+      return { kind: "sender_not_allowed" as const };
+    }
+
     // The hour is measured after the locks, which may have waited.
     if (await isOverHourlyCap(tx, alias.id, inboundPlan)) {
       return { kind: "rate_limited" as const };
@@ -199,6 +222,16 @@ async function queueAllowedInboundEmail(
       return { kind: "duplicate" as const };
     }
 
+    // now() is fixed for the transaction and the alias lock keeps other mail
+    // out, so the window checked above is still open.
+    if (firstMailSender !== null) {
+      await takeFirstMailWindow(tx, {
+        aliasId: alias.id,
+        deliveryLogId: deliveryLog.id,
+        sender: firstMailSender,
+      });
+    }
+
     // Hosted monthly usage is charged once the email is accepted into durable processing.
     // This intentionally counts later Telegram send failures because infrastructure was used.
     const usageAfterCharge = await incrementUserUsageMonth(tx, {
@@ -220,6 +253,17 @@ async function queueAllowedInboundEmail(
 
   if (queueResult.kind === "alias_not_found") {
     return { queued: false, result: { ok: false, reason: "alias_not_found" } };
+  }
+
+  if (queueResult.kind === "sender_not_allowed") {
+    return {
+      queued: false,
+      result: {
+        ok: false,
+        reason: "sender_not_allowed",
+        senderRejection: { aliasId: alias.id, headerFromDomain: parsed.headerFromDomain },
+      },
+    };
   }
 
   if (queueResult.kind === "duplicate") {

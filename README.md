@@ -12,10 +12,10 @@ Read this in: [Українська](README.uk.md) · [中文](README.zh-CN.md) 
 ## Two ways to use it
 
 **Use the hosted bot.** Open [@tgemails_Bot](https://t.me/tgemails_Bot), send
-`/start` and tap **Create my first address**, or send `/newemail`. The bot asks
-who will send to the address and adds allow rules from your answer. Until it
-has one, the address rejects all mail. You need no domain, no server and no
-Cloudflare account. There is a free tier; `/plan` in the bot shows its current
+`/start` and tap **Create my first address**, or send `/newemail`. A new address
+rejects all mail until you allow a sender. Tap **Accept the first mail** to let
+one mail in and then allow its sender, or enter the sender yourself. You need no
+domain, no server and no Cloudflare account. There is a free tier; `/plan` in the bot shows its current
 limits. If your workflow needs more, message [@yolovlad](https://t.me/yolovlad).
 
 The hosted bot's documentation is on the
@@ -288,7 +288,8 @@ then be forwarded to the VPS over HTTPS.
 /allow add alerts github.com
 ```
 
-Without an allow rule, all mail to that alias is rejected.
+Without an allow rule, all mail to that alias is rejected. If you do not know the
+sender's address yet, tap **Accept the first mail** in the bot instead.
 
 ### 12. Send a real test message
 

@@ -22,7 +22,7 @@ import {
 
 type Db = NodePgDatabase<typeof schema>;
 
-export const EXPORT_SCHEMA_VERSION = 7;
+export const EXPORT_SCHEMA_VERSION = 8;
 
 export interface UserExport {
   schemaVersion: number;
@@ -153,7 +153,7 @@ export interface UserExport {
     createdAt: string;
   }>;
   /**
-   * First-bounce notice state per owned alias. The one-tap token is a
+   * First-bounce notice and first-mail state per owned alias. The one-tap token is a
    * credential and is never exported, only whether one is live; an expired
    * token or domain reads as null, as everywhere else.
    */
@@ -170,6 +170,9 @@ export interface UserExport {
     routingVersion: number | null;
     sentAt: string | null;
     firstSentAt: string | null;
+    acceptFirstUntil: string | null;
+    firstMailSender: string | null;
+    firstMailAt: string | null;
   }>;
   /**
    * Rejected-sender notices of the last 7 days (older rows are deleted). The
@@ -374,6 +377,9 @@ export async function exportHostedUserData(
         routingVersion: row.routingVersion,
         sentAt: isoOrNull(row.sentAt),
         firstSentAt: isoOrNull(row.firstSentAt),
+        acceptFirstUntil: isoOrNull(row.acceptFirstUntil),
+        firstMailSender: row.firstMailSender,
+        firstMailAt: isoOrNull(row.firstMailAt),
       };
     }),
     senderRejectionNotices: senderRejectionNoticeRows.map((row) => ({

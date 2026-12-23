@@ -47,6 +47,9 @@ Depending on your settings and message content, the hosted service may process:
   sender domain of the bounced message, kept up to 7 days to offer the
   one-tap allow in the bounce notice, plus when notices were sent and when the
   alias first delivered mail (no sender addresses, subjects or bodies)
+- when you tap "Accept the first mail": until when the alias waits, which mail
+  came in and when, and its sender (the domain, or the exact address at a public
+  provider), kept up to 7 days to offer the one-tap allow
 - when the one reminder was sent that no mail has reached your first alias
   yet (sent at most once per account, 48 hours after that alias was created)
 - for an alias that already receives mail and rejected a sender: a SHA-256
@@ -71,7 +74,8 @@ tier).
 The sender domain stored for a bounce notice is deleted at most 7 days after
 the bounce (plus one 15-minute cleanup run), whether or not the notice was
 delivered and whatever happened to the alias since. The same holds for the
-hashed sender domain of a notice about a rejected sender.
+hashed sender domain of a notice about a rejected sender and for the sender kept
+to offer the one-tap allow under a first mail.
 
 Operational logs, abuse records, and encrypted backups expire on separate
 schedules:
@@ -205,7 +209,7 @@ live data (60-second cooldown per user). The export includes:
   local encryption is enabled on the host, `envelopeFrom`, `headerFrom`, and
   `subject` are stored redacted as `null`)
 - usage counters, storage usage, and operator limit notes
-- bounce-notice state per alias (one-tap token redacted), 48-hour reminder
+- bounce-notice and first-mail state per alias (one-tap token redacted), 48-hour reminder
   timestamp, rejected-sender notice toggle (`user.rejectionNoticesEnabled`),
   and rejected-sender notice timestamps from the last 7 days (without domain
   hashes)

@@ -4,7 +4,7 @@
  *
  * Most aliases that never work were never sent anything: the user stopped
  * right after creating them. The reminder says so and offers the next step:
- * the "who will send to it?" question when the alias has no allow rule, a
+ * accepting the first mail when the alias has no allow rule, a
  * test from an allowed address when it has one. It goes to the user's DM,
  * whichever chat the alias delivers to.
  */
@@ -20,7 +20,7 @@ import { canManageAlias } from "../telegram/authorization.js";
 import { DEFAULT_LOCALE, getMessages, normalizeLocale } from "../i18n/index.js";
 import { recordActivationNudge, type ActivationNudgeRules } from "../observability/metrics.js";
 import { CB_ACTIVATION_RULES, CB_ADD_RULE, CB_ALIAS_DETAIL } from "../telegram/callbacks.js";
-import { buildSenderIntentKeyboard, deliveryChatName } from "../telegram/senderIntent.js";
+import { buildNewAliasKeyboard, deliveryChatName } from "../telegram/senderIntent.js";
 import { escapeHtml } from "../utils/html.js";
 import { getLogger } from "../utils/logger.js";
 
@@ -59,7 +59,7 @@ async function sendActivationNudge(
   let keyboard: InlineKeyboard;
   if (rules === "none") {
     text = messages.activationNudge.noRules(address);
-    keyboard = buildSenderIntentKeyboard(candidate.aliasId, locale);
+    keyboard = buildNewAliasKeyboard(candidate.aliasId, locale);
   } else {
     // A Telegram user's DM has the user's id as its chat id.
     const where = await deliveryChatName(Number(candidate.userId), db, candidate.chatId, messages);

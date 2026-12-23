@@ -1,0 +1,243 @@
+/**
+ * Scenario: "Accept the first mail". An alias with no allow rules rejects
+ * everything until its owner opens the window; then one authenticated mail is
+ * delivered with an offer to allow its sender, and the alias rejects again.
+ */
+import type { CallbackQueryContext, Context } from "grammy";
+import { describe, expect, it } from "vitest";
+import { firstMailAllowCallback, firstMailOpenCallback } from "../../src/activation/firstMail.js";
+import { getMessages } from "../../src/i18n/index.js";
+import { createMockCtx } from "../helpers/mockContext.js";
+import { hasTestDatabase } from "../helpers/pgTestDb.js";
+import { getDb, runCleanup } from "./entrypoints.js";
+import {
+  ALIAS_ADDRESS,
+  ALLOWED_DOMAIN,
+  ALLOWED_SENDER,
+  OTHER_DOMAIN,
+  OTHER_SENDER,
+  OWNER,
+  SCENARIO_TEST_TIMEOUT_MS,
+  envelopeFor,
+  useScenarioHarness,
+} from "./harness.js";
+import { buildMail, publishSenderDomain } from "./mail.js";
+
+const en = getMessages("en");
+
+function mailFrom(from: string, { signed = true }: { signed?: boolean } = {}): Promise<Buffer> {
+  return buildMail({
+    from,
+    to: ALIAS_ADDRESS,
+    subject: `Hello from ${from}`,
+    text: "Confirm your address.",
+    ...(signed ? { signAs: from.split("@")[1] } : {}),
+  });
+}
+
+describe.skipIf(!hasTestDatabase)(
+  "scenario: accept the first mail",
+  { timeout: SCENARIO_TEST_TIMEOUT_MS },
+  () => {
+    const h = useScenarioHarness();
+
+    /** The owner's own chat, so the owner may manage the alias without a Telegram lookup. */
+    async function seedBareAlias(): Promise<string> {
+      return (await h.seedAlias({ allow: [], chatId: OWNER, chatType: "private" })).id;
+    }
+
+    async function tap(
+      callback: (ctx: CallbackQueryContext<Context>) => Promise<void>,
+      id: string,
+      from = OWNER,
+    ) {
+      const ctx = createMockCtx({ fromId: Number(from), chatType: "private" });
+      (ctx as unknown as { match: string[] }).match = ["", id];
+      await callback(ctx as unknown as CallbackQueryContext<Context>);
+      return ctx;
+    }
+
+    async function send(from: string, options?: { signed?: boolean }): Promise<number> {
+      const response = await h.raw(await mailFrom(from, options), envelopeFor(from));
+      await h.waitForSettledDeliveries();
+      await h.waitForNotices();
+      return response.statusCode;
+    }
+
+    const rules = () =>
+      h.query<{ match_type: string; match_value: string }>(
+        "select match_type, match_value from allow_rules order by match_value",
+      );
+
+    /** The callback data of the offer under a delivered first mail. */
+    function offers(): Array<{ text: string; data: string }> {
+      return h.telegram.callsTo("sendMessage").flatMap((call) => {
+        const markup = call.payload["reply_markup"] as
+          | { inline_keyboard: Array<Array<{ callback_data?: string }>> }
+          | undefined;
+        const data = markup?.inline_keyboard
+          .flat()
+          .map((button) => button.callback_data ?? "")
+          .find((value) => value.startsWith("fm:"));
+        return data ? [{ text: String(call.payload["text"]), data }] : [];
+      });
+    }
+
+    it("rejects before the tap, then delivers one mail and allows its sender with a tap", async () => {
+      const aliasId = await seedBareAlias();
+      expect((await h.preflight(envelopeFor(ALLOWED_SENDER))).json()).toMatchObject({
+        accept: false,
+      });
+
+      const opened = await tap(firstMailOpenCallback, aliasId);
+      expect(opened.editMessageText.mock.calls[0]?.[0]).toBe(
+        en.firstMail.waiting(ALIAS_ADDRESS, 15, en.senderIntent.thisChat),
+      );
+      expect((await h.preflight(envelopeFor(ALLOWED_SENDER))).json()).toEqual({ accept: true });
+
+      expect(await send(ALLOWED_SENDER)).toBe(202);
+      const [log] = await h.deliveryLogs();
+      expect(log.final_status).toBe("delivered");
+      const [offer] = offers();
+      expect(offer).toEqual({
+        text: en.firstMail.offer(ALIAS_ADDRESS, ALLOWED_DOMAIN),
+        data: `fm:${log.id}`,
+      });
+      expect(await rules()).toEqual([]);
+
+      const allowed = await tap(firstMailAllowCallback, log.id);
+      expect(allowed.editMessageText.mock.calls[0]?.[0]).toBe(
+        en.senderIntent.appSaved(ALIAS_ADDRESS, ALLOWED_DOMAIN, en.senderIntent.thisChat),
+      );
+      expect(await rules()).toEqual([{ match_type: "domain", match_value: ALLOWED_DOMAIN }]);
+
+      expect(await send(ALLOWED_SENDER)).toBe(202);
+      expect(await send(OTHER_SENDER)).toBe(403);
+      // Only the first mail brings an offer, and it works once.
+      expect(offers()).toHaveLength(1);
+      const again = await tap(firstMailAllowCallback, log.id);
+      expect(again.answerCallbackQuery).toHaveBeenCalledWith({
+        text: en.activationNotice.expired,
+        show_alert: true,
+      });
+    });
+
+    it("closes after one mail", async () => {
+      await tap(firstMailOpenCallback, await seedBareAlias());
+      expect(await send(ALLOWED_SENDER)).toBe(202);
+      expect(await send(OTHER_SENDER)).toBe(403);
+      expect((await h.preflight(envelopeFor(ALLOWED_SENDER))).json()).toMatchObject({
+        accept: false,
+      });
+      expect(await h.deliveryLogs()).toHaveLength(1);
+    });
+
+    it("lets exactly one of several simultaneous mails in", async () => {
+      await tap(firstMailOpenCallback, await seedBareAlias());
+      const mails = await Promise.all(
+        [ALLOWED_SENDER, OTHER_SENDER, ALLOWED_SENDER, OTHER_SENDER].map(async (from) => ({
+          from,
+          raw: await mailFrom(from),
+        })),
+      );
+      const codes = await Promise.all(
+        mails.map(async ({ from, raw }) => (await h.raw(raw, envelopeFor(from))).statusCode),
+      );
+      await h.waitForSettledDeliveries();
+      await h.waitForNotices();
+      expect(codes.sort()).toEqual([202, 403, 403, 403]);
+      expect(await h.deliveryLogs()).toHaveLength(1);
+      expect(await h.usage()).toMatchObject({ delivered: 1 });
+    });
+
+    it("keeps waiting after a mail that does not authenticate", async () => {
+      await tap(firstMailOpenCallback, await seedBareAlias());
+      expect(await send(ALLOWED_SENDER, { signed: false })).toBe(403);
+      expect(await h.deliveryLogs()).toEqual([]);
+      expect(await send(ALLOWED_SENDER)).toBe(202);
+    });
+
+    it("rejects once the window is over", async () => {
+      const aliasId = await seedBareAlias();
+      await tap(firstMailOpenCallback, aliasId);
+      await h.query("update alias_activation set accept_first_until = now() - interval '1 second'");
+      expect((await h.preflight(envelopeFor(ALLOWED_SENDER))).json()).toMatchObject({
+        accept: false,
+      });
+      expect(await send(ALLOWED_SENDER)).toBe(403);
+      expect(await h.deliveryLogs()).toEqual([]);
+    });
+
+    it("a mail that an allow rule covers leaves the window open", async () => {
+      const aliasId = await seedBareAlias();
+      await h.query(
+        "insert into allow_rules (email_address_id, match_type, match_value) values ($1, 'domain', $2)",
+        [aliasId, ALLOWED_DOMAIN],
+      );
+      await tap(firstMailOpenCallback, aliasId);
+      expect(await send(ALLOWED_SENDER)).toBe(202);
+      expect(offers()).toEqual([]);
+      expect(await send(OTHER_SENDER)).toBe(202);
+      expect(offers().map((offer) => offer.text)).toEqual([
+        en.firstMail.offer(ALIAS_ADDRESS, OTHER_DOMAIN),
+      ]);
+    });
+
+    it("offers the exact address at a public mailbox provider", async () => {
+      publishSenderDomain("gmail.com");
+      await tap(firstMailOpenCallback, await seedBareAlias());
+      expect(await send("someone@gmail.com")).toBe(202);
+      const [log] = await h.deliveryLogs();
+      await tap(firstMailAllowCallback, log.id);
+      expect(await rules()).toEqual([
+        { match_type: "exact_email", match_value: "someone@gmail.com" },
+      ]);
+    });
+
+    it("a paused alias cannot wait, and a stranger can neither open nor allow", async () => {
+      const aliasId = await seedBareAlias();
+      const stranger = 7_099n;
+      const refused = await tap(firstMailOpenCallback, aliasId, stranger);
+      expect(refused.answerCallbackQuery).toHaveBeenCalledWith("⛔ Access denied");
+      expect(await h.query("select 1 from alias_activation")).toEqual([]);
+
+      await tap(firstMailOpenCallback, aliasId);
+      expect(await send(ALLOWED_SENDER)).toBe(202);
+      const [log] = await h.deliveryLogs();
+      await tap(firstMailAllowCallback, log.id, stranger);
+      expect(await rules()).toEqual([]);
+
+      await h.query("update email_addresses set status = 'paused'");
+      const paused = await tap(firstMailOpenCallback, aliasId);
+      expect(paused.answerCallbackQuery).toHaveBeenCalledWith({
+        text: en.firstMail.notActive,
+        show_alert: true,
+      });
+    });
+
+    it("cleanup forgets the sender of an offer nobody used in 7 days", async () => {
+      await tap(firstMailOpenCallback, await seedBareAlias());
+      expect(await send(ALLOWED_SENDER)).toBe(202);
+      const [log] = await h.deliveryLogs();
+      const cleanup = () =>
+        runCleanup(getDb(), {
+          attachmentDir: h.attachmentDir,
+          rawEmailDir: h.rawEmailDir,
+          attachmentTtlHours: h.config.attachmentTtlHours,
+          rawEmailTtlHours: h.config.rawEmailTtlHours,
+          deliveryLogRetentionDays: h.config.deliveryLogRetentionDays,
+        });
+      const sender = async () =>
+        (
+          await h.query<{ s: string | null }>("select first_mail_sender as s from alias_activation")
+        )[0].s;
+      await cleanup();
+      expect(await sender()).toBe(ALLOWED_DOMAIN);
+      await h.query("update alias_activation set first_mail_at = now() - interval '8 days'");
+      await cleanup();
+      expect(await sender()).toBeNull();
+      await tap(firstMailAllowCallback, log.id);
+      expect(await rules()).toEqual([]);
+    });
+  },
+);

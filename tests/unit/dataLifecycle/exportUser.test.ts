@@ -273,6 +273,9 @@ describe("exportHostedUserData", () => {
             routingVersion: 2,
             sentAt: new Date("2026-10-01T00:00:01.000Z"),
             firstSentAt: new Date("2026-10-01T00:00:01.000Z"),
+            acceptFirstUntil: new Date("2026-10-02T00:10:00.000Z"),
+            firstMailSender: null,
+            firstMailAt: null,
           },
           {
             aliasId: "alias-expired",
@@ -287,6 +290,9 @@ describe("exportHostedUserData", () => {
             routingVersion: null,
             sentAt: null,
             firstSentAt: null,
+            acceptFirstUntil: null,
+            firstMailSender: "person@example.com",
+            firstMailAt: new Date("2026-10-01T12:00:00.000Z"),
           },
         ],
       },
@@ -294,7 +300,7 @@ describe("exportHostedUserData", () => {
 
     const result = await exportHostedUserData(db, 1n, new Date("2026-10-02T00:00:00.000Z"));
 
-    expect(result!.schemaVersion).toBe(7);
+    expect(result!.schemaVersion).toBe(8);
     expect(result!.aliasActivation).toEqual([
       {
         aliasId: "alias-live",
@@ -309,6 +315,9 @@ describe("exportHostedUserData", () => {
         routingVersion: 2,
         sentAt: "2026-10-01T00:00:01.000Z",
         firstSentAt: "2026-10-01T00:00:01.000Z",
+        acceptFirstUntil: "2026-10-02T00:10:00.000Z",
+        firstMailSender: null,
+        firstMailAt: null,
       },
       {
         aliasId: "alias-expired",
@@ -323,6 +332,9 @@ describe("exportHostedUserData", () => {
         routingVersion: null,
         sentAt: null,
         firstSentAt: null,
+        acceptFirstUntil: null,
+        firstMailSender: "person@example.com",
+        firstMailAt: "2026-10-01T12:00:00.000Z",
       },
     ]);
     expect(JSON.stringify(result)).not.toContain("AbCdEfGhIjKlMnOpQrSt_-");
@@ -350,7 +362,7 @@ describe("exportHostedUserData", () => {
 
     const result = await exportHostedUserData(db, 1n, new Date("2026-10-03T00:00:00.000Z"));
 
-    expect(result!.schemaVersion).toBe(7);
+    expect(result!.schemaVersion).toBe(8);
     expect(result!.user.rejectionNoticesEnabled).toBe(false);
     expect(result!.senderRejectionNotices).toEqual([
       { aliasId: "alias-1", sentAt: "2026-10-01T00:00:00.000Z" },

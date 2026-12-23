@@ -273,6 +273,13 @@ describe("creation result replies", () => {
     ]);
   });
 
+  it("the weekly limit names the day the next alias can be created", async () => {
+    const nextAt = new Date("2026-12-28T00:00:00.000Z");
+    expect(await replyFor({ kind: "weekly_limit", limit: 5, nextAt })).toEqual([
+      [en.newemail.weeklyLimitReached(5, "December 28")],
+    ]);
+  });
+
   it("rate_limited replies with the throttle message", async () => {
     expect(await replyFor({ kind: "rate_limited" })).toEqual([
       ["⚠️ Too many alias creation attempts. Please try again later."],
@@ -334,25 +341,23 @@ describe("creation result replies", () => {
     ).toEqual([[en.common.aliasCreationUnavailable]]);
   });
 
-  it("created shows the address, the chat and asks who will send to it", async () => {
+  it("created shows the address, the chat and how to let the first mail in", async () => {
     const [[text, opts]] = await replyFor(CREATED);
 
     expect(text).toBe(
       en.newemail.created("alerts@tgmail.example.com", en.newemail.deliveringTo("Test Chat")),
     );
-    expect(text).toContain("Who will send to it?");
+    expect(text).toContain("rejects all mail until you allow a sender");
     const keyboard = opts?.reply_markup?.inline_keyboard ?? [];
     expect(keyboard.map((row) => row.map((b) => b.text))).toEqual([
-      [en.senderIntent.ownButton],
-      [en.senderIntent.gmailButton],
-      [en.senderIntent.appButton],
+      [en.firstMail.acceptButton],
+      [en.firstMail.nameSenderButton],
       [en.newemail.manageAliasButton],
     ]);
     // Callbacks carry the alias UUID, never the local part.
     expect(keyboard.flat().map((b) => b.callback_data)).toEqual([
-      `si:${ALIAS_ID}:o`,
-      `si:${ALIAS_ID}:g`,
-      `si:${ALIAS_ID}:a`,
+      `sf:${ALIAS_ID}`,
+      `sb:${ALIAS_ID}`,
       `am:${ALIAS_ID}`,
     ]);
     // No quick pick that would let every Gmail user in.

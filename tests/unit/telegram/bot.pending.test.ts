@@ -1918,6 +1918,7 @@ describe("pending text flow", () => {
       const [text, opts] = mockEditMessageText.mock.calls[0] as [string, { reply_markup?: Markup }];
       expect(text).toBe(en.senderIntent.question("alerts@mail.example"));
       expect(opts.reply_markup?.inline_keyboard?.flat().map((b) => b.callback_data)).toEqual([
+        `sf:${ALIAS}`,
         `si:${ALIAS}:o`,
         `si:${ALIAS}:g`,
         `si:${ALIAS}:a`,
@@ -1986,6 +1987,7 @@ describe("pending text flow", () => {
         en.senderIntent.question("alerts@mail.example"),
       ]);
       expect(opts.reply_markup?.inline_keyboard?.flat().map((b) => b.callback_data)).toEqual([
+        `sf:${ALIAS}`,
         `si:${ALIAS}:o`,
         `si:${ALIAS}:g`,
         `si:${ALIAS}:a`,

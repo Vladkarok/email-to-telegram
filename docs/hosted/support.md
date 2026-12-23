@@ -16,11 +16,19 @@ Five things that commonly go wrong, and how to fix them.
 **Most likely cause: no allow rule matches the sender.**
 
 Every new alias starts with no allow rules. Mail from a sender that no rule
-allows bounces back to that sender. Right after creation the bot asks who
-will send to the alias (your own address, Gmail forwarding, or a service)
-and adds the rules for that answer. A rule matches the address in the
-email's `From:` line, and the sender's domain must authenticate the message
-(DKIM or DMARC).
+allows bounces back to that sender. Right after creation the bot offers two ways
+to add a rule:
+
+- **Accept the first mail** waits 15 minutes for one mail from any sender whose
+  domain authenticates it (DKIM or DMARC). The mail is delivered, and a button
+  under it allows the sender: the exact address at a public provider such as
+  Gmail, the whole domain otherwise. Until you tap that button, the sender's
+  next mail is rejected.
+- **Enter a sender** asks who will send to the alias (your own address, Gmail
+  forwarding, or a service) and adds the rules for that answer.
+
+A rule matches the address in the email's `From:` line, and the sender's domain
+must authenticate the message.
 
 ```
 /allow add <alias> noreply@github.com   ← one address
@@ -116,6 +124,11 @@ to prevent impersonation. Pick a personal or project-specific name like
 and `/listemail` to see how many you have. Delete unused aliases with
 `/deleteemail <alias>` to free a slot, or ask support about higher limits (see
 [Still stuck?](#still-stuck)).
+
+**Weekly limit reached** — a free account can create 5 aliases in 7 days, and
+deleted ones count too. The bot names the day you can create the next one. To
+use an alias for another sender, change its allow rules instead of creating a
+new one.
 
 ---
 

@@ -108,12 +108,7 @@ describe("runActivationNudges", () => {
     expect(call[2]).toMatchObject({ parse_mode: "HTML" });
     expect(mockClaim).toHaveBeenCalledWith(db, 42n, ALIAS);
     expect(call[1]).toBe(en.activationNudge.noRules("inbox@mail.example"));
-    expect(callbacks(call)).toEqual([
-      `si:${ALIAS}:o`,
-      `si:${ALIAS}:g`,
-      `si:${ALIAS}:a`,
-      `am:${ALIAS}`,
-    ]);
+    expect(callbacks(call)).toEqual([`sf:${ALIAS}`, `sb:${ALIAS}`, `am:${ALIAS}`]);
     expect(await nudgeCount("sent", "none")).toBe(before + 1);
   });
 

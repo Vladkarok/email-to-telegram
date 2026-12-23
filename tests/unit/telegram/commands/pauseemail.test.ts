@@ -137,6 +137,6 @@ describe("/resumeemail command", () => {
     expect(text).not.toContain("delivered again");
     expect(text).toContain("rejects all mail");
     const data = opts.reply_markup?.inline_keyboard?.flat().map((b) => b.callback_data) ?? [];
-    expect(data).toContain("si:uuid-5:o");
+    expect(data).toEqual(["sf:uuid-5", "sb:uuid-5", "am:uuid-5"]);
   });
 });

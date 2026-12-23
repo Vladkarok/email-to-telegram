@@ -256,7 +256,7 @@ const firstRunTotal = new Counter({
 
 const senderIntentTotal = new Counter({
   name: "email_to_telegram_sender_intent_total",
-  help: 'Answers to "who will send to this address?" on the alias-created message, by choice (own = my own address, gmail = Gmail forwarding, app = a service or app) and step: picked = the button was tapped and its prompt shown, saved = the answer was saved as allow rules.',
+  help: 'Answers to "who will send to this address?" on the alias-created message, by choice (own = my own address, gmail = Gmail forwarding, app = a service or app, first = accept the first mail) and step: picked = the button was tapped and its prompt shown or the 15-minute wait started, offered = the first mail was delivered and its sender offered, saved = allow rules were added.',
   labelNames: ["choice", "step"] as const,
   registers: [metricsRegistry],
 });
@@ -456,14 +456,18 @@ const ALIAS_NAME_ATTEMPTS = ["first", "retry"] as const;
 export type AliasNameAttempt = (typeof ALIAS_NAME_ATTEMPTS)[number];
 const FIRST_RUN_STEPS = ["shown", "tapped"] as const;
 export type FirstRunStep = (typeof FIRST_RUN_STEPS)[number];
-const SENDER_INTENTS = ["own", "gmail", "app"] as const;
-export type SenderIntent = (typeof SENDER_INTENTS)[number];
+/** The answers that ask for a value. */
+export type SenderIntent = "own" | "gmail" | "app";
 const ACTIVATION_NUDGE_RESULTS = ["sent", "blocked", "failed"] as const;
 export type ActivationNudgeResult = (typeof ACTIVATION_NUDGE_RESULTS)[number];
 const ACTIVATION_NUDGE_RULES = ["none", "some"] as const;
 export type ActivationNudgeRules = (typeof ACTIVATION_NUDGE_RULES)[number];
-const SENDER_INTENT_STEPS = ["picked", "saved"] as const;
-export type SenderIntentStep = (typeof SENDER_INTENT_STEPS)[number];
+const SENDER_INTENT_STEPS = {
+  own: ["picked", "saved"],
+  gmail: ["picked", "saved"],
+  app: ["picked", "saved"],
+  first: ["picked", "offered", "saved"],
+} as const;
 const DELIVERY_LOST_STAGES = Object.keys({
   initial: true,
   retry: true,
@@ -512,8 +516,8 @@ function initializeSeries(): void {
   for (const result of ACTIVATION_NUDGE_RESULTS) {
     for (const rules of ACTIVATION_NUDGE_RULES) activationNudgesTotal.inc({ result, rules }, 0);
   }
-  for (const choice of SENDER_INTENTS) {
-    for (const step of SENDER_INTENT_STEPS) senderIntentTotal.inc({ choice, step }, 0);
+  for (const [choice, steps] of Object.entries(SENDER_INTENT_STEPS)) {
+    for (const step of steps) senderIntentTotal.inc({ choice, step }, 0);
   }
 }
 
@@ -647,7 +651,10 @@ export function recordActivationNudge(
   activationNudgesTotal.inc({ result, rules });
 }
 
-export function recordSenderIntent(choice: SenderIntent, step: SenderIntentStep): void {
+export function recordSenderIntent<C extends keyof typeof SENDER_INTENT_STEPS>(
+  choice: C,
+  step: (typeof SENDER_INTENT_STEPS)[C][number],
+): void {
   senderIntentTotal.inc({ choice, step });
 }
 

@@ -160,13 +160,26 @@ ${safetyNotes}
     nameCooldown:
       "❌ Questo nome è stato eliminato di recente da un altro utente ed è temporaneamente non disponibile. Riprova più tardi o scegline un altro.",
     created: (fullAddress: string, chatNote: string) =>
-      `✅ Alias email creato!\n\n📧 <code>${fullAddress}</code>${chatNote}\n\nSolo i mittenti che autorizzi possono scriverci. Chi scriverà a questo indirizzo?`,
+      `✅ Alias email creato!\n\n📧 <code>${fullAddress}</code>${chatNote}\n\nQuesto indirizzo rifiuta tutta la posta finché non autorizzi un mittente. Il modo più rapido: accetta la prima email, poi autorizza il mittente con un tocco.`,
     deliveringTo: (chatTitle: string) => `\nConsegna a: <b>${chatTitle}</b>`,
     aliasLimitReached: (used: number | undefined, limit: number, more: string) =>
       `📦 Limite del piano raggiunto: ${used ?? limit}/${limit} alias usati. ${more}`,
+    weeklyLimitReached: (limit: number, date: string) =>
+      `📦 Il piano gratuito consente ${limit} nuovi alias in 7 giorni e li hai usati tutti. Contano anche quelli eliminati. Potrai creare il prossimo il ${date}.`,
     cancelledToast: "Annullato.",
     invalidAllowFormat:
       "❌ Formato non valido. Usa un dominio (es. <code>github.com</code>) o un'email (es. <code>user@example.com</code>).",
+  },
+  firstMail: {
+    acceptButton: "📨 Accetta la prima email",
+    nameSenderButton: "✍️ Inserisci un mittente",
+    waitAgainButton: (minutes: number) => `🔄 Aspetta altri ${minutes} minuti`,
+    notActive: "Questo alias è in pausa o eliminato.",
+    waitingToast: (minutes: number) => `Aspetto ${minutes} minuti.`,
+    waiting: (address: string, minutes: number, where: string) =>
+      `⏳ Per ${minutes} minuti la prima email inviata a <code>${address}</code> passa, chiunque la mandi.\n\nInviane una tu, oppure avvia l'iscrizione o l'inoltro per cui ti serve l'indirizzo. L'email arriverà in ${where}, con un pulsante per autorizzare il mittente.`,
+    offer: (address: string, sender: string) =>
+      `È la prima email arrivata a <code>${address}</code>. Autorizzare <b>${sender}</b>? Finché non lo fai, la sua prossima email verrà rifiutata.`,
   },
   senderIntent: {
     question: (fullAddress: string) =>
@@ -194,7 +207,7 @@ ${safetyNotes}
   },
   activationNudge: {
     noRules: (address: string) =>
-      `Nessuna email è ancora arrivata a <code>${address}</code>. Questo indirizzo rifiuta tutta la posta finché non autorizzi un mittente. Chi scriverà a questo indirizzo?`,
+      `Nessuna email è ancora arrivata a <code>${address}</code>. Questo indirizzo rifiuta tutta la posta finché non autorizzi un mittente. Il modo più rapido: accetta la prima email, poi autorizza il mittente con un tocco.`,
     withRules: (address: string, where: string) =>
       `Nessuna email è ancora arrivata a <code>${address}</code>. Per verificare che funzioni, invia una prova da un indirizzo autorizzato. Arriverà in ${where}.`,
   },
@@ -333,7 +346,7 @@ ${safetyNotes}
     resumed: (address: string) =>
       `▶️ Alias <code>${address}</code> ripreso. Le email verranno nuovamente consegnate.`,
     resumedNoRules: (address: string) =>
-      `▶️ Alias <code>${address}</code> ripreso. Questo indirizzo rifiuta tutta la posta finché non autorizzi un mittente. Chi scriverà a questo indirizzo?`,
+      `▶️ Alias <code>${address}</code> ripreso. Questo indirizzo rifiuta tutta la posta finché non autorizzi un mittente. Il modo più rapido: accetta la prima email, poi autorizza il mittente con un tocco.`,
     pausedToast: "In pausa.",
     resumedToast: "Ripreso.",
     deletedToast: "Eliminato.",

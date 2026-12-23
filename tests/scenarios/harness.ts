@@ -249,7 +249,7 @@ export class ScenarioHarness {
       OWNER.toString(),
     ]);
     await this.query(
-      "insert into chats (id, title, type) values ($1, 'Owner', 'private'), ($2, 'Alerts', $3)",
+      "insert into chats (id, title, type) values ($1, 'Owner', 'private'), ($2, 'Alerts', $3) on conflict do nothing",
       [OWNER.toString(), chatId.toString(), chatType],
     );
     const [domain] = await this.query<{ id: string }>(

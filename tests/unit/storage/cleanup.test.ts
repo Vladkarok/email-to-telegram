@@ -22,6 +22,7 @@ const mockDeleteExpiredAliasTombstones = vi.fn().mockResolvedValue(0);
 const mockDeleteOldQuotaNotifications = vi.fn().mockResolvedValue(0);
 const mockReconcileFirstDeliveredMarkers = vi.fn().mockResolvedValue(0);
 const mockClearExpiredActivationTokens = vi.fn().mockResolvedValue(0);
+const mockClearExpiredFirstMailSenders = vi.fn().mockResolvedValue(0);
 const mockDeleteOldSenderRejectionNotices = vi.fn().mockResolvedValue(0);
 
 vi.mock("fs/promises", () => ({
@@ -68,6 +69,8 @@ vi.mock("../../../src/db/repos/aliasActivation.js", () => ({
     mockReconcileFirstDeliveredMarkers(...args),
   clearExpiredActivationTokens: (...args: unknown[]): unknown =>
     mockClearExpiredActivationTokens(...args),
+  clearExpiredFirstMailSenders: (...args: unknown[]): unknown =>
+    mockClearExpiredFirstMailSenders(...args),
   deleteOldSenderRejectionNotices: (...args: unknown[]): unknown =>
     mockDeleteOldSenderRejectionNotices(...args),
 }));
@@ -156,6 +159,7 @@ describe("runCleanup fault injection and error isolation", () => {
     mockDeleteOldQuotaNotifications.mockResolvedValue(0);
     mockReconcileFirstDeliveredMarkers.mockResolvedValue(0);
     mockClearExpiredActivationTokens.mockResolvedValue(0);
+    mockClearExpiredFirstMailSenders.mockResolvedValue(0);
     mockDeleteOldSenderRejectionNotices.mockResolvedValue(0);
   });
 
@@ -293,6 +297,7 @@ describe("runCleanup fault injection and error isolation", () => {
     expect(db._mocks.deliveryLogDeleteWhere).not.toHaveBeenCalled();
     expect(mockDeleteExpiredAliasTombstones).toHaveBeenCalledTimes(1);
     expect(mockClearExpiredActivationTokens).toHaveBeenCalledTimes(1);
+    expect(mockClearExpiredFirstMailSenders).toHaveBeenCalledTimes(1);
     expect(mockLogger.warn).toHaveBeenCalledWith(
       "cleanup: delivery log purge skipped until first-delivered markers reconcile",
     );

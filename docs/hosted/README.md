@@ -21,8 +21,9 @@ are written by the operator and are not legal advice.
 ## Getting started
 
 Open the bot, send `/start` and tap **Create my first address**, or send
-`/newemail`. The bot asks who will send to the address and adds allow rules
-from your answer. Until an address has a rule, it rejects all mail.
+`/newemail`. A new address rejects all mail until you allow a sender. Tap
+**Accept the first mail** to let one mail in and then allow its sender, or enter
+the sender yourself.
 
 `/plan` shows the current limits of the free tier. `/help` lists common commands.
 

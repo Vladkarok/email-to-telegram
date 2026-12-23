@@ -18,6 +18,36 @@ that has been running in production.
 
 ## [Unreleased]
 
+## [1.21.0] — 2026-12-23
+
+A new address can now take its first mail before you know who will send it, and
+free accounts on a hosted instance get a weekly limit on new addresses.
+
+### Upgrade notes
+
+- **One database migration (`0016`)**, additive only: four columns on
+  `alias_activation`. The previous version keeps working with it.
+- **Hosted mode:** a free account can create 5 aliases in 7 days, or as many as
+  the free plan's alias limit if you raised that above 5. Aliases created in
+  the last 7 days count from the first day. Self-hosted mode has no such limit.
+- The `/export_me` JSON has schema version 8 (three new first-mail fields).
+
+### Added
+
+- **Accept the first mail:** a button on a new alias lets one mail in within 15
+  minutes from any sender whose domain authenticates it. Under that mail the
+  bot offers to allow the sender with one tap: the exact address at a public
+  mailbox provider, the domain otherwise.
+- **Weekly alias limit** for free accounts in hosted mode. Deleted aliases count
+  too, and the bot names the day the next one can be created.
+- `email_to_telegram_sender_intent_total` has the choice `first` with the steps
+  `picked`, `offered` and `saved`.
+
+### Changed & Fixed
+
+- The messages for a new, a resumed and a still unused alias without allow rules
+  start with that button; the question who will send is one tap away.
+
 ## [1.20.1] — 2026-12-23
 
 A small logging fix. No migrations or configuration changes.
