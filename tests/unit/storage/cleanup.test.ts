@@ -209,7 +209,7 @@ describe("runCleanup fault injection and error isolation", () => {
       [],
       [{ id: "log-1", rawEmailPath: "/data/raw/1.eml", rawSizeBytes: 42, userId: 1n }],
     );
-    // Both guarded updates (closeDeliveryLogOnRawExpiry and the ne("retrying") fallback) match 0 rows.
+    // Both guarded updates (closeDeliveryLogOnRawExpiry and clearRawColumnsOfFinalLog) match 0 rows.
     db._mocks.updateWhere.mockResolvedValueOnce({ rowCount: 0 }).mockResolvedValueOnce({
       rowCount: 0,
     });

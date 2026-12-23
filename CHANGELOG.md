@@ -47,6 +47,8 @@ back.
   attachments is recorded with the mail and given back whichever way it is
   closed before they were stored, also when its raw email is already gone
   (#247).
+- **Raw email storage** is no longer given back twice when two cleanup runs
+  overlap (#247).
 - **Long lists of photo links** are split over several messages instead of
   being refused by Telegram for their length (#247).
 

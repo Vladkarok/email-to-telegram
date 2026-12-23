@@ -6,6 +6,7 @@ import {
   isNull,
   isNotNull,
   inArray,
+  notInArray,
   lt,
   lte,
   asc,
@@ -478,6 +479,30 @@ export async function closeDeliveryLogOnRawExpiry(
       and(
         eq(deliveryLogs.id, id),
         inArray(deliveryLogs.finalStatus, [...RAW_EXPIRY_CLOSABLE_STATUSES]),
+      ),
+    );
+  return (result.rowCount ?? 0) > 0;
+}
+
+/**
+ * Clears the raw columns of a log that was already final when its raw file
+ * expired. False for a log that is not final, whatever happened to it since
+ * cleanup selected it: its close must release more than the raw bytes. False as
+ * well when another run cleared the columns, so the bytes are given back once.
+ */
+export async function clearRawColumnsOfFinalLog(
+  tx: Db,
+  id: string,
+  clearedRaw: ClearedRawEmailColumns,
+): Promise<boolean> {
+  const result = await tx
+    .update(deliveryLogs)
+    .set(clearedRaw)
+    .where(
+      and(
+        eq(deliveryLogs.id, id),
+        isNotNull(deliveryLogs.rawEmailPath),
+        notInArray(deliveryLogs.finalStatus, [...NON_FINAL_DELIVERY_STATUSES]),
       ),
     );
   return (result.rowCount ?? 0) > 0;

@@ -19,6 +19,7 @@ import {
 } from "../db/repos/aliasActivation.js";
 import {
   claimDuePhotos,
+  clearRawColumnsOfFinalLog,
   closeDeliveryLogOnRawExpiry,
   findLogsWithDuePhotos,
   type ClearedRawEmailColumns,
@@ -334,25 +335,16 @@ async function cleanRawEmails(
           // undelivered log can never deliver, so close it out.
           const closed = await closeDeliveryLogOnRawExpiry(tx, row.id, clearedRaw);
           if (closed) await releaseUnpreparedAttachments(tx, row.id, attachmentDir);
-          // A retry that claimed the log after the selection above keeps its
-          // raw columns: it closes the log itself when the file is gone, and a
-          // later run clears them and gives the storage back.
-          const rowCount = closed
-            ? 1
-            : affectedRows(
-                await tx
-                  .update(deliveryLogs)
-                  .set(clearedRaw)
-                  .where(
-                    and(eq(deliveryLogs.id, row.id), ne(deliveryLogs.finalStatus, "retrying")),
-                  ),
-              );
-          if (rowCount > 0 && row.userId && row.rawSizeBytes != null && row.rawSizeBytes > 0) {
+          // A retry that claimed the log after the selection above, or put it
+          // back since, keeps its raw columns: it closes the log itself when
+          // the file is gone, or a later run does.
+          const cleared = closed || (await clearRawColumnsOfFinalLog(tx, row.id, clearedRaw));
+          if (cleared && row.userId && row.rawSizeBytes != null && row.rawSizeBytes > 0) {
             await decrementUserStorageUsage(tx, row.userId, {
               rawEmailBytes: BigInt(row.rawSizeBytes),
             });
           }
-          return { rowCount, closed };
+          return { cleared, closed };
         })
         .catch((err: unknown) => {
           // The next run takes this row again (its file is gone, which is fine);
@@ -372,7 +364,7 @@ async function cleanRawEmails(
           receivedAt: row.receivedAt,
         });
       }
-      cleared += outcome.rowCount;
+      if (outcome.cleared) cleared++;
     }
     if (cleared > 0) {
       log.info({ rows: cleared }, "cleanup: cleared expired raw email references");
@@ -382,10 +374,6 @@ async function cleanRawEmails(
   }
 
   await cleanOrphanedDirs(rawEmailDir, ttlHours, now, log);
-}
-
-function affectedRows(result: unknown): number {
-  return (result as { rowCount?: number | null }).rowCount ?? 0;
 }
 
 /**

@@ -19,6 +19,7 @@ import {
   NON_FINAL_DELIVERY_STATUSES,
   RAW_EXPIRY_CLOSABLE_STATUSES,
   claimDeliveryLogForRetry,
+  clearRawColumnsOfFinalLog,
   closeDeliveryLogOnRawExpiry,
   closeDeliveryLogPermanentlyFailed,
   countRecentlyLostDeliveries,
@@ -304,6 +305,21 @@ describe.skipIf(!hasTestDatabase)("delivery-log lifecycle on real Postgres", () 
     const id = await seedLog(status);
     await resetDeliveryLogAfterError(t.db, id);
     expect((await readLog(id)).finalStatus).toBe(after);
+  });
+
+  describe("clearRawColumnsOfFinalLog", () => {
+    it.each(FINAL_STATUSES)("clears a %s log once", async (status) => {
+      const id = await seedLog(status);
+      expect(await clearRawColumnsOfFinalLog(t.db, id, CLEARED_RAW)).toBe(true);
+      expect(await readLog(id)).toMatchObject({ ...CLEARED_RAW, finalStatus: status });
+      expect(await clearRawColumnsOfFinalLog(t.db, id, CLEARED_RAW)).toBe(false);
+    });
+
+    it.each(NON_FINAL_DELIVERY_STATUSES)("leaves a %s log to its close", async (status) => {
+      const id = await seedLog(status);
+      expect(await clearRawColumnsOfFinalLog(t.db, id, CLEARED_RAW)).toBe(false);
+      expect((await readLog(id)).rawEmailPath).toBe(RAW_PATH);
+    });
   });
 
   describe("closeDeliveryLogOnRawExpiry", () => {
