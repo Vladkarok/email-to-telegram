@@ -20,6 +20,13 @@ const REDACTED_PATHS = ["payload", "*.payload", "update", "*.update", "filename"
 
 const CENSOR = "[redacted]";
 
+/**
+ * A Telegram bot token (`<bot id>:<secret>`). The Bot API has it in every
+ * request URL, and a failed request puts that URL in the error's message and
+ * stack.
+ */
+const BOT_TOKEN = /\d{6,}:[A-Za-z0-9_-]{30,}/g;
+
 /** How deep a `cause` chain is followed before the rest is logged as is. */
 const MAX_CAUSE_DEPTH = 5;
 
@@ -106,6 +113,8 @@ export function createLogger(
   const options: pino.LoggerOptions = {
     level,
     redact: { paths: REDACTED_PATHS, censor: CENSOR },
+    // On the finished line, so it holds for any field, message or nested error.
+    hooks: { streamWrite: (line) => line.replace(BOT_TOKEN, CENSOR) },
     serializers: {
       err: (err: unknown) => pino.stdSerializers.err(sanitizeErrorForLog(err) as Error),
     },
