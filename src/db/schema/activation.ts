@@ -13,16 +13,20 @@ import { emailAddresses } from "./aliases.js";
 import { users } from "./users.js";
 
 // ─── alias_activation ────────────────────────────────────────────────────────
-// One row per alias, written by two independent paths:
+// One row per alias, written by three independent paths:
 //
 // - Delivery writes `first_delivered_at` once, after the first Telegram text
 //   message of any delivery to the alias succeeded. An alias with that marker
 //   (or with any surviving succeeded delivery attempt) is "working".
+// - "Accept the first mail" opens a short window (`accept_first_until`) in
+//   which one authenticated mail gets in without an allow rule. The queue
+//   closes it together with that mail's delivery log, which keeps the rule to
+//   offer (`delivery_logs.first_mail_sender`). Adding a rule closes it too.
 // - The bounce notice for a not-yet-working alias claims the row: the claim
 //   spends one of a small lifetime budget (`claims_used`), stamps
 //   `last_claim_at` for the rolling 24 h window, and issues a fresh one-tap
 //   token that expires with `expires_at`. `domain` is the only piece of
-//   sender data stored: the header From domain of the latest claim, set only
+//   sender data a claim stores: the header From domain of the latest claim, set only
 //   when that domain authenticated the message. The cleanup loop nulls
 //   `token` and `domain` once `expires_at` passes.
 //
@@ -48,6 +52,7 @@ export const aliasActivation = pgTable(
     routingVersion: integer("routing_version"),
     sentAt: timestamp("sent_at", { withTimezone: true }),
     firstSentAt: timestamp("first_sent_at", { withTimezone: true }),
+    acceptFirstUntil: timestamp("accept_first_until", { withTimezone: true }),
   },
   (t) => [
     // The cleanup pass only visits rows that still hold a token or a domain.

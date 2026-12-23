@@ -22,7 +22,7 @@ import {
 
 type Db = NodePgDatabase<typeof schema>;
 
-export const EXPORT_SCHEMA_VERSION = 7;
+export const EXPORT_SCHEMA_VERSION = 8;
 
 export interface UserExport {
   schemaVersion: number;
@@ -97,6 +97,8 @@ export interface UserExport {
     bodyDedupApplied: boolean;
     finalStatus: string;
     billable: boolean;
+    /** The sender offered under a first mail, for up to 7 days. */
+    firstMailSender: string | null;
   }>;
   deliveryAttempts: Array<{
     id: string;
@@ -153,7 +155,7 @@ export interface UserExport {
     createdAt: string;
   }>;
   /**
-   * First-bounce notice state per owned alias. The one-tap token is a
+   * First-bounce notice and first-mail state per owned alias. The one-tap token is a
    * credential and is never exported, only whether one is live; an expired
    * token or domain reads as null, as everywhere else.
    */
@@ -170,6 +172,7 @@ export interface UserExport {
     routingVersion: number | null;
     sentAt: string | null;
     firstSentAt: string | null;
+    acceptFirstUntil: string | null;
   }>;
   /**
    * Rejected-sender notices of the last 7 days (older rows are deleted). The
@@ -307,6 +310,7 @@ export async function exportHostedUserData(
       bodyDedupApplied: row.bodyDedupApplied,
       finalStatus: row.finalStatus,
       billable: row.billable,
+      firstMailSender: row.firstMailSender,
     })),
     deliveryAttempts: deliveryAttemptRows.map((row) => ({
       id: row.id,
@@ -374,6 +378,7 @@ export async function exportHostedUserData(
         routingVersion: row.routingVersion,
         sentAt: isoOrNull(row.sentAt),
         firstSentAt: isoOrNull(row.firstSentAt),
+        acceptFirstUntil: isoOrNull(row.acceptFirstUntil),
       };
     }),
     senderRejectionNotices: senderRejectionNoticeRows.map((row) => ({
@@ -549,6 +554,7 @@ async function listDeliveryLogsForUser(db: Db, userId: bigint) {
       bodyDedupApplied: deliveryLogs.bodyDedupApplied,
       finalStatus: deliveryLogs.finalStatus,
       billable: deliveryLogs.billable,
+      firstMailSender: deliveryLogs.firstMailSender,
     })
     .from(deliveryLogs)
     .where(eq(deliveryLogs.userId, userId))

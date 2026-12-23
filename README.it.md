@@ -13,11 +13,11 @@ un gruppo o in un topic del forum.
 
 **Il bot ospitato.** Apri [@tgemails_Bot](https://t.me/tgemails_Bot), invia
 `/start` e tocca **Crea il mio primo indirizzo**, oppure invia direttamente
-`/newemail`. Il bot chiede chi scriverà all'indirizzo e aggiunge regole di
-autorizzazione in base alla tua risposta. Senza una regola, l'indirizzo rifiuta
-tutta la posta. Non servono dominio, server o account Cloudflare. C'è un piano
-gratuito: `/plan` nel bot ne mostra i limiti attuali. Se ti serve di più, scrivi
-a [@yolovlad](https://t.me/yolovlad).
+`/newemail`. Un nuovo indirizzo rifiuta tutta la posta finché non autorizzi un
+mittente. Tocca **Accetta la prima email** per far entrare una sola email e poi
+autorizzarne il mittente, oppure inserisci tu il mittente. Non servono dominio,
+server o account Cloudflare. C'è un piano gratuito: `/plan` nel bot ne mostra i
+limiti attuali. Se ti serve di più, scrivi a [@yolovlad](https://t.me/yolovlad).
 
 La documentazione del bot ospitato (in inglese) è sul
 [sito del progetto](https://vladkarok.github.io/email-to-telegram/). Se qualcosa

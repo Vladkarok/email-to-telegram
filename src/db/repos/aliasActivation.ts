@@ -1,7 +1,8 @@
 /**
- * SQL for the first-bounce notice (`alias_activation`).
+ * SQL for `alias_activation`: the first-bounce notice, the working marker and
+ * the first-mail window.
  *
- * Every statement here is a single round trip. The claim is one
+ * Every notice statement here is a single round trip. The claim is one
  * INSERT … ON CONFLICT DO UPDATE … WHERE, so concurrent bounces on the same
  * alias serialize on the row and exactly one of them wins a claim; the
  * budget and the rolling window are spent at claim time, before any DNS or
@@ -12,7 +13,13 @@
  */
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { asc, eq, sql } from "drizzle-orm";
-import { aliasActivation, emailAddresses, senderRejectionNotices } from "../schema.js";
+import {
+  aliasActivation,
+  deliveryLogs,
+  emailAddresses,
+  senderRejectionNotices,
+  type EmailAddress,
+} from "../schema.js";
 import type * as schema from "../schema.js";
 import { SIDE_WORK_TIMEOUTS, withBoundedTransaction } from "../boundedTransaction.js";
 
@@ -102,6 +109,78 @@ export async function clearExpiredActivationTokens(db: Db): Promise<number> {
     update alias_activation
     set token = null, domain = null
     where expires_at < now() and (token is not null or domain is not null)
+  `);
+  return rowCountOf(result);
+}
+
+// ─── First mail: the window and the offer ────────────────────────────────────
+
+/** How long "Accept the first mail" waits. */
+export const FIRST_MAIL_WINDOW_MINUTES = 15;
+
+/** The alias state a caller authorized against. */
+type AuthorizedAlias = Pick<EmailAddress, "id" | "chatId" | "routingVersion">;
+
+/**
+ * Opens (or restarts) the window; false when the alias is not active or moved
+ * to another chat since it was read. The row lock waits for a move under way.
+ */
+export async function openFirstMailWindow(db: Db, alias: AuthorizedAlias): Promise<boolean> {
+  const result = await db.execute(sql`
+    insert into alias_activation (alias_id, accept_first_until)
+    select id, now() + make_interval(mins => ${FIRST_MAIL_WINDOW_MINUTES})
+    from email_addresses
+    where id = ${alias.id} and status = 'active'
+      and chat_id = ${alias.chatId} and routing_version = ${alias.routingVersion}
+    for share
+    on conflict (alias_id) do update set accept_first_until = excluded.accept_first_until
+  `);
+  return rowCountOf(result) > 0;
+}
+
+/** Whether the alias waits for a first mail. */
+export async function isFirstMailWindowOpen(db: Db, aliasId: string): Promise<boolean> {
+  const result = await db.execute(sql`
+    select 1 from alias_activation
+    where alias_id = ${aliasId} and accept_first_until > now()
+  `);
+  return rowsOf(result).length > 0;
+}
+
+/** Closes the window: a mail took it, or its owner named a sender. */
+export async function closeFirstMailWindow(db: Db, aliasId: string): Promise<void> {
+  await db.execute(sql`
+    update alias_activation set accept_first_until = null
+    where alias_id = ${aliasId} and accept_first_until is not null
+  `);
+}
+
+/** The sender to offer for a first mail; null for any other mail and once it is spent. */
+export async function findFirstMailOffer(
+  db: Db,
+  deliveryLogId: string,
+): Promise<{ aliasId: string; sender: string } | null> {
+  const [row] = await db
+    .select({ aliasId: deliveryLogs.emailAddressId, sender: deliveryLogs.firstMailSender })
+    .from(deliveryLogs)
+    .where(eq(deliveryLogs.id, deliveryLogId));
+  return row?.sender ? { aliasId: row.aliasId, sender: row.sender } : null;
+}
+
+export async function clearFirstMailOffer(db: Db, deliveryLogId: string): Promise<void> {
+  await db
+    .update(deliveryLogs)
+    .set({ firstMailSender: null })
+    .where(eq(deliveryLogs.id, deliveryLogId));
+}
+
+/** Nulls the stored sender of every first mail older than the one-tap lifetime. */
+export async function clearExpiredFirstMailSenders(db: Db): Promise<number> {
+  const result = await db.execute(sql`
+    update delivery_logs
+    set first_mail_sender = null
+    where first_mail_sender is not null
+      and received_at < now() - make_interval(days => ${ACTIVATION_TOKEN_TTL_DAYS})
   `);
   return rowCountOf(result);
 }
@@ -493,6 +572,7 @@ export async function listAliasActivationForOwner(db: Db, userId: bigint) {
       routingVersion: aliasActivation.routingVersion,
       sentAt: aliasActivation.sentAt,
       firstSentAt: aliasActivation.firstSentAt,
+      acceptFirstUntil: aliasActivation.acceptFirstUntil,
     })
     .from(aliasActivation)
     .innerJoin(emailAddresses, eq(emailAddresses.id, aliasActivation.aliasId))

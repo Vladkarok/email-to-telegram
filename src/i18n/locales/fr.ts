@@ -160,13 +160,26 @@ ${safetyNotes}
     nameCooldown:
       "❌ Ce nom a été supprimé récemment par un autre utilisateur et est temporairement indisponible. Réessayez plus tard ou choisissez-en un autre.",
     created: (fullAddress: string, chatNote: string) =>
-      `✅ Alias e-mail créé !\n\n📧 <code>${fullAddress}</code>${chatNote}\n\nSeuls les expéditeurs que vous autorisez peuvent y écrire. Qui écrira à cette adresse ?`,
+      `✅ Alias e-mail créé !\n\n📧 <code>${fullAddress}</code>${chatNote}\n\nCette adresse rejette tout le courrier tant que vous n'autorisez pas d'expéditeur. Le plus rapide : acceptez le premier e-mail, puis autorisez son expéditeur d'un seul geste.`,
     deliveringTo: (chatTitle: string) => `\nLivraison vers : <b>${chatTitle}</b>`,
     aliasLimitReached: (used: number | undefined, limit: number, more: string) =>
       `📦 Limite du plan atteinte : ${used ?? limit}/${limit} alias utilisés. ${more}`,
+    weeklyLimitReached: (limit: number, date: string) =>
+      `📦 Le plan gratuit permet ${limit} nouveaux alias en 7 jours, et vous les avez tous utilisés. Les alias supprimés comptent aussi. Vous pourrez créer le suivant le ${date}.`,
     cancelledToast: "Annulé.",
     invalidAllowFormat:
       "❌ Format invalide. Utilisez un domaine (ex. <code>github.com</code>) ou un e-mail (ex. <code>user@example.com</code>).",
+  },
+  firstMail: {
+    acceptButton: "📨 Accepter le premier e-mail",
+    nameSenderButton: "✍️ Saisir un expéditeur",
+    waitAgainButton: (minutes: number) => `🔄 Attendre encore ${minutes} minutes`,
+    notActive: "Cet alias est en pause ou supprimé.",
+    waitingToast: (minutes: number) => `J'attends ${minutes} minutes.`,
+    waiting: (address: string, minutes: number, where: string) =>
+      `⏳ Pendant ${minutes} minutes, le premier e-mail envoyé à <code>${address}</code> passe, quel que soit l'expéditeur. Un e-mail qui échoue à la vérification de l'expéditeur (DKIM/DMARC) reste rejeté.\n\nEnvoyez-en un vous-même, ou lancez l'inscription pour laquelle vous avez besoin de l'adresse. L'e-mail arrivera dans ${where}, avec un bouton pour autoriser son expéditeur.`,
+    offer: (address: string, sender: string) =>
+      `C'est le premier e-mail reçu à <code>${address}</code>. Autoriser <b>${sender}</b> ? Sinon, son prochain e-mail sera rejeté.`,
   },
   senderIntent: {
     question: (fullAddress: string) =>
@@ -194,7 +207,7 @@ ${safetyNotes}
   },
   activationNudge: {
     noRules: (address: string) =>
-      `Aucun e-mail n'est encore arrivé à <code>${address}</code>. Cette adresse rejette tout le courrier tant que vous n'autorisez pas d'expéditeur. Qui écrira à cette adresse ?`,
+      `Aucun e-mail n'est encore arrivé à <code>${address}</code>. Cette adresse rejette tout le courrier tant que vous n'autorisez pas d'expéditeur. Le plus rapide : acceptez le premier e-mail, puis autorisez son expéditeur d'un seul geste.`,
     withRules: (address: string, where: string) =>
       `Aucun e-mail n'est encore arrivé à <code>${address}</code>. Pour vérifier que tout fonctionne, envoyez un test depuis une adresse autorisée. Il arrivera dans ${where}.`,
   },
@@ -333,7 +346,7 @@ ${safetyNotes}
     resumed: (address: string) =>
       `▶️ Alias <code>${address}</code> repris. Les e-mails seront à nouveau délivrés.`,
     resumedNoRules: (address: string) =>
-      `▶️ Alias <code>${address}</code> repris. Cette adresse rejette tout le courrier tant que vous n'autorisez pas d'expéditeur. Qui écrira à cette adresse ?`,
+      `▶️ Alias <code>${address}</code> repris. Cette adresse rejette tout le courrier tant que vous n'autorisez pas d'expéditeur. Le plus rapide : acceptez le premier e-mail, puis autorisez son expéditeur d'un seul geste.`,
     pausedToast: "En pause.",
     resumedToast: "Repris.",
     deletedToast: "Supprimé.",

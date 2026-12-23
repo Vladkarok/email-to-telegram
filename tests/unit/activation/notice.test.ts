@@ -60,7 +60,7 @@ const {
 } = await import("../../../src/activation/notice.js");
 const { ActivationNoticeQueue } = await import("../../../src/activation/noticeQueue.js");
 const { NOTICE_BOUNDS } = await import("../../../src/activation/bounds.js");
-const { CB_ACTIVATION_ALLOW, CB_ACTIVATION_RULES, CB_REJECTION_NOTICES_MUTE } =
+const { CB_ACTIVATION_ALLOW, CB_ACTIVATION_RULES, CB_FIRST_MAIL_OPEN, CB_REJECTION_NOTICES_MUTE } =
   await import("../../../src/telegram/callbacks.js");
 const { getMessages } = await import("../../../src/i18n/index.js");
 const { metricsRegistry, resetMetricsForTests } =
@@ -228,6 +228,10 @@ describe("policy", () => {
     expect(oneTapDomainFor(pass("example.org"), "github.com")).toBeNull();
   });
 
+  it("never offers the domain of a public mailbox provider", () => {
+    expect(oneTapDomainFor(pass("gmail.com"), "gmail.com")).toBeNull();
+  });
+
   it("revalidation: same alias state, same token, still not working", () => {
     const claim = { token: TOKEN, gate: gateRow() };
     expect(isStillEligible(revalidation(), claim)).toBe(true);
@@ -309,6 +313,26 @@ describe("copy", () => {
     expect(notice.text).toBe(
       "Mail to <code>inbox@mail.example.com</code> bounced: this alias has no allow rules yet.",
     );
+    expect(notice.keyboard.inline_keyboard.flat().map((b) => b.text)).toEqual([
+      en.firstMail.acceptButton,
+      "📋 Allow Rules",
+    ]);
+  });
+
+  it("a sender at a public mailbox provider: accept the first mail instead of the one-tap", () => {
+    const input = {
+      aliasId: ALIAS_ID,
+      address: "inbox@mail.example.com",
+      fromDomain: "gmail.com",
+      oneTap: null,
+    };
+    const accept = [
+      { text: en.firstMail.acceptButton, callback_data: CB_FIRST_MAIL_OPEN.build(ALIAS_ID) },
+    ];
+    expect(
+      buildActivationNotice(en, { ...input, stage: "raw" }).keyboard.inline_keyboard[0],
+    ).toEqual(accept);
+    expect(buildRejectionNotice(en, input).keyboard.inline_keyboard[0]).toEqual(accept);
   });
 
   it("escapes the address and the domain", () => {

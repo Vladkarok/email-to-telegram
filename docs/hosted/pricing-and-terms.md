@@ -27,9 +27,8 @@ in the repository README for setup.
 Hosted is a single free tier for everyone, supported by donations.
 
 - One inbound shared domain (operator-managed).
-- Daily abuse-prevention rate limit on new alias creations (**10 per Telegram
-  user per day**; failed attempts for already-taken names do not consume a
-  slot).
+- Abuse-prevention limit on new aliases: **5 in 7 days** per Telegram user.
+  Deleted aliases count too; failed attempts for already-taken names do not.
 - No automated billing. The free tier has limits on aliases, monthly
   emails and storage; `/plan` in the bot shows the current ones. Reasonable
   use is welcome; bulk, marketing, or shared-domain-reputation-risky use is

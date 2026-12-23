@@ -3,6 +3,10 @@ import { Bot, Context, GrammyError, InlineKeyboard } from "grammy";
 import { createMockCtx } from "../../helpers/mockContext.js";
 import { getMessages } from "../../../src/i18n/index.js";
 
+vi.mock("../../../src/db/repos/aliasActivation.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../src/db/repos/aliasActivation.js")>()),
+  closeFirstMailWindow: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock("../../../src/db/client.js", () => ({ getDb: vi.fn(() => ({})) }));
 
 const mockGetPending = vi.fn();
@@ -1918,6 +1922,7 @@ describe("pending text flow", () => {
       const [text, opts] = mockEditMessageText.mock.calls[0] as [string, { reply_markup?: Markup }];
       expect(text).toBe(en.senderIntent.question("alerts@mail.example"));
       expect(opts.reply_markup?.inline_keyboard?.flat().map((b) => b.callback_data)).toEqual([
+        `sf:${ALIAS}`,
         `si:${ALIAS}:o`,
         `si:${ALIAS}:g`,
         `si:${ALIAS}:a`,
@@ -1986,6 +1991,7 @@ describe("pending text flow", () => {
         en.senderIntent.question("alerts@mail.example"),
       ]);
       expect(opts.reply_markup?.inline_keyboard?.flat().map((b) => b.callback_data)).toEqual([
+        `sf:${ALIAS}`,
         `si:${ALIAS}:o`,
         `si:${ALIAS}:g`,
         `si:${ALIAS}:a`,

@@ -123,6 +123,24 @@ describe.skipIf(!hasTestDatabase)(
       expect(await h.rawFiles()).toEqual([]);
     });
 
+    it("is never taken as the first mail an alias waits for", async () => {
+      const aliasId = (await h.seedAlias()).id;
+      await editMetadata(await defer(aliasId), aged);
+      await h.query("delete from allow_rules");
+      await h.query(
+        "insert into alias_activation (alias_id, accept_first_until) values ($1, now() + interval '9 minutes')",
+        [aliasId],
+      );
+
+      await recover();
+
+      expect(await h.deliveryLogs()).toEqual([]);
+      expect(await h.rawFiles()).toEqual([]);
+      expect(
+        await h.query("select 1 from alias_activation where accept_first_until > now()"),
+      ).toHaveLength(1);
+    });
+
     it("is erased with its owner's account, and only then", async () => {
       const aliasId = (await h.seedAlias()).id;
       await defer(aliasId);

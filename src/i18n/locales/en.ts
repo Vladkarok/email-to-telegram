@@ -154,13 +154,26 @@ ${safetyNotes}
     nameCooldown:
       "❌ That name was recently deleted by another user and is cooling down. Try again later or pick a different name.",
     created: (fullAddress: string, chatNote: string) =>
-      `✅ Email alias created!\n\n📧 <code>${fullAddress}</code>${chatNote}\n\nOnly senders you allow can reach it. Who will send to it?`,
+      `✅ Email alias created!\n\n📧 <code>${fullAddress}</code>${chatNote}\n\nIt rejects all mail until you allow a sender. The quickest way: accept the first mail, then allow its sender with one tap.`,
     deliveringTo: (chatTitle: string) => `\nDelivering to: <b>${chatTitle}</b>`,
     aliasLimitReached: (used: number | undefined, limit: number, more: string) =>
       `📦 Plan limit reached: ${used ?? limit}/${limit} aliases used. ${more}`,
+    weeklyLimitReached: (limit: number, date: string) =>
+      `📦 The free plan allows ${limit} new aliases in 7 days, and you have used them all. Deleted ones count too. You can create the next one on ${date}.`,
     cancelledToast: "Cancelled.",
     invalidAllowFormat:
       "❌ Invalid format. Use a domain (e.g. <code>github.com</code>) or email (e.g. <code>user@example.com</code>).",
+  },
+  firstMail: {
+    acceptButton: "📨 Accept the first mail",
+    nameSenderButton: "✍️ Enter a sender",
+    waitAgainButton: (minutes: number) => `🔄 Wait ${minutes} more minutes`,
+    notActive: "This alias is paused or deleted.",
+    waitingToast: (minutes: number) => `Waiting for ${minutes} minutes.`,
+    waiting: (address: string, minutes: number, where: string) =>
+      `⏳ For the next ${minutes} minutes, the first mail to <code>${address}</code> gets in, whoever sends it. Mail that fails the sender check (DKIM/DMARC) is still rejected.\n\nSend one yourself, or start the sign-up you need the address for. The mail will arrive in ${where}, with a button to allow its sender.`,
+    offer: (address: string, sender: string) =>
+      `This was the first mail to <code>${address}</code>. Allow <b>${sender}</b>? Until you do, its next mail is rejected.`,
   },
   senderIntent: {
     question: (fullAddress: string) =>
@@ -188,7 +201,7 @@ ${safetyNotes}
   },
   activationNudge: {
     noRules: (address: string) =>
-      `No mail has reached <code>${address}</code> yet. The address rejects all mail until you allow a sender. Who will send to it?`,
+      `No mail has reached <code>${address}</code> yet. The address rejects all mail until you allow a sender. The quickest way: accept the first mail, then allow its sender with one tap.`,
     withRules: (address: string, where: string) =>
       `No mail has reached <code>${address}</code> yet. To check that it works, send a test from an address you allowed. It will arrive in ${where}.`,
   },
@@ -330,7 +343,7 @@ ${safetyNotes}
     resumed: (address: string) =>
       `▶️ Alias <code>${address}</code> resumed. Emails will be delivered again.`,
     resumedNoRules: (address: string) =>
-      `▶️ Alias <code>${address}</code> resumed. It rejects all mail until you allow a sender. Who will send to it?`,
+      `▶️ Alias <code>${address}</code> resumed. It rejects all mail until you allow a sender. The quickest way: accept the first mail, then allow its sender with one tap.`,
     pausedToast: "Paused.",
     resumedToast: "Resumed.",
     deletedToast: "Deleted.",

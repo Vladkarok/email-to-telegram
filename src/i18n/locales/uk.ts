@@ -165,13 +165,26 @@ ${safetyNotes}
     nameCooldown:
       "❌ Цю назву нещодавно видалив інший користувач, вона тимчасово недоступна. Спробуйте пізніше або оберіть іншу назву.",
     created: (fullAddress: string, chatNote: string) =>
-      `✅ Email-аліас створено!\n\n📧 <code>${fullAddress}</code>${chatNote}\n\nНа цю адресу доходять листи лише від дозволених відправників. Хто писатиме на неї?`,
+      `✅ Email-аліас створено!\n\n📧 <code>${fullAddress}</code>${chatNote}\n\nЦя адреса відхиляє всю пошту, доки ви не дозволите відправника. Найшвидше: прийміть перший лист, а потім дозвольте його відправника одним дотиком.`,
     deliveringTo: (chatTitle: string) => `\nДоставка в: <b>${chatTitle}</b>`,
     aliasLimitReached: (used: number | undefined, limit: number, more: string) =>
       `📦 Досягнуто ліміт плану: використано аліасів ${used ?? limit}/${limit}. ${more}`,
+    weeklyLimitReached: (limit: number, date: string) =>
+      `📦 Безкоштовний план дозволяє ${limit} нових аліасів за 7 днів, і ви їх уже використали. Видалені теж рахуються. Наступний можна створити ${date}.`,
     cancelledToast: "Скасовано.",
     invalidAllowFormat:
       "❌ Невірний формат. Введіть домен (наприклад <code>github.com</code>) або email (наприклад <code>user@example.com</code>).",
+  },
+  firstMail: {
+    acceptButton: "📨 Прийняти перший лист",
+    nameSenderButton: "✍️ Вказати відправника",
+    waitAgainButton: (minutes: number) => `🔄 Чекати ще ${minutes} хвилин`,
+    notActive: "Цей аліас призупинено або видалено.",
+    waitingToast: (minutes: number) => `Чекаю ${minutes} хвилин.`,
+    waiting: (address: string, minutes: number, where: string) =>
+      `⏳ Протягом ${minutes} хвилин перший лист на <code>${address}</code> дійде, хоч би хто його надіслав. Листи, що не проходять перевірку відправника (DKIM/DMARC), усе одно буде відхилено.\n\nНадішліть лист самі або почніть реєстрацію, для якої потрібна ця адреса. Лист прийде в ${where} з кнопкою, щоб дозволити відправника.`,
+    offer: (address: string, sender: string) =>
+      `Це перший лист на <code>${address}</code>. Дозволити <b>${sender}</b>? Доки ви цього не зробите, наступний лист звідти буде відхилено.`,
   },
   senderIntent: {
     question: (fullAddress: string) =>
@@ -199,7 +212,7 @@ ${safetyNotes}
   },
   activationNudge: {
     noRules: (address: string) =>
-      `На <code>${address}</code> ще не надійшло жодного листа. Ця адреса відхиляє всю пошту, доки ви не дозволите відправника. Хто писатиме на неї?`,
+      `На <code>${address}</code> ще не надійшло жодного листа. Ця адреса відхиляє всю пошту, доки ви не дозволите відправника. Найшвидше: прийміть перший лист, а потім дозвольте його відправника одним дотиком.`,
     withRules: (address: string, where: string) =>
       `На <code>${address}</code> ще не надійшло жодного листа. Щоб перевірити, що все працює, надішліть тестовий лист з дозволеної адреси. Він прийде в ${where}.`,
   },
@@ -338,7 +351,7 @@ ${safetyNotes}
     resumed: (address: string) =>
       `▶️ Аліас <code>${address}</code> відновлено. Листи знову доставлятимуться.`,
     resumedNoRules: (address: string) =>
-      `▶️ Аліас <code>${address}</code> відновлено. Ця адреса відхиляє всю пошту, доки ви не дозволите відправника. Хто писатиме на неї?`,
+      `▶️ Аліас <code>${address}</code> відновлено. Ця адреса відхиляє всю пошту, доки ви не дозволите відправника. Найшвидше: прийміть перший лист, а потім дозвольте його відправника одним дотиком.`,
     pausedToast: "Призупинено.",
     resumedToast: "Відновлено.",
     deletedToast: "Видалено.",

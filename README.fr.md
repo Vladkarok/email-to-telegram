@@ -11,13 +11,14 @@ Français · [Italiano](README.it.md)
 
 ## Deux façons de l'utiliser
 
-**Le bot hébergé.** Ouvrez [@tgemails_Bot](https://t.me/tgemails_Bot),
-envoyez `/start` et appuyez sur **Créer ma première adresse**, ou envoyez
-directement `/newemail`. Le bot demande qui écrira à l'adresse et ajoute des
-règles d'autorisation d'après votre réponse. Sans règle, l'adresse rejette tout
-le courrier. Pas besoin de domaine, de serveur ni de compte Cloudflare. Il
-existe une offre gratuite ; `/plan` dans le bot en affiche les limites
-actuelles. Si vos besoins dépassent ces limites, écrivez à
+**Le bot hébergé.** Ouvrez [@tgemails_Bot](https://t.me/tgemails_Bot), envoyez
+`/start` et appuyez sur **Créer ma première adresse**, ou envoyez directement
+`/newemail`. Une nouvelle adresse rejette tout le courrier tant que vous n'avez
+pas autorisé d'expéditeur. Appuyez sur **Accepter le premier e-mail** pour
+laisser entrer un e-mail puis autoriser son expéditeur, ou saisissez
+l'expéditeur vous-même. Pas besoin de domaine, de serveur ni de compte
+Cloudflare. Il existe une offre gratuite ; `/plan` dans le bot en affiche les
+limites actuelles. Si vos besoins dépassent ces limites, écrivez à
 [@yolovlad](https://t.me/yolovlad).
 
 La documentation du bot hébergé (en anglais) se trouve sur le

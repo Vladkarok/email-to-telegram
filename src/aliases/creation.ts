@@ -24,8 +24,10 @@ import {
 } from "../db/repos/inboundDomains.js";
 import { checkAliasCreateLimit, withUserQuotaLock, type LimitResult } from "../billing/limits.js";
 import {
+  checkWeeklyAliasLimit,
   HostedAliasCreateRateLimitError,
   reserveHostedAliasCreateAttempt,
+  type WeeklyAliasLimit,
 } from "../abuse/hostedAliasCreation.js";
 import {
   AliasImpersonationError,
@@ -76,6 +78,8 @@ export type AliasCreationResult =
   | { kind: "chat_migrated" }
   /** The plan refused one more alias (or the hosted user is missing). */
   | { kind: "limit"; limit: Exclude<LimitResult, { ok: true }> }
+  /** Hosted mode: a free account created its aliases for the week. */
+  | ({ kind: "weekly_limit" } & WeeklyAliasLimit)
   /** Hosted mode: too many creation attempts today. */
   | { kind: "rate_limited" }
   /** Hosted mode: the shared inbound domain is not usable. */
@@ -171,6 +175,9 @@ export async function createAliasForChat(
           const fullAddress = `${candidate}@${inboundDomain?.domain ?? config.mailDomain}`;
           const limit = await checkAliasCreateLimit(tx, createdBy);
           if (!limit.ok) throw new AliasCreationAborted({ kind: "limit", limit });
+
+          const weekly = await checkWeeklyAliasLimit(tx, createdBy);
+          if (weekly) throw new AliasCreationAborted({ kind: "weekly_limit", ...weekly });
 
           await reserveHostedAliasCreateAttempt(tx, createdBy);
 

@@ -194,7 +194,19 @@ export const CB_SENDER_INTENT = {
   build: (aliasId: string, choice: "o" | "g" | "a"): string => `si:${aliasId}:${choice}`,
 } as const;
 
-/** Back from a sender-intent prompt to the question — sb:{aliasId} */
+/** "Accept the first mail": opens the alias's first-mail window — sf:{aliasId} */
+export const CB_FIRST_MAIL_OPEN = {
+  pattern: /^sf:([0-9a-f-]{36})$/,
+  build: (aliasId: string): string => `sf:${aliasId}`,
+} as const;
+
+/** Allows the sender of a delivered first mail — fm:{deliveryLogId} */
+export const CB_FIRST_MAIL_ALLOW = {
+  pattern: /^fm:([0-9a-f-]{36})$/,
+  build: (deliveryLogId: string): string => `fm:${deliveryLogId}`,
+} as const;
+
+/** The "who will send to it?" question, also back from its prompts — sb:{aliasId} */
 export const CB_SENDER_INTENT_BACK = {
   pattern: /^sb:([0-9a-f-]{36})$/,
   build: (aliasId: string): string => `sb:${aliasId}`,

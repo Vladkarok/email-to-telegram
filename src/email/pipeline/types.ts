@@ -22,6 +22,12 @@ export interface PipelineInput {
   recipientDomain?: string;
   /** The alias the mail was accepted for; the address must still resolve to it. */
   acceptedFor: AcceptedFor;
+  /**
+   * Set by raw recovery, which queues a copy kept on disk. Such a copy is never
+   * taken as an alias's first mail: it may be older than the wait for one, and
+   * its sender was not told that it arrived, so it sends the mail again.
+   */
+  fromRecovery?: boolean;
   /** HTTP request ID for correlating pipeline log entries to an inbound request. */
   correlationId?: string;
   /**

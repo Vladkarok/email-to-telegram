@@ -20,7 +20,7 @@ import { ALIAS_IMPERSONATION_MESSAGE } from "../../abuse/aliasImpersonationGuard
 import { createAliasForChat, type AliasCreationResult } from "../../aliases/creation.js";
 import { DEFAULT_LOCALE, getMessages, resolveLocale, type Locale } from "../../i18n/index.js";
 import { recordAliasNameAttempt, type AliasNameAttempt } from "../../observability/metrics.js";
-import { buildSenderIntentKeyboard } from "../senderIntent.js";
+import { buildNewAliasKeyboard } from "../senderIntent.js";
 import { promptText } from "../promptHint.js";
 
 /**
@@ -244,6 +244,18 @@ export async function replyForAliasCreation(
     case "limit":
       await replyForAliasLimitFailure(ctx, result.limit);
       return;
+    case "weekly_limit":
+      await ctx.reply(
+        messages.newemail.weeklyLimitReached(
+          result.limit,
+          new Intl.DateTimeFormat(locale, {
+            day: "numeric",
+            month: "long",
+            timeZone: "UTC",
+          }).format(result.nextAt),
+        ),
+      );
+      return;
     case "chat_migrated":
       await ctx.reply(messages.newemail.chatUnavailable);
       return;
@@ -269,7 +281,7 @@ export async function replyForAliasCreation(
 
   await ctx.reply(messages.newemail.created(fullAddress, chatNote), {
     parse_mode: "HTML",
-    reply_markup: buildSenderIntentKeyboard(alias.id, locale),
+    reply_markup: buildNewAliasKeyboard(alias.id, locale),
   });
 }
 

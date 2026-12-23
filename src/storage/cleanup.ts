@@ -14,6 +14,7 @@ import { deleteExpiredAliasTombstones } from "../db/repos/aliases.js";
 import { deleteOldQuotaNotifications } from "../db/repos/quotaNotifications.js";
 import {
   clearExpiredActivationTokens,
+  clearExpiredFirstMailSenders,
   deleteOldSenderRejectionNotices,
   reconcileFirstDeliveredMarkers,
 } from "../db/repos/aliasActivation.js";
@@ -108,8 +109,8 @@ export async function reconcileActivationMarkers(
 
 /**
  * Nulls the one-tap token and the stored sender domain of every claim past
- * its expiry, whatever the send outcome or the alias status. Failure is
- * isolated.
+ * its expiry, whatever the send outcome or the alias status, and the sender
+ * kept for a first-mail offer. Failure is isolated.
  */
 async function cleanExpiredActivationTokens(
   db: Db,
@@ -119,6 +120,10 @@ async function cleanExpiredActivationTokens(
     const rows = await clearExpiredActivationTokens(db);
     if (rows > 0) {
       log.info({ rows }, "cleanup: cleared expired bounce-notice tokens");
+    }
+    const senders = await clearExpiredFirstMailSenders(db);
+    if (senders > 0) {
+      log.info({ rows: senders }, "cleanup: cleared expired first-mail senders");
     }
   } catch (err: unknown) {
     log.error({ err }, "cleanup: bounce-notice token cleanup failed");

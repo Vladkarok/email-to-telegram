@@ -1,5 +1,5 @@
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { and, eq, sql } from "drizzle-orm";
+import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { hostedOnboardingAttempts, type HostedOnboardingAttempt } from "../schema.js";
 import type * as schema from "../schema.js";
 
@@ -53,6 +53,27 @@ export async function reserveHostedOnboardingAttemptInTransaction(
 
 export function hostedOnboardingWindowStart(date = new Date()): string {
   return date.toISOString().slice(0, 10);
+}
+
+/** One bucket's attempts per window after `afterWindow`, oldest first. */
+export async function listHostedRateLimitWindows(
+  db: Db,
+  input: { bucketType: string; bucketKey: string; afterWindow: string },
+): Promise<Array<{ windowStart: string; attempts: number }>> {
+  return db
+    .select({
+      windowStart: hostedOnboardingAttempts.windowStart,
+      attempts: hostedOnboardingAttempts.attempts,
+    })
+    .from(hostedOnboardingAttempts)
+    .where(
+      and(
+        eq(hostedOnboardingAttempts.bucketType, input.bucketType),
+        eq(hostedOnboardingAttempts.bucketKey, input.bucketKey),
+        gt(hostedOnboardingAttempts.windowStart, input.afterWindow),
+      ),
+    )
+    .orderBy(asc(hostedOnboardingAttempts.windowStart));
 }
 
 export async function reserveHostedRateLimitBucketsInTransaction(

@@ -56,10 +56,12 @@ import {
   type ActivationRevalidationRow,
 } from "../db/repos/aliasActivation.js";
 import { authenticateSender, type SenderAuthResult } from "../email/authenticateSender.js";
+import { isPublicMailboxDomain } from "../email/firstMail.js";
 import { parseAllowValue } from "../telegram/allowValue.js";
 import {
   CB_ACTIVATION_ALLOW,
   CB_ACTIVATION_RULES,
+  CB_FIRST_MAIL_OPEN,
   CB_REJECTION_NOTICES_MUTE,
 } from "../telegram/callbacks.js";
 import { DEFAULT_LOCALE, getMessages, normalizeLocale, type Messages } from "../i18n/index.js";
@@ -130,11 +132,12 @@ export function usableFromDomain(value: string | null | undefined): string | nul
 
 /**
  * The domain the one-tap button may add: only on an authenticated pass of
- * exactly that header From domain, the evaluator's own bar.
+ * exactly that header From domain, the evaluator's own bar, and never a public
+ * mailbox provider's, which would let all its users in.
  */
 export function oneTapDomainFor(auth: SenderAuthResult, headerFromDomain: string): string | null {
   const domain = usableFromDomain(headerFromDomain);
-  if (!domain || auth.status !== "pass") return null;
+  if (!domain || isPublicMailboxDomain(domain) || auth.status !== "pass") return null;
   if (usableFromDomain(auth.headerFromDomain) !== domain) return null;
   return auth.authenticatedDomains.some((d) => d.trim().toLowerCase() === domain) ? domain : null;
 }
@@ -172,6 +175,19 @@ export function isStillEligible(
   );
 }
 
+/**
+ * Without a domain to allow in one tap, the sender may still be let in by
+ * sending again: when the alias has no rules, or the sender is at a public
+ * mailbox provider, whose exact address the first-mail offer names.
+ */
+function addFirstMailButton(
+  keyboard: InlineKeyboard,
+  messages: Messages,
+  aliasId: string,
+): InlineKeyboard {
+  return keyboard.text(messages.firstMail.acceptButton, CB_FIRST_MAIL_OPEN.build(aliasId)).row();
+}
+
 export interface ActivationNoticeMessage {
   text: string;
   keyboard: InlineKeyboard;
@@ -202,6 +218,11 @@ export function buildActivationNotice(
         CB_ACTIVATION_ALLOW.build(input.aliasId, input.oneTap.token),
       )
       .row();
+  } else if (
+    input.stage === "preflight" ||
+    (input.fromDomain !== null && isPublicMailboxDomain(input.fromDomain))
+  ) {
+    addFirstMailButton(keyboard, messages, input.aliasId);
   }
   keyboard.text(messages.aliasMenu.allowRulesButton, CB_ACTIVATION_RULES.build(input.aliasId));
   return { text, keyboard };
@@ -233,6 +254,8 @@ export function buildRejectionNotice(
         CB_ACTIVATION_ALLOW.build(input.aliasId, input.oneTap.token),
       )
       .row();
+  } else if (input.fromDomain !== null && isPublicMailboxDomain(input.fromDomain)) {
+    addFirstMailButton(keyboard, messages, input.aliasId);
   }
   keyboard
     .text(messages.aliasMenu.allowRulesButton, CB_ACTIVATION_RULES.build(input.aliasId))

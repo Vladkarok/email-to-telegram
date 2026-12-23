@@ -153,6 +153,14 @@ async function inboundDomains(): Promise<schema.InboundDomain[]> {
   return pgdb.db.select().from(schema.inboundDomains);
 }
 
+/** The free plan's weekly limit is below the daily one, which other plans still reach. */
+async function usePersonalPlan(): Promise<void> {
+  await pgdb.db
+    .update(schema.users)
+    .set({ planCode: "personal", subscriptionStatus: "active" })
+    .where(eq(schema.users.id, OWNER));
+}
+
 /** Today's hosted alias-creation attempts of OWNER (0 when no bucket row). */
 async function creationAttempts(): Promise<number> {
   const rows = await pgdb.db
@@ -397,7 +405,75 @@ describe.skipIf(!hasTestDatabase)("alias creation on Postgres", () => {
       expect(await inboundDomains()).toEqual([]);
     });
 
+    describe("a free account's weekly limit", () => {
+      const day = (daysAgo: number) =>
+        new Date(Date.now() - daysAgo * 86_400_000).toISOString().slice(0, 10);
+
+      async function createdOn(daysAgo: number, attempts: number): Promise<void> {
+        await pgdb.db.insert(schema.hostedOnboardingAttempts).values({
+          bucketType: "alias_create_telegram_user",
+          bucketKey: OWNER.toString(),
+          windowStart: day(daysAgo),
+          attempts,
+        });
+      }
+
+      it("counts deleted aliases and names the day the next one is possible", async () => {
+        for (let i = 0; i < 5; i++) {
+          const result = await create({ requestedName: `box${i}` }, HOSTED);
+          if (result.kind !== "created") throw new Error(`unexpected ${result.kind}`);
+          await softDeleteAliasWithCas(pgdb.db, {
+            aliasId: result.alias.id,
+            expectedVersion: result.alias.routingVersion,
+          });
+        }
+        expect(await create({ requestedName: "box5" }, HOSTED)).toEqual({
+          kind: "weekly_limit",
+          limit: 5,
+          nextAt: new Date(`${day(-7)}T00:00:00.000Z`),
+        });
+        expect(await creationAttempts()).toBe(5);
+      });
+
+      it("frees up once enough old days leave the week", async () => {
+        await createdOn(7, 10);
+        await createdOn(6, 2);
+        await createdOn(3, 2);
+        expect(await create({ requestedName: "a1" }, HOSTED)).toMatchObject({ kind: "created" });
+        expect(await create({ requestedName: "a2" }, HOSTED)).toMatchObject({
+          kind: "weekly_limit",
+          nextAt: new Date(`${day(-1)}T00:00:00.000Z`),
+        });
+      });
+
+      it("names the day when several old days have to leave first", async () => {
+        await createdOn(5, 1);
+        await createdOn(4, 10);
+        expect(await create({ requestedName: "a1" }, HOSTED)).toMatchObject({
+          kind: "weekly_limit",
+          nextAt: new Date(`${day(-3)}T00:00:00.000Z`),
+        });
+      });
+
+      it("grows with a raised free alias limit", async () => {
+        applyPlanLimitOverrides({ free: { aliases: 8 } });
+        await createdOn(1, 7);
+        expect(await create({ requestedName: "a1" }, HOSTED)).toMatchObject({ kind: "created" });
+        expect(await create({ requestedName: "a2" }, HOSTED)).toMatchObject({
+          kind: "weekly_limit",
+          limit: 8,
+        });
+      });
+
+      it("does not apply to another plan", async () => {
+        await usePersonalPlan();
+        await createdOn(1, 10);
+        expect(await create({ requestedName: "a1" }, HOSTED)).toMatchObject({ kind: "created" });
+      });
+    });
+
     it("the creation rate limit rolls back the domain it provisioned", async () => {
+      await usePersonalPlan();
       await pgdb.db.transaction(async (tx) => {
         for (let i = 0; i < 10; i++) await reserveHostedAliasCreateAttempt(tx, OWNER);
       });

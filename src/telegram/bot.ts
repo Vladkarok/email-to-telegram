@@ -87,6 +87,8 @@ import {
   CB_CANCEL_ADD_RULE,
   CB_QUICK_ALLOW,
   CB_QUICK_ALLOW_RULES,
+  CB_FIRST_MAIL_ALLOW,
+  CB_FIRST_MAIL_OPEN,
   CB_SENDER_INTENT,
   CB_SENDER_INTENT_BACK,
   CB_ACTIVATION_ALLOW,
@@ -157,6 +159,7 @@ import { aliasResolutionError, resolveManageableAlias } from "./aliasResolver.js
 import { parseAllowValue } from "./allowValue.js";
 import { getLogger } from "../utils/logger.js";
 import { activationAllowCallback, activationRulesCallback } from "../activation/allowButton.js";
+import { firstMailAllowCallback, firstMailOpenCallback } from "../activation/firstMail.js";
 import { RateLimiter } from "../utils/rateLimit.js";
 import { InlineKeyboard } from "grammy";
 import { hasActiveHostedUser } from "../billing/limits.js";
@@ -782,7 +785,13 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     recordSenderIntent(intent, "picked");
   });
 
-  // sb:{aliasId} — back from a sender-intent prompt to the question
+  // sf:{aliasId} — wait for the first mail
+  bot.callbackQuery(CB_FIRST_MAIL_OPEN.pattern, firstMailOpenCallback);
+
+  // fm:{deliveryLogId} — allow the sender of the first mail
+  bot.callbackQuery(CB_FIRST_MAIL_ALLOW.pattern, firstMailAllowCallback);
+
+  // sb:{aliasId} — the question, from the alias-created message or back from a prompt
   bot.callbackQuery(CB_SENDER_INTENT_BACK.pattern, async (ctx) => {
     const aliasId = ctx.match[1];
     if (!(await assertAliasAccess(ctx, aliasId))) return;

@@ -3,6 +3,7 @@
  * order the checks run, which decides the reason reported; the routes turn
  * the verdict into HTTP and metrics.
  */
+import { isFirstMailWindowOpen } from "../../db/repos/aliasActivation.js";
 import { checkPreflightAllowRules } from "../../db/repos/allowRules.js";
 import type { InboundLimitCode } from "../../billing/limits.js";
 import type { EmailAddress } from "../../db/schema.js";
@@ -21,7 +22,7 @@ export interface PlanLimitRejection {
 export type PreflightVerdict =
   | AliasRefusal
   | ({ kind: "plan_limit" } & PlanLimitRejection)
-  /** The alias has no allow rules at all. */
+  /** The alias has no allow rules at all and waits for no first mail. */
   | { kind: "no_allow_rules"; alias: EmailAddress }
   | { kind: "hourly_cap"; alias: EmailAddress }
   | { kind: "accepted"; alias: EmailAddress };
@@ -46,9 +47,14 @@ export async function admitPreflight(
   }
 
   // Preflight has no raw MIME, so it cannot verify DKIM/DMARC. It only
-  // rejects aliases with no allow rules; final sender authorization happens
-  // in the raw pipeline.
-  if (!(await checkPreflightAllowRules(db, alias.id))) return { kind: "no_allow_rules", alias };
+  // rejects aliases with no allow rules that are not waiting for a first mail;
+  // final sender authorization happens in the raw pipeline.
+  if (
+    !(await checkPreflightAllowRules(db, alias.id)) &&
+    !(await isFirstMailWindowOpen(db, alias.id))
+  ) {
+    return { kind: "no_allow_rules", alias };
+  }
 
   // Unlocked: the queue repeats the test under its locks.
   if (await isOverHourlyCap(db, alias.id, plan)) return { kind: "hourly_cap", alias };

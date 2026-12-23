@@ -8,6 +8,7 @@
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type * as schema from "../db/schema.js";
 import type { EmailAddress } from "../db/schema.js";
+import { closeFirstMailWindow } from "../db/repos/aliasActivation.js";
 import {
   findAliasById,
   updateAliasBodyDedup,
@@ -74,6 +75,8 @@ export async function resumeAlias(db: Db, aliasId: string): Promise<AliasResumeR
   if (!alias || alias.status === "deleted") return { kind: "not_found" };
   if (alias.status === "active") return { kind: "already_active" };
   const ruleCount = (await countAllowRulesByAliasIds(db, [aliasId])).get(aliasId) ?? 0;
+  // A wait for a first mail from before the pause must not go on unseen.
+  await closeFirstMailWindow(db, aliasId);
   if (!(await updateAliasStatus(db, aliasId, "active"))) return { kind: "not_found" };
   return { kind: "resumed", hasAllowRules: ruleCount > 0 };
 }

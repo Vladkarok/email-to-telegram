@@ -38,6 +38,8 @@ You may not use the hosted service for:
   mass notifications
 - receiving, storing, forwarding, or redistributing unlawful, abusive, or
   non-consensual content
+- creating throwaway aliases to sign up for the same third-party service
+  repeatedly, for example to collect free trials
 - evading sender/domain blocks, rate limits, shared-domain controls, or abuse
   monitoring
 - high-volume attachment hosting, file sharing, hotlinking, or CDN-like traffic

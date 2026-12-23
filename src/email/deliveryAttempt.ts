@@ -51,6 +51,7 @@ import {
   type DeliverySendOutcome,
 } from "../db/repos/deliveryLogs.js";
 import { markAliasFirstDelivered } from "../db/repos/aliasActivation.js";
+import { offerFirstMailSender } from "../activation/firstMail.js";
 import type { DeliveryLog } from "../db/schema.js";
 import { refundAcceptedEmail } from "../billing/usageRefund.js";
 import {
@@ -375,6 +376,13 @@ export async function runDeliveryAttempt(
   }
 
   recordDeliveryLatency(path, deliveryLog.receivedAt, firstMessageAcceptedAt);
+  await offerFirstMailSender(db, api, {
+    log,
+    deliveryLogId: deliveryLog.id,
+    route,
+    replyToMessageId: result.telegramMessageId,
+    privacyMode: input.privacyMode,
+  });
   return "delivered";
 }
 

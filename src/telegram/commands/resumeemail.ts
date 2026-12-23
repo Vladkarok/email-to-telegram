@@ -4,7 +4,7 @@ import { resumeAlias } from "../../aliases/settings.js";
 import { aliasResolutionError, resolveManageableAlias } from "../aliasResolver.js";
 import { escapeHtml } from "../../utils/html.js";
 import { getMessages, resolveLocale } from "../../i18n/index.js";
-import { buildSenderIntentKeyboard } from "../senderIntent.js";
+import { buildNewAliasKeyboard } from "../senderIntent.js";
 
 export async function resumeemailHandler(ctx: CommandContext<Context>): Promise<void> {
   if (!ctx.from) return;
@@ -49,7 +49,7 @@ export async function resumeemailHandler(ctx: CommandContext<Context>): Promise<
   if (!resumed.hasAllowRules) {
     await ctx.reply(messages.aliasActions.resumedNoRules(address), {
       parse_mode: "HTML",
-      reply_markup: buildSenderIntentKeyboard(alias.id, locale),
+      reply_markup: buildNewAliasKeyboard(alias.id, locale),
     });
     return;
   }

@@ -22,7 +22,8 @@ export type QueueRejectionReason =
   | "message_unparseable"
   | "message_parse_timeout"
   | "duplicate"
-  | "rate_limited";
+  | "rate_limited"
+  | "first_mail_deferred";
 
 export interface RejectionPolicy {
   /**
@@ -89,6 +90,10 @@ export const REJECTION_POLICY: RejectionPolicyTable = {
   // Over the hourly cap at queue time the mail is acknowledged and kept, so
   // raw recovery queues it once the sliding hour frees a slot.
   rate_limited: { rawStatus: 202, deleteLive: false, deleteInRecovery: false, quota: false },
+  // Over the hourly cap, a mail that no rule allows and that only the wait for
+  // a first mail would let in: that wait may be over by the time a slot is
+  // free, so it must not be acknowledged. The sending server tries again.
+  first_mail_deferred: { rawStatus: 503, deleteLive: true, deleteInRecovery: true, quota: false },
 };
 
 /** A reason the table does not know (or none) keeps the mail for recovery. */
