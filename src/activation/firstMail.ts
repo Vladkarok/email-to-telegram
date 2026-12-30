@@ -31,7 +31,8 @@ import { parseAllowValue, type ParsedAllowValue } from "../telegram/allowValue.j
 import { CB_ADD_RULE, CB_ALIAS_DETAIL, CB_FIRST_MAIL_ALLOW } from "../telegram/callbacks.js";
 import { replyForAllowRuleLimitFailure } from "../telegram/commands/allow.js";
 import { assertAliasAccess, assertHostedAliasReady } from "../telegram/middleware/authorization.js";
-import { buildNewAliasKeyboard, deliveryChatName } from "../telegram/senderIntent.js";
+import { buildWaitingAliasKeyboard } from "../telegram/aliasDemo.js";
+import { deliveryChatName } from "../telegram/senderIntent.js";
 import { clearPendingOnMessage, promptEnded } from "../telegram/session.js";
 import { escapeHtml } from "../utils/html.js";
 
@@ -65,7 +66,7 @@ export async function firstMailOpenCallback(ctx: CallbackQueryContext<Context>):
       messages.firstMail.waiting(escapeHtml(alias.fullAddress), FIRST_MAIL_WINDOW_MINUTES, where),
       {
         parse_mode: "HTML",
-        reply_markup: buildNewAliasKeyboard(aliasId, locale, { waiting: true }),
+        reply_markup: buildWaitingAliasKeyboard(ctx, alias, locale),
       },
     )
     // A second tap leaves the text as it is, which Telegram reports as an error.

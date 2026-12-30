@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Bot, Context, GrammyError, InlineKeyboard } from "grammy";
 import { createMockCtx } from "../../helpers/mockContext.js";
@@ -151,8 +152,9 @@ vi.mock("../../../src/db/repos/allowRules.js", () => ({
   countAllowRulesByAliasIds: (...args: unknown[]): unknown =>
     mockCountAllowRulesByAliasIds(...args),
 }));
+const mockWarn = vi.fn();
 vi.mock("../../../src/utils/logger.js", () => ({
-  getLogger: () => ({ error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() }),
+  getLogger: () => ({ error: vi.fn(), warn: mockWarn, info: vi.fn(), debug: vi.fn() }),
 }));
 const mockAuthMiddleware = vi.fn(async (_ctx: unknown, next: () => Promise<void>) => next());
 vi.mock("../../../src/telegram/middleware/auth.js", () => ({
@@ -203,7 +205,12 @@ const mockEditReplyMarkup = vi
 function buildCallbackUpdate(
   data: string,
   chat: { id: number; type: "private" | "group" | "supergroup" } = { id: 123, type: "private" },
-  message: { message_id?: number; message_thread_id?: number; is_topic_message?: boolean } = {},
+  message: {
+    date?: number;
+    message_id?: number;
+    message_thread_id?: number;
+    is_topic_message?: boolean;
+  } = {},
   fromId = 123,
 ) {
   return {
@@ -1761,6 +1768,130 @@ describe("pending text flow", () => {
 
       expect(mockUpdateAliasLabel).toHaveBeenCalledWith(expect.anything(), ALIAS, null);
       expect(mockAnswerCallbackQuery).toHaveBeenCalledWith(en.label.clearedToast);
+    });
+  });
+
+  describe("alias demo", () => {
+    const en = getMessages("en");
+    const group = { id: -200, type: "supergroup" } as const;
+    const topic = { date: 1, is_topic_message: true, message_thread_id: 17 };
+    const alias = {
+      id: "",
+      fullAddress: "alerts@demo.example",
+      createdBy: 123n,
+      chatId: -200n,
+      status: "active",
+      routingVersion: 3,
+      messageThreadId: 17n,
+      renderMode: "html",
+    };
+    beforeEach(() => {
+      alias.id = randomUUID();
+      mockFindAliasById.mockResolvedValue(alias);
+    });
+    function update(message = topic, from = 123) {
+      return buildCallbackUpdate(`demo:${alias.id}:3`, group, message, from);
+    }
+    async function count(result: "sent" | "failed") {
+      const metric = await metricsRegistry.getSingleMetricAsString(
+        "email_to_telegram_alias_demo_total",
+      );
+      return Number(
+        metric
+          .split("\n")
+          .find((line) => line.includes(`result="${result}"`))
+          ?.split(" ")
+          .pop(),
+      );
+    }
+
+    it("shows one example on a double tap and leaves the current prompt alone", async () => {
+      const bot = createInitializedBot();
+      const before = await count("sent");
+      await bot.handleUpdate(update() as never);
+      await bot.handleUpdate(update() as never);
+      expect(mockCanManageChat).toHaveBeenCalledWith(expect.anything(), 123, -200n, {
+        fresh: true,
+      });
+      expect(mockReply).toHaveBeenCalledTimes(1);
+      expect(mockReply).toHaveBeenCalledWith(
+        expect.stringContaining(en.aliasDemo.subject),
+        expect.objectContaining({ parse_mode: "HTML" }),
+      );
+      expect(mockAnswerCallbackQuery).toHaveBeenLastCalledWith({
+        text: en.common.tooManyRequests,
+        show_alert: true,
+      });
+      expect(await count("sent")).toBe(before + 1);
+      expect(mockEditMessageText).not.toHaveBeenCalled();
+      expect(mockClearPendingOnMessage).not.toHaveBeenCalled();
+      expect(mockClearPending).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      "other admin",
+      "different topic",
+      "inaccessible",
+      "moved",
+      "paused",
+      "revoked",
+    ] as const)("rejects %s without sending", async (reason) => {
+      const message = { ...topic };
+      if (reason === "different topic") message.message_thread_id++;
+      if (reason === "inaccessible") message.date = 0;
+      if (reason === "moved")
+        mockFindAliasById
+          .mockResolvedValueOnce(alias)
+          .mockResolvedValueOnce({ ...alias, routingVersion: 4 });
+      if (reason === "paused") mockFindAliasById.mockResolvedValue({ ...alias, status: "paused" });
+      if (reason === "revoked") mockCanManageChat.mockResolvedValue(false);
+      const bot = createInitializedBot();
+      await bot.handleUpdate(update(message, reason === "other admin" ? 456 : 123) as never);
+      expect(mockReply).not.toHaveBeenCalled();
+      expect(mockAnswerCallbackQuery).toHaveBeenCalledWith(
+        expect.objectContaining({ show_alert: true }),
+      );
+    });
+
+    it("uses the current privacy setting even if it changed during authorization", async () => {
+      mockFindAliasById
+        .mockResolvedValueOnce(alias)
+        .mockResolvedValueOnce({ ...alias, privacyModeEnabled: true });
+      await createInitializedBot().handleUpdate(update() as never);
+      const [text, opts] = mockReply.mock.calls[0];
+      expect(text).toBe(`<code>${alias.fullAddress}</code>\n\n${en.aliasDemo.privacy}`);
+      expect(opts?.parse_mode).toBe("HTML");
+      expect(opts?.reply_markup).toMatchObject({
+        inline_keyboard: [[{ copy_text: { text: alias.fullAddress } }]],
+      });
+    });
+
+    it("reports an unconfirmed send once and leaves the payload out of the warning", async () => {
+      const before = await count("failed");
+      mockReply.mockRejectedValueOnce(new Error(alias.fullAddress));
+      await createInitializedBot().handleUpdate(update() as never);
+      expect(mockReply).toHaveBeenCalledTimes(1);
+      expect(mockAnswerCallbackQuery).toHaveBeenCalledWith({
+        text: en.aliasDemo.failed,
+        show_alert: true,
+      });
+      expect(mockWarn).toHaveBeenCalledWith(
+        { aliasId: alias.id, code: null, errorClass: "other" },
+        "alias.demo_failed",
+      );
+      expect(await count("failed")).toBe(before + 1);
+    });
+
+    it("a late callback answer cannot turn a sent example into a failed send", async () => {
+      const sent = await count("sent");
+      const failed = await count("failed");
+      mockAnswerCallbackQuery.mockRejectedValueOnce(new Error("offline"));
+      await expect(createInitializedBot().handleUpdate(update() as never)).rejects.toThrow(
+        "offline",
+      );
+      expect(await count("sent")).toBe(sent + 1);
+      expect(await count("failed")).toBe(failed);
+      expect(mockReply).toHaveBeenCalledTimes(1);
     });
   });
 

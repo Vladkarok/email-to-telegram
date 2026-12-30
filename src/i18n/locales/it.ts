@@ -171,6 +171,16 @@ ${safetyNotes}
     invalidAllowFormat:
       "❌ Formato non valido. Usa un dominio (es. <code>github.com</code>) o un'email (es. <code>user@example.com</code>).",
   },
+  aliasDemo: {
+    copy: "📋 Copia indirizzo",
+    show: "📨 Vedi esempio",
+    subject: "Esempio · La tua prima email",
+    body: "Ecco come appare un’email inoltrata su Telegram. Questo esempio non verifica la consegna e non conta come prima email.",
+    privacy:
+      "🔒 Esempio · La modalità privacy è attiva. Per ogni email riceverai una breve notifica con un link monouso. Questo esempio non verifica la consegna.",
+    unavailable: "Questo esempio non è più disponibile.",
+    failed: "Non ho potuto confermare l’invio dell’esempio. Riprova tra poco.",
+  },
   firstMail: {
     acceptButton: "📨 Accetta la prima email",
     nameSenderButton: "✍️ Inserisci un mittente",

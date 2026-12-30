@@ -2,7 +2,7 @@ import type { Context, NextFunction } from "grammy";
 import { getConfig } from "../../config.js";
 import { getDb } from "../../db/client.js";
 import { upsertChat } from "../../db/repos/chats.js";
-import { upsertUser } from "../../db/repos/users.js";
+import { findUserById, upsertUser } from "../../db/repos/users.js";
 import {
   HOSTED_ONBOARDING_RATE_LIMIT_MESSAGE,
   HostedOnboardingRateLimitError,
@@ -10,6 +10,7 @@ import {
 } from "../../abuse/hostedOnboarding.js";
 import { RateLimiter } from "../../utils/rateLimit.js";
 import { getMessages, localeFromTelegram } from "../../i18n/index.js";
+import { CB_ALIAS_DEMO } from "../callbacks.js";
 import { isPassiveGroupUpdate } from "../groupInteraction.js";
 
 // 30 commands per minute per user; sweep idle keys every 60 s to prevent memory growth
@@ -33,6 +34,18 @@ export async function authMiddleware(ctx: Context, next: NextFunction): Promise<
   }
 
   const db = getDb();
+  // Group members can see the creator's example button. A tap must never
+  // create an account or consume a signup slot, including after erasure.
+  if (ctx.callbackQuery?.data && CB_ALIAS_DEMO.pattern.test(ctx.callbackQuery.data)) {
+    const user = await findUserById(db, BigInt(ctx.from.id));
+    if (!user || (!hosted && !user.isAllowed)) {
+      const messages = getMessages(localeFromTelegram(ctx.from.language_code) ?? "en");
+      await ctx.answerCallbackQuery({ text: messages.common.accessDenied, show_alert: true });
+      return;
+    }
+    await next();
+    return;
+  }
   const userData = {
     id: BigInt(ctx.from.id),
     username: ctx.from.username ?? null,

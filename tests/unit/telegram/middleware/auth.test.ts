@@ -16,10 +16,11 @@ vi.mock("../../../../src/db/repos/chats.js", () => ({
   upsertChat: (...args: unknown[]): unknown => mockUpsertChat(...args),
 }));
 
+const mockFindUserById = vi.fn().mockResolvedValue(null);
 const mockUpsertUser = vi.fn();
 vi.mock("../../../../src/db/repos/users.js", () => ({
   upsertUser: (...args: unknown[]): unknown => mockUpsertUser(...args),
-  findUserById: vi.fn().mockResolvedValue(null),
+  findUserById: (...args: unknown[]): unknown => mockFindUserById(...args),
 }));
 
 const mockEnsurePersonalOrganizationForUserWithOnboardingLimit = vi.fn();
@@ -91,6 +92,29 @@ describe("authMiddleware", () => {
       updatedAt: new Date(),
     });
   });
+
+  it.each([
+    ["hosted", null, false],
+    ["hosted", BLOCKED_USER, true],
+    ["self-hosted", BLOCKED_USER, false],
+    ["self-hosted", ALLOWED_USER, true],
+  ] as const)(
+    "checks existing accounts for demo taps without provisioning (%s, case %#)",
+    async (mode, user, allowed) => {
+      mockGetConfig.mockReturnValue({ appMode: mode });
+      mockFindUserById.mockResolvedValueOnce(user);
+      const ctx = createMockCtx();
+      Object.assign(ctx, {
+        callbackQuery: { data: "demo:550e8400-e29b-41d4-a716-446655440000:0" },
+      });
+      await authMiddleware(ctx, next);
+      expect(next).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      expect(ctx.answerCallbackQuery).toHaveBeenCalledTimes(allowed ? 0 : 1);
+      expect(mockEnsurePersonalOrganizationForUserWithOnboardingLimit).not.toHaveBeenCalled();
+      expect(mockUpsertUser).not.toHaveBeenCalled();
+      expect(mockUpsertChat).not.toHaveBeenCalled();
+    },
+  );
 
   it("calls next() when user is allowed", async () => {
     mockUpsertUser.mockResolvedValue(ALLOWED_USER);
