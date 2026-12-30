@@ -1,0 +1,1 @@
+ALTER TABLE "delivery_logs" ADD COLUMN "photo_retry_stage" smallint DEFAULT 0 NOT NULL;

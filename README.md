@@ -311,6 +311,22 @@ Verify:
 - attachment links work
 - `/healthz` still returns `200`
 
+The bot spaces photo uploads per chat, across all topics. An album goes as
+one request for up to ten photos. Each photo adds about one second before
+the next upload in a private chat, or three seconds in a group. A busy chat
+can receive the rest of its photos on a later worker run.
+
+After a Telegram rate limit (429), the bot honors `retry_after` and retries
+once inline if the wait fits its 20-second budget. The worker retries held
+photos after at least 5, 10 and 20 minutes, with a little random delay.
+It checks every five minutes, so delivery can take longer. Waiting for
+another album in the same chat does not use up a retry.
+
+After repeated refusals the bot sends download links for the remaining
+photos. It also uses links for uncertain uploads, such as timeouts, to
+avoid posting the same photo twice. The last hour of the 24-hour delivery
+window is reserved for links, subject to Telegram's limits and file retention.
+
 ### Alias settings
 
 Each alias has three delivery-format settings:

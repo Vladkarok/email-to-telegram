@@ -393,8 +393,9 @@ async function expireOwedPhotos(
 ): Promise<void> {
   const cutoff = new Date(now - 24 * 60 * 60 * 1000);
   try {
-    for (const { id, pendingPhotoIds } of await findLogsWithDuePhotos(db, cutoff)) {
-      if (!(await claimDuePhotos(db, id, cutoff, null))) continue;
+    for (const due of await findLogsWithDuePhotos(db, cutoff)) {
+      if (!(await claimDuePhotos(db, due, cutoff, null))) continue;
+      const { id, pendingPhotoIds } = due;
       recordAttachmentsLost("retry", id, pendingPhotoIds.length, false);
       log.warn(
         { deliveryLogId: id, missingPhotos: pendingPhotoIds.length },

@@ -18,6 +18,21 @@ that has been running in production.
 
 ## [Unreleased]
 
+## [1.24.0] — 2026-12-31
+
+### Changed
+
+- The bot spaces photo uploads by chat and album size. A burst in one chat
+  can wait while the bot sends photos to another.
+- After Telegram rate-limits an upload, the bot retries refused or unsent
+  photos after at least 5, 10 and 20 minutes, respecting longer waits from
+  Telegram. It sends download links for the photos still missing after
+  those retries. An upload that timed out gets a link to avoid duplicates.
+
+Migrations `0017` and `0018` add two columns to `delivery_logs` to keep track
+of eligible photos and the next retry across restarts. No configuration
+changes are required.
+
 ## [1.23.0] — 2026-12-30
 
 You can now copy a new address and preview an email in Telegram. No migrations
@@ -1253,7 +1268,8 @@ Planned scope for the first public-tagged release:
 - Hosted-service draft policies (acceptable use, pricing direction,
   privacy and data requests) under `docs/hosted/`.
 
-[Unreleased]: https://github.com/Vladkarok/email-to-telegram/compare/v1.23.0...HEAD
+[Unreleased]: https://github.com/Vladkarok/email-to-telegram/compare/v1.24.0...HEAD
+[1.24.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.23.0...v1.24.0
 [1.23.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.22.1...v1.23.0
 [1.22.1]: https://github.com/Vladkarok/email-to-telegram/compare/v1.22.0...v1.22.1
 [1.22.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.21.0...v1.22.0

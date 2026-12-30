@@ -165,7 +165,7 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
     resetMetricsForTests();
     timeline.length = 0;
     mockSendTelegramMessage.mockResolvedValue({ ok: true, telegramMessageId: 42 });
-    mockSendTelegramPhotos.mockResolvedValue({ ok: true, failedPhotos: [] });
+    mockSendTelegramPhotos.mockResolvedValue({ ok: true, retryPhotoIds: [], failedPhotos: [] });
     alias = await seedOwnerAndAlias(t.db, { owner: OWNER, chatId: OLD_CHAT });
     await t.db.insert(schema.chats).values({ id: OLD_CHAT, title: "Group", type: "group" });
     log = await seedDeliveryLog(t.db, alias, { receivedAt: RECEIVED_AT });
@@ -460,6 +460,7 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
     const photo = await seedPhoto("cat");
     mockSendTelegramPhotos.mockResolvedValue({
       ok: false,
+      retryPhotoIds: [],
       failedPhotos: [],
       failure: MIGRATED.failure,
     });
@@ -485,6 +486,7 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
     const photo = await seedPhoto("cat");
     mockSendTelegramPhotos.mockResolvedValue({
       ok: false,
+      retryPhotoIds: [],
       failedPhotos: [photoItem(photo)],
       failure: RETRYABLE.failure,
     });
@@ -519,6 +521,7 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
     const inputs = photoInputs([sent, failed]);
     mockSendTelegramPhotos.mockResolvedValue({
       ok: false,
+      retryPhotoIds: [],
       failedPhotos: [photoItem(failed)],
       failure: RETRYABLE.failure,
     });
@@ -577,7 +580,7 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
       let during: unknown;
       mockSendTelegramPhotos.mockImplementation(async () => {
         during = await owedPhotos();
-        return { ok: true, failedPhotos: [] };
+        return { ok: true, retryPhotoIds: [], failedPhotos: [] };
       });
       await attempt(photoInputs([photo]));
       expect(during).toEqual({ ids: [photo.id], minutes: 10 });
@@ -597,6 +600,7 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
       const [sent, held] = [await seedPhoto("a"), await seedPhoto("b")];
       mockSendTelegramPhotos.mockResolvedValue({
         ok: false,
+        retryPhotoIds: [],
         failedPhotos: [photoItem(held)],
         failure: RETRYABLE.failure,
       });
@@ -619,6 +623,7 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
       const photos = [await seedPhoto("a"), await seedPhoto("b")];
       mockSendTelegramPhotos.mockResolvedValue({
         ok: false,
+        retryPhotoIds: [],
         failedPhotos: photos.map(photoItem),
         failure: RETRYABLE.failure,
       });
@@ -633,6 +638,56 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
       // The text arrived, so the mail itself is not a lost delivery.
       expect(await metricValue("email_to_telegram_deliveries_lost_total")).toBe(0);
     });
+
+    it.each(["text", "photo", "link"])(
+      "protects a due album when a regular retry hits a flood on %s",
+      async (phase) => {
+        const queued = await seedDeliveryLog(t.db, alias, {
+          finalStatus: "delivered",
+          photosDueAt: new Date(),
+          pendingPhotoIds: [alias.id],
+          retryPhotoIds: [alias.id],
+        });
+        await t.db.insert(schema.deliveryAttempts).values({
+          deliveryLogId: queued.id,
+          attemptNo: 1,
+          targetChatId: OLD_CHAT,
+          status: "succeeded",
+        });
+        const photo = photoItem(await seedPhoto("new"));
+        const flood = { ...RETRYABLE.failure, code: 429, retryAfter: 600, transient: true };
+        const refuse = (_api: unknown, _opts: unknown, budget: unknown) => {
+          (budget as WaitBudget).noteFailure(flood);
+          return Promise.resolve({ ok: false, failure: flood });
+        };
+        if (phase === "photo") {
+          mockSendTelegramPhotos.mockImplementationOnce((_api, _opts, budget) => {
+            (budget as WaitBudget).noteFailure(flood);
+            return Promise.resolve({
+              ok: false,
+              failedPhotos: [photo],
+              retryPhotoIds: [photo.id],
+              blocked: true,
+              failure: flood,
+            });
+          });
+        } else {
+          if (phase === "link") {
+            mockSendTelegramPhotos.mockResolvedValueOnce({
+              ok: false,
+              failedPhotos: [photo],
+              retryPhotoIds: [],
+            });
+            mockSendTelegramMessage.mockResolvedValueOnce({ ok: true, telegramMessageId: 42 });
+          }
+          mockSendTelegramMessage.mockImplementationOnce(refuse);
+        }
+        await attempt({ path: "retry", photos: [photo] });
+        const row = await readDeliveryLog(t.db, queued.id);
+        expect(row.photosDueAt!.getTime() - Date.now()).toBeGreaterThan(590000);
+        expect(row.retryPhotoIds).toEqual([alias.id]);
+      },
+    );
 
     it("sends no links after a flood limit the attempt cannot wait out", async () => {
       const sender = await vi.importActual<typeof import("../../src/telegram/sender.js")>(
@@ -669,6 +724,7 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
       expect(await t.db.select().from(schema.attachmentLinks)).toHaveLength(0);
       expect(await lost("initial")).toBe(0);
       expect((await owedPhotos()).ids).toHaveLength(11);
+      expect((await readDeliveryLog(t.db, log.id)).retryPhotoIds).toEqual(photos.map((p) => p.id));
       expect(logger.warn).toHaveBeenCalledExactlyOnceWith(
         { deliveryLogId: log.id, missingPhotos: 11 },
         ATTEMPT_EVENTS.initial.photosBlocked,
@@ -689,6 +745,7 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
       await attempt(photoInputs([photo]));
       mockSendTelegramPhotos.mockResolvedValue({
         ok: false,
+        retryPhotoIds: [],
         failedPhotos: [photoItem(photo)],
         failure: RETRYABLE.failure,
       });
@@ -700,6 +757,7 @@ describe.skipIf(!hasTestDatabase)("delivery attempt on real Postgres", () => {
       const photo = await seedPhoto("cat");
       mockSendTelegramPhotos.mockResolvedValue({
         ok: false,
+        retryPhotoIds: [],
         failedPhotos: [photoItem(photo)],
         failure: MIGRATED.failure,
       });

@@ -62,9 +62,12 @@ export const deliveryLogs = pgTable(
       .notNull()
       .default(sql`0`),
     // Photos (attachment ids) of a delivered log that have not reached the
-    // chat yet, and when the retry worker may send them as download links.
-    // Both NULL once nothing is owed. See email/latePhotos.ts.
+    // chat yet, and when the retry worker may send them.
     pendingPhotoIds: uuid("pending_photo_ids").array(),
+    // Subset safe for the next upload pass. Consumed on claim,
+    // so old rows and interrupted attempts fall back to links.
+    retryPhotoIds: uuid("retry_photo_ids").array(),
+    photoRetryStage: smallint("photo_retry_stage").notNull().default(0),
     photosDueAt: timestamp("photos_due_at", { withTimezone: true }),
     // For a mail that "Accept the first mail" let in: the allow rule its sender
     // needs, offered under the mail (activation/firstMail.ts). NULL for any

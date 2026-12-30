@@ -6,7 +6,7 @@
  *   left `failed`, and one retry-worker run delivers it as attempt 2. The
  *   mail is charged once, at acceptance.
  * - Flood wait on the photos: the text stays delivered, and the retry worker
- *   replies with a download link later.
+ *   retries refused photos with increasing delays before falling back to links.
  * - Bot kicked (403): permanent at once, no retry, and the charge refunded.
  * - Dead route (deleted topic, or a kick the probe confirms): the alias is
  *   paused, its owner gets one DM, and further mail is rejected. Any other
@@ -16,7 +16,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { hasTestDatabase } from "../helpers/pgTestDb.js";
-import { markBotHealthy } from "./entrypoints.js";
+import { markBotHealthy, setApi } from "./entrypoints.js";
 import {
   ALIAS_ADDRESS,
   ALIAS_CHAT,
@@ -124,17 +124,72 @@ describe.skipIf(!hasTestDatabase)(
       expect(await h.attempts(logId)).toHaveLength(2);
     });
 
-    it("sends a photo a long flood limit held back as a link once it is due", async () => {
-      await h.seedAlias();
-      h.telegram.failNext(
-        "sendPhoto",
-        {
-          error_code: 429,
-          description: "Too Many Requests: retry after 60",
-          parameters: { retry_after: 60 },
-        },
-        { chatId: ALIAS_CHAT },
+    const longFlood = {
+      error_code: 429,
+      description: "Too Many Requests: retry after 60",
+      parameters: { retry_after: 60 },
+    };
+
+    async function photosDue(logId: string): Promise<void> {
+      // Simulate a later tick after a restart. Backdating SQL alone does
+      // not advance the monotonic flood clock of the original process.
+      setApi(h.telegram.newClient());
+      // Postgres now() can be a fraction of a millisecond ahead of JS Date.now().
+      await h.query(
+        "update delivery_logs set photos_due_at = now() - interval '1 second' where id = $1",
+        [logId],
       );
+      await h.runRetryWorker();
+    }
+
+    it.each([1, 2, 3])("retries %i held photos once, replying to the original text", async (n) => {
+      await h.seedAlias();
+      const method = n === 1 ? "sendPhoto" : "sendMediaGroup";
+      h.telegram.failNext(method, longFlood, { chatId: ALIAS_CHAT });
+      const photos = Array.from({ length: n }, (_, i) => ({
+        filename: `photo-${i}.png`,
+        contentType: "image/png",
+        content: PNG_BYTES,
+      }));
+      const logId = await acceptMail("Photo flood", photos);
+      await retryWhenDue();
+      expect(h.telegram.callsTo(method, ALIAS_CHAT)).toHaveLength(1);
+      await photosDue(logId);
+      await h.runRetryWorker();
+      const sends = h.telegram.callsToChat(ALIAS_CHAT);
+      expect(sends.map((call) => call.method)).toEqual(["sendMessage", method, method]);
+      expect(sends[2].files).toEqual(sends[1].files);
+      expect(sends[2].files.map((f) => f.filename)).toEqual(photos.map((p) => p.filename));
+      expect(sends[2].payload["reply_parameters"]).toEqual({
+        message_id: sends[0].messageId,
+        allow_sending_without_reply: true,
+      });
+      expect(await h.query("select id from attachment_links")).toHaveLength(0);
+      expect(
+        await h.query("select id from delivery_logs where pending_photo_ids is not null"),
+      ).toHaveLength(0);
+      expect(await h.attempts(logId)).toHaveLength(1);
+      expect((await h.usage()).delivered).toBe(1);
+    });
+
+    it("defers a second short 429 even if the remaining immediate budget could cover it", async () => {
+      await h.seedAlias();
+      h.telegram.failNext("sendPhoto", TELEGRAM_ERRORS.floodWait, { chatId: ALIAS_CHAT, times: 2 });
+      const logId = await acceptMail("Short flood", [
+        { filename: "test.png", contentType: "image/png", content: PNG_BYTES },
+      ]);
+      expect(h.telegram.callsTo("sendPhoto", ALIAS_CHAT)).toHaveLength(2);
+      expect(await h.query("select id from attachment_links")).toHaveLength(0);
+      markBotHealthy();
+      await photosDue(logId);
+      expect(h.telegram.callsTo("sendPhoto", ALIAS_CHAT)).toHaveLength(3);
+      expect(h.telegram.callsTo("sendMessage", ALIAS_CHAT)).toHaveLength(1);
+    });
+
+    it("persists 5/10/20 minute backoff across restarts and links only after exhaustion", async () => {
+      await h.seedAlias();
+      h.telegram.failNext("sendPhoto", longFlood, { chatId: ALIAS_CHAT });
+      h.telegram.failNext("sendPhoto", TELEGRAM_ERRORS.floodWait, { chatId: ALIAS_CHAT, times: 3 });
 
       const logId = await acceptMail("Photo flood", [
         { filename: "cat.png", contentType: "image/png", content: PNG_BYTES },
@@ -147,13 +202,24 @@ describe.skipIf(!hasTestDatabase)(
       await retryWhenDue();
       expect(h.telegram.callsToChat(ALIAS_CHAT)).toHaveLength(2);
 
-      await h.query("update delivery_logs set photos_due_at = now() where id = $1", [logId]);
-      await h.runRetryWorker();
+      for (const [stage, minutes] of [5, 10, 20].entries()) {
+        const [row] = await h.query<{ stage: number; seconds: number }>(
+          "select photo_retry_stage as stage, extract(epoch from (photos_due_at - now()))::int as seconds from delivery_logs where id = $1",
+          [logId],
+        );
+        expect(row.stage).toBe(stage);
+        expect(row.seconds).toBeGreaterThanOrEqual(minutes * 60 - 3);
+        expect(row.seconds).toBeLessThanOrEqual(minutes * 60 + 15);
+        await photosDue(logId);
+        expect(h.telegram.callsTo("sendPhoto", ALIAS_CHAT)).toHaveLength(stage + 2);
+        expect(await h.query("select id from attachment_links")).toHaveLength(0);
+      }
+      await photosDue(logId);
       await h.runRetryWorker();
 
       const sends = h.telegram.callsTo("sendMessage", ALIAS_CHAT);
       expect(sends).toHaveLength(2);
-      expect(h.telegram.callsTo("sendPhoto", ALIAS_CHAT)).toHaveLength(1);
+      expect(h.telegram.callsTo("sendPhoto", ALIAS_CHAT)).toHaveLength(4);
       expect(sends[1].payload["reply_parameters"]).toMatchObject({ message_id: textId });
       const url = /https?:\S+\/dl\/\S+/.exec(String(sends[1].payload["text"]))?.[0];
       const download = await h.download(url ?? "");

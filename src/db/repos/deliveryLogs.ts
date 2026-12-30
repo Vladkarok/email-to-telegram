@@ -21,6 +21,7 @@ import {
 import {
   deliveryAttempts,
   deliveryLogs,
+  emailAddresses,
   type DeliveryLog,
   type NewDeliveryLog,
 } from "../schema.js";
@@ -158,13 +159,20 @@ export async function findDeliveryLogByRawEmailPath(
   return log ?? null;
 }
 
-/** Photos the text's chat still lacks, and when they may be sent as links. */
+/** Photos the text's chat still lacks, and when they may be sent. */
 export interface PendingPhotos {
   ids: string[];
   dueAt: Date;
+  retryPhotoIds?: string[];
+  photoRetryStage?: number;
 }
 
-const NO_PENDING_PHOTOS = { pendingPhotoIds: null, photosDueAt: null } as const;
+const NO_PENDING_PHOTOS = {
+  pendingPhotoIds: null,
+  photosDueAt: null,
+  retryPhotoIds: null,
+  photoRetryStage: 0,
+} as const;
 
 /**
  * Records the outcome of a send, inside the transaction that inserts its
@@ -183,7 +191,12 @@ export async function settleDeliveryLogAfterSend(
     .set({
       finalStatus: outcome,
       ...(pendingPhotos
-        ? { pendingPhotoIds: pendingPhotos.ids, photosDueAt: pendingPhotos.dueAt }
+        ? {
+            pendingPhotoIds: pendingPhotos.ids,
+            photosDueAt: pendingPhotos.dueAt,
+            retryPhotoIds: null,
+            photoRetryStage: 0,
+          }
         : NO_PENDING_PHOTOS),
     })
     .where(eq(deliveryLogs.id, id));
@@ -199,15 +212,27 @@ export async function setPendingPhotos(
     .update(deliveryLogs)
     .set(
       pendingPhotos
-        ? { pendingPhotoIds: pendingPhotos.ids, photosDueAt: pendingPhotos.dueAt }
+        ? {
+            pendingPhotoIds: pendingPhotos.ids,
+            photosDueAt: pendingPhotos.dueAt,
+            retryPhotoIds: pendingPhotos.retryPhotoIds?.length ? pendingPhotos.retryPhotoIds : null,
+            photoRetryStage: pendingPhotos.retryPhotoIds?.length
+              ? (pendingPhotos.photoRetryStage ?? 0)
+              : 0,
+          }
         : NO_PENDING_PHOTOS,
     )
     .where(eq(deliveryLogs.id, id));
   return (result.rowCount ?? 0) > 0;
 }
 
-export type LogWithDuePhotos = Pick<DeliveryLog, "id" | "emailAddressId"> & {
+export type LogWithDuePhotos = Pick<
+  DeliveryLog,
+  "id" | "emailAddressId" | "receivedAt" | "photoRetryStage"
+> & {
   pendingPhotoIds: string[];
+  retryPhotoIds: string[] | null;
+  chatHint: bigint;
 };
 
 /** Delivered logs whose photos are due, the longest waiting first. */
@@ -217,8 +242,13 @@ export async function findLogsWithDuePhotos(db: Db, now: Date): Promise<LogWithD
       id: deliveryLogs.id,
       emailAddressId: deliveryLogs.emailAddressId,
       pendingPhotoIds: deliveryLogs.pendingPhotoIds,
+      retryPhotoIds: deliveryLogs.retryPhotoIds,
+      photoRetryStage: deliveryLogs.photoRetryStage,
+      receivedAt: deliveryLogs.receivedAt,
+      chatHint: emailAddresses.chatId,
     })
     .from(deliveryLogs)
+    .innerJoin(emailAddresses, eq(emailAddresses.id, deliveryLogs.emailAddressId))
     .where(
       and(
         eq(deliveryLogs.finalStatus, "delivered" satisfies FinalDeliveryStatus),
@@ -229,27 +259,77 @@ export async function findLogsWithDuePhotos(db: Db, now: Date): Promise<LogWithD
   return rows.map((row) => ({ ...row, pendingPhotoIds: row.pendingPhotoIds ?? [] }));
 }
 
+// A stale scan must not replay an already consumed batch.
+function stillDue(log: LogWithDuePhotos, now: Date) {
+  return and(
+    eq(deliveryLogs.id, log.id),
+    eq(deliveryLogs.pendingPhotoIds, log.pendingPhotoIds),
+    eq(deliveryLogs.photoRetryStage, log.photoRetryStage),
+    log.retryPhotoIds === null
+      ? isNull(deliveryLogs.retryPhotoIds)
+      : eq(deliveryLogs.retryPhotoIds, log.retryPhotoIds),
+    eq(deliveryLogs.finalStatus, "delivered" satisfies FinalDeliveryStatus),
+    lte(deliveryLogs.photosDueAt, now),
+  );
+}
+
+/**
+ * A chat's flood wait can span several worker runs. Include pending albums
+ * due after this scan, keep their upload eligibility and never advance a
+ * later due time or extend a mail beyond its lifetime.
+ */
+export async function postponeChatPhotos(
+  db: Db,
+  chatId: bigint,
+  until: Date,
+  lifetimeMs: number,
+): Promise<void> {
+  const cutoff = sql`(
+    SELECT ${deliveryAttempts.createdAt} + ${lifetimeMs} * interval '1 millisecond'
+    FROM ${deliveryAttempts}
+    WHERE ${deliveryAttempts.deliveryLogId} = ${deliveryLogs.id}
+      AND ${deliveryAttempts.status} = 'succeeded'
+    ORDER BY ${deliveryAttempts.attemptNo} DESC LIMIT 1
+  )`;
+  await db
+    .update(deliveryLogs)
+    .set({
+      photosDueAt: sql`greatest(${deliveryLogs.photosDueAt}, least(${until.toISOString()}::timestamptz, ${cutoff}))`,
+    })
+    .where(
+      and(
+        eq(deliveryLogs.finalStatus, "delivered"),
+        lt(deliveryLogs.photosDueAt, until),
+        inArray(
+          deliveryLogs.emailAddressId,
+          db
+            .select({ id: emailAddresses.id })
+            .from(emailAddresses)
+            .where(eq(emailAddresses.chatId, chatId)),
+        ),
+      ),
+    );
+}
+
 /**
  * Takes a log's due photos by moving their due time to `nextDueAt`; null drops
  * them for good. False when they are no longer due: sent, taken or rescheduled
- * since the selection.
+ * since the selection. Consume upload eligibility before any Telegram I/O.
  */
 export async function claimDuePhotos(
   db: Db,
-  id: string,
+  log: LogWithDuePhotos,
   now: Date,
   nextDueAt: Date | null,
 ): Promise<boolean> {
   const result = await db
     .update(deliveryLogs)
-    .set(nextDueAt ? { photosDueAt: nextDueAt } : NO_PENDING_PHOTOS)
-    .where(
-      and(
-        eq(deliveryLogs.id, id),
-        eq(deliveryLogs.finalStatus, "delivered" satisfies FinalDeliveryStatus),
-        lte(deliveryLogs.photosDueAt, now),
-      ),
-    );
+    .set(
+      nextDueAt
+        ? { photosDueAt: nextDueAt, retryPhotoIds: null, photoRetryStage: 0 }
+        : NO_PENDING_PHOTOS,
+    )
+    .where(stillDue(log, now));
   return (result.rowCount ?? 0) > 0;
 }
 

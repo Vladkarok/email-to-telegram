@@ -25,7 +25,12 @@ import {
 } from "./renderer.js";
 import type { ParsedEmail } from "./types.js";
 import type { DeliveryRoute } from "./deliveryRoute.js";
-import { PHOTO_PHASE_MAX_MS, sendPhotoLinks, settleOwedPhotos } from "./latePhotos.js";
+import {
+  holdQueuedPhotos,
+  PHOTO_PHASE_MAX_MS,
+  sendPhotoLinks,
+  settleOwedPhotos,
+} from "./latePhotos.js";
 import { handleDeadRoute } from "./deadRoute.js";
 import { createPrivacyViewUrl } from "./privacy.js";
 import {
@@ -43,6 +48,7 @@ import {
   type TelegramSendFailure,
 } from "../telegram/errorClassifier.js";
 import { RETRY_TEXT_WAIT_BUDGET_MS, WaitBudget } from "../telegram/waitBudget.js";
+import { photoFloodLeftMs, photoWaitMs } from "../telegram/photoPacing.js";
 import { repairChatMigration } from "../telegram/chatMigration.js";
 import { insertDeliveryAttempt } from "../db/repos/deliveryAttempts.js";
 import {
@@ -124,7 +130,7 @@ export interface DeliveryAttemptInput {
   message: Omit<SendOptions, "chatId" | "threadId">;
   /** Privacy mode sends no photos (and so no fallback links). */
   privacyMode: boolean;
-  /** Sent as photos replying to the text, in this order; a failed one gets a download link. */
+  /** Sent as photos replying to the text, in this order. */
   photos: DeliveryPhoto[];
   publicBaseUrl: string;
   attachmentTtlHours: number;
@@ -154,9 +160,8 @@ export async function runDeliveryAttempt(
 ): Promise<DeliveryAttemptResult> {
   const { log, deliveryLog, route, path } = input;
   const events = ATTEMPT_EVENTS[path];
-  // One budget for the waits of every send below, except a retry's text. A
-  // photo put off past it only arrives as a link, so those may wait. A flood
-  // limit holds for every send, whichever budget it came up under.
+  // One budget for every send below, except a retry's text. A flood limit
+  // holds for every send, whichever budget it came up under.
   const waitBudget = new WaitBudget();
   const textWaitBudget =
     path === "retry" ? new WaitBudget(RETRY_TEXT_WAIT_BUDGET_MS, waitBudget) : waitBudget;
@@ -236,6 +241,7 @@ export async function runDeliveryAttempt(
   };
 
   if (!result.ok) {
+    await holdQueuedPhotos(db, route.chatId, waitBudget, log);
     if (status === "permanently_failed") {
       // The status write above succeeded (it throws otherwise).
       recordDeliveryLost(path);
@@ -310,6 +316,8 @@ export async function runDeliveryAttempt(
   if (owesPhotos) {
     // Photos the chat has neither as a photo nor as a link so far.
     let missingPhotos = input.photos;
+    let retryPhotoIds: string[] | undefined;
+    let pacedForMs: number | undefined;
     let failure: TelegramSendFailure | undefined;
     try {
       const photoResult = await sendTelegramPhotos(
@@ -327,9 +335,11 @@ export async function runDeliveryAttempt(
       const photoMigrateTo = photoResult.failure?.migrateToChatId ?? null;
       if (photoMigrateTo != null) {
         return await abortAttemptForMigration(photoMigrateTo);
-      } else if (photoResult.blocked) {
-        // A message with links would be refused as well: the retry worker
-        // sends it once the flood limit is over.
+      } else if (photoResult.retryPhotoIds?.length || photoResult.blocked) {
+        // A final 429 can fit the remaining wait budget after the immediate
+        // retry. Still give those photos their delayed pass before links.
+        retryPhotoIds = photoResult.retryPhotoIds;
+        if (photoResult.paced) pacedForMs = photoWaitMs(api, route.chatId);
         log.warn(
           { deliveryLogId: deliveryLog.id, missingPhotos: missingPhotos.length },
           events.photosBlocked,
@@ -364,12 +374,16 @@ export async function runDeliveryAttempt(
     } catch (err: unknown) {
       log.error({ err, deliveryLogId: deliveryLog.id }, events.secondaryFailed);
     }
+    await holdQueuedPhotos(db, route.chatId, waitBudget, log);
     await settleOwedPhotos(db, {
       path,
       log,
       deliveryLogId: deliveryLog.id,
       textSentAt: firstMessageAcceptedAt,
       missingIds: missingPhotos.map((photo) => photo.id),
+      retryPhotoIds,
+      pacedForMs,
+      blockedUntil: Date.now() + photoFloodLeftMs(api, route.chatId),
       failure,
       waitBudget,
     });

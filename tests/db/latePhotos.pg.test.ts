@@ -6,6 +6,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "grammy";
 import { eq } from "drizzle-orm";
+import { claimDuePhotos, findLogsWithDuePhotos } from "../../src/db/repos/deliveryLogs.js";
+import { tryStartPhotos, notePhotoFlood } from "../../src/telegram/photoPacing.js";
 import { markBotHealthy } from "../../src/telegram/health.js";
 import * as schema from "../../src/db/schema.js";
 import { createPgTestDatabase, hasTestDatabase, type PgTestDatabase } from "../helpers/pgTestDb.js";
@@ -14,7 +16,12 @@ import {
   seedDeliveryLog,
   seedOwnerAndAlias,
 } from "../helpers/deliveryFixtures.js";
-import type { SendOptions, SendResult } from "../../src/telegram/sender.js";
+import type {
+  SendOptions,
+  SendResult,
+  SendPhotosOptions,
+  SendPhotosResult,
+} from "../../src/telegram/sender.js";
 import type { WaitBudget } from "../../src/telegram/waitBudget.js";
 import type { TelegramSendFailure } from "../../src/telegram/errorClassifier.js";
 import { runCleanup } from "../../src/storage/cleanup.js";
@@ -26,9 +33,11 @@ import {
 
 type Send = (api: unknown, opts: SendOptions, waitBudget: WaitBudget) => Promise<SendResult>;
 const mockSend = vi.fn<Send>();
+const mockPhotos =
+  vi.fn<(api: Api, opts: SendPhotosOptions, budget: WaitBudget) => Promise<SendPhotosResult>>();
 vi.mock("../../src/telegram/sender.js", () => ({
   sendTelegramMessage: (...args: Parameters<Send>) => mockSend(...args),
-  sendTelegramPhotos: () => Promise.reject(new Error("photos are not sent twice")),
+  sendTelegramPhotos: (...args: Parameters<typeof mockPhotos>) => mockPhotos(...args),
 }));
 
 const { runRetryWorker } = await import("../../src/email/retry.js");
@@ -69,6 +78,7 @@ describe.skipIf(!hasTestDatabase)("late photos on real Postgres", () => {
     vi.clearAllMocks();
     mockSend.mockReset();
     mockSend.mockResolvedValue({ ok: true, telegramMessageId: 50 });
+    mockPhotos.mockReset().mockResolvedValue({ ok: true, failedPhotos: [], retryPhotoIds: [] });
     resetAttachmentHealthForTests();
     alias = await seedOwnerAndAlias(t.db, { owner: OWNER, chatId: CHAT });
   });
@@ -77,19 +87,23 @@ describe.skipIf(!hasTestDatabase)("late photos on real Postgres", () => {
   async function seedMail({
     names = ["a.png", "b.png"],
     owed = names,
+    retry = [],
+    target = alias,
     dueInMs = -1000,
     textAgeMs = 5 * MINUTE_MS,
   }: {
     names?: string[];
     owed?: string[];
+    retry?: string[];
+    target?: schema.EmailAddress;
     dueInMs?: number;
     textAgeMs?: number;
   } = {}): Promise<string> {
-    const log = await seedDeliveryLog(t.db, alias, { finalStatus: "delivered" });
+    const log = await seedDeliveryLog(t.db, target, { finalStatus: "delivered" });
     await t.db.insert(schema.deliveryAttempts).values({
       deliveryLogId: log.id,
       attemptNo: 1,
-      targetChatId: CHAT,
+      targetChatId: target.chatId,
       telegramMessageId: 42n,
       status: "succeeded",
       createdAt: new Date(Date.now() - textAgeMs),
@@ -113,13 +127,16 @@ describe.skipIf(!hasTestDatabase)("late photos on real Postgres", () => {
           .filter((row) => owed.includes(row.originalFilename ?? ""))
           .map((row) => row.id),
         photosDueAt: new Date(Date.now() + dueInMs),
+        retryPhotoIds: retry.length
+          ? rows.filter((row) => retry.includes(row.originalFilename ?? "")).map((row) => row.id)
+          : null,
       })
       .where(eq(schema.deliveryLogs.id, log.id));
     return log.id;
   }
 
-  const run = (shouldStop?: () => boolean): Promise<void> =>
-    runRetryWorker(t.db, {} as Api, {
+  const run = (shouldStop?: () => boolean, api = {} as Api): Promise<void> =>
+    runRetryWorker(t.db, api, {
       settings: {
         publicBaseUrl: "https://mail.example.com",
         attachmentDir: "/data/att",
@@ -135,6 +152,10 @@ describe.skipIf(!hasTestDatabase)("late photos on real Postgres", () => {
     const { pendingPhotoIds, photosDueAt } = await readDeliveryLog(t.db, id);
     if (!photosDueAt) {
       expect(pendingPhotoIds).toBeNull();
+      expect(await readDeliveryLog(t.db, id)).toMatchObject({
+        retryPhotoIds: null,
+        photoRetryStage: 0,
+      });
       return null;
     }
     return {
@@ -153,6 +174,7 @@ describe.skipIf(!hasTestDatabase)("late photos on real Postgres", () => {
     await run();
 
     expect(mockSend).toHaveBeenCalledOnce();
+    expect(mockPhotos).not.toHaveBeenCalled();
     const opts = mockSend.mock.calls[0]?.[1];
     expect(opts).toMatchObject({ chatId: CHAT, threadId: null, replyToMessageId: 42 });
     expect(opts?.text).toContain("b.png: https://mail.example.com/dl/");
@@ -163,11 +185,210 @@ describe.skipIf(!hasTestDatabase)("late photos on real Postgres", () => {
   });
 
   it("follows a moved alias, without replying into the old chat", async () => {
-    await seedMail();
+    await seedMail({ retry: ["a.png"] });
     await t.db.update(schema.emailAddresses).set({ chatId: -9n });
     await run();
+    expect(mockPhotos).not.toHaveBeenCalled();
     expect(mockSend.mock.calls[0]?.[1]).toMatchObject({ chatId: -9n });
     expect(mockSend.mock.calls[0]?.[1].replyToMessageId).toBeUndefined();
+  });
+
+  it("never uploads photos after moving to another topic of the same chat", async () => {
+    await seedMail({ retry: ["a.png"] });
+    await t.db.update(schema.emailAddresses).set({ messageThreadId: 123n });
+    await run();
+    expect(mockPhotos).not.toHaveBeenCalled();
+    expect(mockSend.mock.calls[0][1]).toMatchObject({ chatId: CHAT, threadId: 123n });
+    expect(mockSend.mock.calls[0][1].replyToMessageId).toBeUndefined();
+  });
+
+  it("only retries known refusals and links only the ambiguous or still failed photos", async () => {
+    const id = await seedMail({ names: ["a.png", "b.png", "c.png"], retry: ["b.png", "c.png"] });
+    mockPhotos.mockImplementationOnce(async (_api, opts) => {
+      expect((await readDeliveryLog(t.db, id)).retryPhotoIds).toBeNull();
+      return {
+        ok: false,
+        failedPhotos: [opts.photos[1]],
+        retryPhotoIds: [],
+        failure: failed({ code: 400, transient: false }).failure,
+      };
+    });
+    await run();
+    expect(mockPhotos.mock.calls[0][1].photos.map((p) => p.filename)).toEqual(["b.png", "c.png"]);
+    const text = mockSend.mock.calls[0][1].text;
+    expect(text).toContain("a.png:");
+    expect(text).toContain("c.png:");
+    expect(text).not.toContain("b.png:");
+    expect(await owed(id)).toBeNull();
+    expect(lost()).toBe(0);
+  });
+
+  it("consumes the upload claim even across a crash and a stale scan", async () => {
+    const id = await seedMail({ retry: ["a.png", "b.png"] });
+    const [snapshot] = await findLogsWithDuePhotos(t.db, new Date());
+    const now = new Date();
+    expect(await claimDuePhotos(t.db, snapshot, now, new Date(now.getTime() + 60000))).toBe(true);
+    await t.db.update(schema.deliveryLogs).set({ photosDueAt: now });
+    expect(await claimDuePhotos(t.db, snapshot, now, new Date(now.getTime() + 60000))).toBe(false);
+    await run();
+    expect(mockPhotos).not.toHaveBeenCalled();
+    expect(mockSend).toHaveBeenCalledOnce();
+    expect(await owed(id)).toBeNull();
+  });
+
+  it("keeps the next album for a flooded chat and continues with another chat", async () => {
+    const retry = ["a.png", "b.png"];
+    const first = await seedMail({ retry, dueInMs: -8000 });
+    const next = await seedMail({ retry, dueInMs: -4000 });
+    const later = await seedMail({ retry, dueInMs: 30000 });
+    const expires = await seedMail({
+      retry,
+      dueInMs: 30000,
+      textAgeMs: 24 * HOUR_MS - 3 * MINUTE_MS,
+    });
+    const alreadyLater = await seedMail({ retry, dueInMs: 20 * MINUTE_MS });
+    const [other] = await t.db
+      .insert(schema.emailAddresses)
+      .values({
+        chatId: -999n,
+        createdBy: OWNER,
+        localPart: "other",
+        fullAddress: "other@mail.example.com",
+      })
+      .returning();
+    await seedMail({ retry, target: other });
+    const refusal = failed({ code: 429, retryAfter: 600 }).failure!;
+    mockPhotos.mockImplementationOnce((_api, opts, budget) => {
+      budget.noteFailure(refusal);
+      return Promise.resolve({
+        ok: false,
+        failedPhotos: opts.photos,
+        retryPhotoIds: opts.photos.map((p) => p.id),
+        failure: refusal,
+      });
+    });
+    await run();
+    expect(mockPhotos.mock.calls.map((call) => call[1].chatId)).toEqual([CHAT, other.chatId]);
+    expect(await owed(first)).toEqual({ count: 2, inMinutes: 10 });
+    expect(await owed(later)).toEqual({ count: 2, inMinutes: 10 });
+    expect((await readDeliveryLog(t.db, later)).retryPhotoIds).toHaveLength(2);
+    expect(await owed(expires)).toEqual({ count: 2, inMinutes: 3 });
+    expect(await owed(alreadyLater)).toEqual({ count: 2, inMinutes: 20 });
+    expect((await readDeliveryLog(t.db, first)).retryPhotoIds).toHaveLength(2);
+    expect((await readDeliveryLog(t.db, first)).photoRetryStage).toBe(1);
+    expect((await readDeliveryLog(t.db, next)).retryPhotoIds).toHaveLength(2);
+    expect(mockSend).not.toHaveBeenCalled();
+    await run();
+    expect(mockPhotos).toHaveBeenCalledTimes(2);
+    expect(await owed(next)).toEqual({ count: 2, inMinutes: 10 });
+    await t.db
+      .update(schema.deliveryLogs)
+      .set({ photosDueAt: new Date() })
+      .where(eq(schema.deliveryLogs.id, next));
+    await run();
+    expect(mockPhotos).toHaveBeenCalledTimes(3);
+    expect(await owed(next)).toBeNull();
+  });
+
+  it("rejects a stale claim even when the same ids return at the next stage", async () => {
+    const id = await seedMail({ retry: ["a.png", "b.png"] });
+    const [snapshot] = await findLogsWithDuePhotos(t.db, new Date());
+    const refusal = failed({ code: 429, retryAfter: 1800 }).failure!;
+    mockPhotos.mockImplementationOnce((_api, opts, budget) => {
+      budget.noteFailure(refusal);
+      return Promise.resolve({
+        ok: false,
+        failedPhotos: opts.photos,
+        retryPhotoIds: opts.photos.map((p) => p.id),
+        failure: refusal,
+      });
+    });
+    await run();
+    expect(await owed(id)).toEqual({ count: 2, inMinutes: 30 });
+    await t.db.update(schema.deliveryLogs).set({ photosDueAt: new Date() });
+    expect(await claimDuePhotos(t.db, snapshot, new Date(), null)).toBe(false);
+    await run();
+    expect(mockPhotos).toHaveBeenCalledTimes(2);
+    expect(await owed(id)).toBeNull();
+  });
+
+  it("keeps a paced tail at the final stage without linking or resending the successful chunk", async () => {
+    const names = Array.from({ length: 11 }, (_, i) => i + ".png");
+    const id = await seedMail({ names, retry: names });
+    await t.db.update(schema.deliveryLogs).set({ photoRetryStage: 2 });
+    mockPhotos.mockImplementationOnce((_api, opts) =>
+      Promise.resolve({
+        ok: false,
+        paced: true,
+        failedPhotos: opts.photos.slice(10),
+        retryPhotoIds: [opts.photos[10].id],
+      }),
+    );
+    await run();
+    expect(mockSend).not.toHaveBeenCalled();
+    const row = await readDeliveryLog(t.db, id);
+    expect(row.photoRetryStage).toBe(2);
+    expect(row.retryPhotoIds).toEqual(row.pendingPhotoIds);
+    expect(row.retryPhotoIds).toHaveLength(1);
+    await run();
+    expect(mockPhotos.mock.calls[1][1].photos.map((p) => p.filename)).toEqual(["10.png"]);
+    expect(await owed(id)).toBeNull();
+  });
+
+  it("serves a ready chat before a cooling one and stops without claiming the latter", async () => {
+    const api = {} as Api;
+    const id = await seedMail({ retry: ["a.png"], dueInMs: -5000 });
+    const [other] = await t.db
+      .insert(schema.emailAddresses)
+      .values({
+        chatId: -888n,
+        createdBy: OWNER,
+        localPart: "ready",
+        fullAddress: "ready@mail.example.com",
+      })
+      .returning();
+    await seedMail({ retry: ["a.png"], target: other });
+    tryStartPhotos(api, CHAT, 10);
+    await run(() => mockPhotos.mock.calls.length > 0, api);
+    expect(mockPhotos.mock.calls.map((c) => c[1].chatId)).toEqual([other.chatId]);
+    expect((await readDeliveryLog(t.db, id)).retryPhotoIds).toHaveLength(1);
+  });
+
+  it("preserves a concurrent longer flood when rearming an identical album", async () => {
+    const api = {} as Api;
+    const id = await seedMail({ retry: ["a.png", "b.png"] });
+    mockPhotos.mockImplementationOnce((_api, opts, budget) => {
+      const refusal = failed({ code: 429, retryAfter: 1 }).failure!;
+      budget.noteFailure(refusal);
+      notePhotoFlood(api, CHAT, failed({ code: 429, retryAfter: 2700 }).failure!);
+      return Promise.resolve({
+        ok: false,
+        failedPhotos: opts.photos,
+        retryPhotoIds: opts.photos.map((p) => p.id),
+        failure: refusal,
+      });
+    });
+    await run(undefined, api);
+    expect(await owed(id)).toEqual({ count: 2, inMinutes: 45 });
+    expect((await readDeliveryLog(t.db, id)).photoRetryStage).toBe(1);
+  });
+
+  it("reserves the last hour for links even with a busy photo queue, but respects floods", async () => {
+    const api = {} as Api;
+    const id = await seedMail({ retry: ["a.png"], textAgeMs: 23.5 * HOUR_MS });
+    await t.db
+      .update(schema.deliveryLogs)
+      .set({ receivedAt: new Date(Date.now() - 23.5 * HOUR_MS) });
+    tryStartPhotos(api, CHAT, 10);
+    notePhotoFlood(api, CHAT, failed({ code: 429, retryAfter: 300 }).failure!);
+    await run(undefined, api);
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(await owed(id)).toEqual({ count: 2, inMinutes: 5 });
+    await t.db.update(schema.deliveryLogs).set({ photosDueAt: new Date() });
+    await run();
+    expect(mockSend).toHaveBeenCalledOnce();
+    expect(mockPhotos).not.toHaveBeenCalled();
+    expect(await owed(id)).toBeNull();
   });
 
   it("leaves photos that are not due, or whose delivery is still running", async () => {
@@ -251,10 +472,11 @@ describe.skipIf(!hasTestDatabase)("late photos on real Postgres", () => {
     ["the alias is paused", {}, { status: "paused" }, 0],
     ["privacy mode was switched on", {}, { privacyModeEnabled: true }, 0],
   ])("gives up when %s", async (_name, mail, aliasValues, countedForOperator) => {
-    const id = await seedMail(mail);
+    const id = await seedMail({ ...mail, retry: ["a.png", "b.png"] });
     await t.db.update(schema.emailAddresses).set({ status: "active", ...aliasValues });
     await run();
     expect(mockSend).not.toHaveBeenCalled();
+    expect(mockPhotos).not.toHaveBeenCalled();
     expect(await owed(id)).toBeNull();
     expect(lost()).toBe(1);
     expect(lost(true)).toBe(countedForOperator);
@@ -341,6 +563,32 @@ describe.skipIf(!hasTestDatabase)("late photos on real Postgres", () => {
     expect(mockSend).toHaveBeenCalledOnce();
     expect(await owed(next)).toEqual({ inMinutes: 0, count: 2 });
   });
+
+  it.each([null, 503])(
+    "stops on an album outage (%s) even when a paced tail defers links",
+    async (code) => {
+      const names = Array.from({ length: 11 }, (_, i) => i + ".png");
+      const id = await seedMail({ names, retry: names, dueInMs: -8000 });
+      const next = await seedMail({ names, retry: names });
+      mockPhotos.mockImplementationOnce((_api, opts) =>
+        Promise.resolve({
+          ok: false,
+          paced: true,
+          failedPhotos: opts.photos,
+          retryPhotoIds: [opts.photos[10].id],
+          failure: failed({ code }).failure,
+        }),
+      );
+      await run();
+      expect(mockPhotos).toHaveBeenCalledOnce();
+      expect(mockSend).not.toHaveBeenCalled();
+      const row = await readDeliveryLog(t.db, id);
+      expect(row.retryPhotoIds).toEqual(row.pendingPhotoIds?.slice(10));
+      expect(row.pendingPhotoIds).toHaveLength(11);
+      expect((await readDeliveryLog(t.db, next)).retryPhotoIds).toHaveLength(11);
+      expect(lost()).toBe(0);
+    },
+  );
 
   it("goes on with the next mail after an unexpected error", async () => {
     const broken = await seedMail({ dueInMs: -5000 });

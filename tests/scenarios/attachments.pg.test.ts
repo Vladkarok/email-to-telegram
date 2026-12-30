@@ -91,7 +91,10 @@ describe.skipIf(!hasTestDatabase)(
       expect(photos[0].files).toEqual([
         { field: "photo", filename: "chart.png", bytes: PNG_BYTES },
       ]);
-      expect(photos[0].payload["reply_parameters"]).toEqual({ message_id: texts[0].messageId });
+      expect(photos[0].payload["reply_parameters"]).toEqual({
+        message_id: texts[0].messageId,
+        allow_sending_without_reply: true,
+      });
       expect(h.telegram.callsToChat(ALIAS_CHAT)).toHaveLength(2);
 
       // Both attachments are stored as rows and as files with the original bytes.

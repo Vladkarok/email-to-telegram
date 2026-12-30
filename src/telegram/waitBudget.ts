@@ -57,15 +57,20 @@ export class WaitBudget {
     if (waitMs > this.remainingMs) return false;
     if (waitMs <= 0) return true;
     this.remainingMs -= waitMs;
-    await new Promise((resolve) => setTimeout(resolve, waitMs));
-    // A timer can fire a fraction of a millisecond early; that rest is not a wait.
-    this.flood.endsAt = 0;
+    // A timer may wake a fraction of a millisecond early. Finish this
+    // wait before the chat gate checks the same monotonic clock again.
+    const until = performance.now() + waitMs;
+    let left = waitMs;
+    do {
+      await new Promise((resolve) => setTimeout(resolve, left));
+      left = Math.ceil(until - performance.now());
+    } while (left > 0);
     return true;
   }
 
   /** In whole milliseconds, as a timer takes them. */
   private floodRemainingMs(): number {
-    return Math.max(0, Math.round(this.flood.endsAt - performance.now()));
+    return Math.max(0, Math.ceil(this.flood.endsAt - performance.now()));
   }
 }
 

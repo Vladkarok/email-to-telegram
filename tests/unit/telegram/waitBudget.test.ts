@@ -47,6 +47,25 @@ describe("WaitBudget", () => {
     expect(await budget.wait(1)).toBe(false);
   });
 
+  it("finishes an early timer before releasing a paced retry, charging the budget once", async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => {
+      const ms = Date.now() - start;
+      return ms === 1000 ? 999.8 : ms;
+    });
+    try {
+      const budget = new WaitBudget(1000);
+      budget.noteFailure(failure(1));
+      const waited = budget.wait(0);
+      await vi.runAllTimersAsync();
+      expect(await waited).toBe(true);
+      expect(Date.now() - start).toBe(1001);
+      expect(await budget.wait(1)).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("extends a wait to the flood limit's end and charges the time once", async () => {
     const budget = new WaitBudget(5_000);
     const start = Date.now();
