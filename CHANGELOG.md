@@ -18,6 +18,19 @@ that has been running in production.
 
 ## [Unreleased]
 
+## [1.23.0] — 2026-12-30
+
+You can now copy a new address and preview an email in Telegram. No migrations
+or configuration changes are required.
+
+### Added
+
+- **Copy address** copies the alias from the creation message or the example.
+- **Show example** lets the alias creator preview a sample in the current chat
+  or topic. In privacy mode, the bot explains how private alerts work. The
+  preview does not test mail delivery, use quota, or change the 15-minute
+  window for the first real email.
+
 ## [1.22.1] — 2026-12-23
 
 The hosted bot links to its rules. No migrations or configuration changes.
@@ -1240,7 +1253,12 @@ Planned scope for the first public-tagged release:
 - Hosted-service draft policies (acceptable use, pricing direction,
   privacy and data requests) under `docs/hosted/`.
 
-[Unreleased]: https://github.com/Vladkarok/email-to-telegram/compare/v1.20.0...HEAD
+[Unreleased]: https://github.com/Vladkarok/email-to-telegram/compare/v1.23.0...HEAD
+[1.23.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.22.1...v1.23.0
+[1.22.1]: https://github.com/Vladkarok/email-to-telegram/compare/v1.22.0...v1.22.1
+[1.22.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.21.0...v1.22.0
+[1.21.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.20.1...v1.21.0
+[1.20.1]: https://github.com/Vladkarok/email-to-telegram/compare/v1.20.0...v1.20.1
 [1.20.0]: https://github.com/Vladkarok/email-to-telegram/compare/v1.19.2...v1.20.0
 [1.19.2]: https://github.com/Vladkarok/email-to-telegram/compare/v1.19.1...v1.19.2
 [1.19.1]: https://github.com/Vladkarok/email-to-telegram/compare/v1.19.0...v1.19.1
