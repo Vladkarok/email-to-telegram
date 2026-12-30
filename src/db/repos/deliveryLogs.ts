@@ -164,12 +164,14 @@ export interface PendingPhotos {
   ids: string[];
   dueAt: Date;
   retryPhotoIds?: string[];
+  photoRetryStage?: number;
 }
 
 const NO_PENDING_PHOTOS = {
   pendingPhotoIds: null,
   photosDueAt: null,
   retryPhotoIds: null,
+  photoRetryStage: 0,
 } as const;
 
 /**
@@ -193,6 +195,7 @@ export async function settleDeliveryLogAfterSend(
             pendingPhotoIds: pendingPhotos.ids,
             photosDueAt: pendingPhotos.dueAt,
             retryPhotoIds: null,
+            photoRetryStage: 0,
           }
         : NO_PENDING_PHOTOS),
     })
@@ -213,6 +216,9 @@ export async function setPendingPhotos(
             pendingPhotoIds: pendingPhotos.ids,
             photosDueAt: pendingPhotos.dueAt,
             retryPhotoIds: pendingPhotos.retryPhotoIds?.length ? pendingPhotos.retryPhotoIds : null,
+            photoRetryStage: pendingPhotos.retryPhotoIds?.length
+              ? (pendingPhotos.photoRetryStage ?? 0)
+              : 0,
           }
         : NO_PENDING_PHOTOS,
     )
@@ -220,9 +226,13 @@ export async function setPendingPhotos(
   return (result.rowCount ?? 0) > 0;
 }
 
-export type LogWithDuePhotos = Pick<DeliveryLog, "id" | "emailAddressId"> & {
+export type LogWithDuePhotos = Pick<
+  DeliveryLog,
+  "id" | "emailAddressId" | "receivedAt" | "photoRetryStage"
+> & {
   pendingPhotoIds: string[];
   retryPhotoIds: string[] | null;
+  chatHint: bigint;
 };
 
 /** Delivered logs whose photos are due, the longest waiting first. */
@@ -233,8 +243,12 @@ export async function findLogsWithDuePhotos(db: Db, now: Date): Promise<LogWithD
       emailAddressId: deliveryLogs.emailAddressId,
       pendingPhotoIds: deliveryLogs.pendingPhotoIds,
       retryPhotoIds: deliveryLogs.retryPhotoIds,
+      photoRetryStage: deliveryLogs.photoRetryStage,
+      receivedAt: deliveryLogs.receivedAt,
+      chatHint: emailAddresses.chatId,
     })
     .from(deliveryLogs)
+    .innerJoin(emailAddresses, eq(emailAddresses.id, deliveryLogs.emailAddressId))
     .where(
       and(
         eq(deliveryLogs.finalStatus, "delivered" satisfies FinalDeliveryStatus),
@@ -250,6 +264,7 @@ function stillDue(log: LogWithDuePhotos, now: Date) {
   return and(
     eq(deliveryLogs.id, log.id),
     eq(deliveryLogs.pendingPhotoIds, log.pendingPhotoIds),
+    eq(deliveryLogs.photoRetryStage, log.photoRetryStage),
     log.retryPhotoIds === null
       ? isNull(deliveryLogs.retryPhotoIds)
       : eq(deliveryLogs.retryPhotoIds, log.retryPhotoIds),
@@ -309,7 +324,11 @@ export async function claimDuePhotos(
 ): Promise<boolean> {
   const result = await db
     .update(deliveryLogs)
-    .set(nextDueAt ? { photosDueAt: nextDueAt, retryPhotoIds: null } : NO_PENDING_PHOTOS)
+    .set(
+      nextDueAt
+        ? { photosDueAt: nextDueAt, retryPhotoIds: null, photoRetryStage: 0 }
+        : NO_PENDING_PHOTOS,
+    )
     .where(stillDue(log, now));
   return (result.rowCount ?? 0) > 0;
 }

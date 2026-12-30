@@ -48,6 +48,7 @@ import {
   type TelegramSendFailure,
 } from "../telegram/errorClassifier.js";
 import { RETRY_TEXT_WAIT_BUDGET_MS, WaitBudget } from "../telegram/waitBudget.js";
+import { photoFloodLeftMs, photoWaitMs } from "../telegram/photoPacing.js";
 import { repairChatMigration } from "../telegram/chatMigration.js";
 import { insertDeliveryAttempt } from "../db/repos/deliveryAttempts.js";
 import {
@@ -316,6 +317,7 @@ export async function runDeliveryAttempt(
     // Photos the chat has neither as a photo nor as a link so far.
     let missingPhotos = input.photos;
     let retryPhotoIds: string[] | undefined;
+    let pacedForMs: number | undefined;
     let failure: TelegramSendFailure | undefined;
     try {
       const photoResult = await sendTelegramPhotos(
@@ -337,6 +339,7 @@ export async function runDeliveryAttempt(
         // A final 429 can fit the remaining wait budget after the immediate
         // retry. Still give those photos their delayed pass before links.
         retryPhotoIds = photoResult.retryPhotoIds;
+        if (photoResult.paced) pacedForMs = photoWaitMs(api, route.chatId);
         log.warn(
           { deliveryLogId: deliveryLog.id, missingPhotos: missingPhotos.length },
           events.photosBlocked,
@@ -379,6 +382,8 @@ export async function runDeliveryAttempt(
       textSentAt: firstMessageAcceptedAt,
       missingIds: missingPhotos.map((photo) => photo.id),
       retryPhotoIds,
+      pacedForMs,
+      blockedUntil: Date.now() + photoFloodLeftMs(api, route.chatId),
       failure,
       waitBudget,
     });

@@ -65,14 +65,16 @@ interface PlannedFailure {
 const MESSAGE_METHODS = new Set(["sendMessage", "sendRichMessage", "sendPhoto", "sendDocument"]);
 
 export class FakeTelegram {
-  readonly api: Api;
+  api: Api = this.newClient();
   readonly calls: TelegramCall[] = [];
   private failures: PlannedFailure[] = [];
   private nextMessageId = 100;
 
-  constructor() {
-    this.api = new Api("123456:scenario-fake-token");
-    this.api.config.use((_prev, method, payload) => this.handle(method, payload));
+  /** A process restart clears client-local pacing, keeping the server's history. */
+  newClient(): Api {
+    const client = new Api("123456:scenario-fake-token");
+    client.config.use((_prev, method, payload) => this.handle(method, payload));
+    return client;
   }
 
   /** Answers the next `times` calls to `method` (optionally only for `chatId`) with `reply`. */
@@ -97,6 +99,7 @@ export class FakeTelegram {
   }
 
   reset(): void {
+    this.api = this.newClient();
     this.calls.length = 0;
     this.failures = [];
   }

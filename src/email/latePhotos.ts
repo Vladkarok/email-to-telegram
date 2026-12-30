@@ -5,8 +5,8 @@
  * photos follow. A flood limit, a Telegram outage or a crash in between must
  * not lose them, so the settle also records the photos as owed
  * (`pending_photo_ids`, `photos_due_at`), and the photo phase of the attempt
- * (deliveryAttempt.ts) clears what arrived. Only photos definitively held
- * back by Telegram's flood limit get one more upload pass. Anything that
+ * (deliveryAttempt.ts) clears what arrived. Only refused or unsent photos
+ * get another upload pass. Anything that
  * may already have arrived gets a download link instead.
  */
 import type { Api } from "grammy";
@@ -37,6 +37,7 @@ import {
   isRecipientSideFailure,
   type TelegramSendFailure,
 } from "../telegram/errorClassifier.js";
+import { photoFloodLeftMs, photoWaitMs } from "../telegram/photoPacing.js";
 import { isBotHealthy } from "../telegram/health.js";
 import { sendTelegramMessage, sendTelegramPhotos } from "../telegram/sender.js";
 import { RETRY_TEXT_WAIT_BUDGET_MS, WaitBudget } from "../telegram/waitBudget.js";
@@ -47,7 +48,10 @@ import { generateDownloadToken } from "../utils/tokens.js";
 /** How long the holder of owed photos has before another run takes them over. */
 export const PHOTO_PHASE_MAX_MS = 10 * 60 * 1000;
 /** The wait after a failure that names none, or a shorter one. */
-const PHOTO_RETRY_DELAY_MS = 2 * 60 * 1000;
+const LINK_RETRY_DELAY_MS = 2 * 60 * 1000;
+const PHOTO_BACKOFF_MINUTES = [5, 10, 20];
+const LINK_WINDOW_MS = 60 * 60 * 1000;
+const DRAIN_BUDGET_MS = 4 * 60 * 1000;
 /** Photos still owed this long after their text are given up on. */
 const PHOTO_GIVE_UP_MS = 24 * 60 * 60 * 1000;
 
@@ -158,6 +162,9 @@ export async function settleOwedPhotos(
     textSentAt: Date;
     missingIds: string[];
     retryPhotoIds?: string[];
+    photoRetryStage?: number;
+    /** A local pacing hold can resume at the next slot, without a new backoff. */
+    pacedForMs?: number;
     blockedUntil?: number;
     /** Owed photos whose attachment no longer exists: lost. */
     goneCount?: number;
@@ -168,10 +175,17 @@ export async function settleOwedPhotos(
   const { deliveryLogId, missingIds, failure, goneCount = 0 } = input;
   const refused = failure !== undefined && isPermanentRefusal(failure);
   const stillOwed = !refused && missingIds.length > 0;
-  const due = Math.max(
-    Date.now() + Math.max(PHOTO_RETRY_DELAY_MS, input.waitBudget.floodLeftMs),
-    input.blockedUntil ?? 0,
-  );
+  const stage = input.photoRetryStage ?? 0;
+  const minutes = PHOTO_BACKOFF_MINUTES[stage];
+  const retryPhotoIds = minutes === undefined ? undefined : input.retryPhotoIds;
+  const now = Date.now();
+  const cooldown = Math.max(now + input.waitBudget.floodLeftMs, input.blockedUntil ?? 0);
+  let due = Math.max(now + LINK_RETRY_DELAY_MS, cooldown);
+  if (retryPhotoIds?.length) {
+    const delay = input.pacedForMs ?? minutes * 60_000 + Math.ceil(Math.random() * 15_000);
+    // Reserve the last hour for links even if fresh arrivals keep winning slots.
+    due = Math.max(cooldown, Math.min(now + delay, giveUpAt(input.textSentAt) - LINK_WINDOW_MS));
+  }
   try {
     const written = await setPendingPhotos(
       db,
@@ -179,7 +193,8 @@ export async function settleOwedPhotos(
       stillOwed
         ? {
             ids: missingIds,
-            retryPhotoIds: input.retryPhotoIds,
+            retryPhotoIds,
+            photoRetryStage: stage,
             // No later than the time to give up, so a loss is reported then.
             dueAt: new Date(Math.min(due, giveUpAt(input.textSentAt))),
           }
@@ -209,15 +224,29 @@ export async function sendDuePhotos(
   { settings, shouldStop }: { settings: DeliverySettings; shouldStop: () => boolean },
 ): Promise<void> {
   const log = getLogger();
-  // A burst can leave several albums due together. Don't spend another
-  // album's only retry on a chat Telegram just told us to leave alone.
   const blockedUntil = new Map<bigint, number>();
-  for (const dueLog of await findLogsWithDuePhotos(db, new Date())) {
+  const stopAt = performance.now() + DRAIN_BUDGET_MS;
+  const queue = await findLogsWithDuePhotos(db, new Date());
+  while (queue.length && performance.now() < stopAt) {
     if (shouldStop()) {
       log.info("retry worker: stopping before the next pending photos");
       return;
     }
     if (!isBotHealthy()) return;
+    // The scan's chat is only a scheduling hint. Check the real route after
+    // claim. Prefer another ready chat to sleeping behind a burst of albums.
+    const index = queue.findIndex(
+      (row) =>
+        !row.retryPhotoIds?.length ||
+        Date.now() >= giveUpAt(row.receivedAt) - LINK_WINDOW_MS ||
+        photoFloodLeftMs(api, row.chatHint) > 0 ||
+        photoWaitMs(api, row.chatHint) === 0,
+    );
+    if (index < 0) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      continue;
+    }
+    const [dueLog] = queue.splice(index, 1);
     if (pipelineTracker.isActive(dueLog.id)) continue;
     try {
       const now = new Date();
@@ -306,13 +335,21 @@ async function sendOwedPhotos(
       ? { replyToMessageId: Number(textAttempt.telegramMessageId) }
       : {}),
   };
-  const eligible = new Set(sameChat ? dueLog.retryPhotoIds : null);
+  const upload = sameChat && Date.now() < giveUpAt(textAttempt.createdAt) - LINK_WINDOW_MS;
+  const eligible = new Set(upload ? dueLog.retryPhotoIds : null);
   const retry = photos.filter((photo) => eligible.has(photo.id));
-  const gate = blockedUntil.get(route.chatId) ?? 0;
+  const gate = Math.max(
+    blockedUntil.get(route.chatId) ?? 0,
+    Date.now() + photoFloodLeftMs(api, route.chatId),
+  );
+  let retryPhotoIds = retry.map((photo) => photo.id);
+  let stage = dueLog.photoRetryStage;
+  let pacedForMs: number | undefined = 0;
   let deferLinks = gate > Date.now();
   let missing = photos;
+  let uploadFailure: TelegramSendFailure | undefined;
   let failure: TelegramSendFailure | undefined;
-  // Exactly one deferred pass. Link sends retain their normal backoff.
+  // No inline retries in a deferred pass. Links keep their own wait budget.
   const photoBudget = new WaitBudget(0);
   const waitBudget = new WaitBudget(RETRY_TEXT_WAIT_BUDGET_MS, photoBudget);
   if (!deferLinks && retry.length > 0) {
@@ -321,17 +358,32 @@ async function sendOwedPhotos(
       { ...destination, photos: retry, deadline: giveUpAt(textAttempt.createdAt) },
       photoBudget,
     );
+    uploadFailure = result.failure;
     const failed = new Set(result.failedPhotos.map((photo) => photo.id));
     missing = photos.filter((photo) => !eligible.has(photo.id) || failed.has(photo.id));
     // A media refusal (e.g. invalid dimensions) need not prevent a link.
     // Only the link send can establish a permanent loss.
-    deferLinks = result.retryPhotoIds.length > 0 || result.blocked === true;
+    retryPhotoIds = result.retryPhotoIds;
+    deferLinks = retryPhotoIds.length > 0 || result.blocked === true;
+    if (result.paced) {
+      pacedForMs = photoWaitMs(api, route.chatId);
+    } else if (retryPhotoIds.length) {
+      stage++;
+      pacedForMs = undefined;
+    }
     if (result.failure?.migrateToChatId != null) {
+      retryPhotoIds = [];
       await repairChatMigration(db, api, route.chatId, result.failure.migrateToChatId);
       deferLinks = true;
     }
     log.info(
-      { deliveryLogId, attempted: retry.length, failed: failed.size },
+      {
+        deliveryLogId,
+        stage: dueLog.photoRetryStage,
+        eligible: retry.length,
+        remaining: failed.size,
+        paced: result.paced,
+      },
       "retry worker: retried held photos",
     );
   }
@@ -370,7 +422,12 @@ async function sendOwedPhotos(
     goneCount: owed.size - photos.length,
     failure,
     waitBudget,
-    blockedUntil: gate,
+    blockedUntil: Math.max(gate, until, Date.now() + photoFloodLeftMs(api, route.chatId)),
+    retryPhotoIds,
+    photoRetryStage: stage,
+    pacedForMs,
   });
-  return failure;
+  // If a held tail postponed the links, the upload is our last signal
+  // about Telegram's health. Only a link failure can settle a loss above.
+  return deferLinks ? uploadFailure : failure;
 }

@@ -979,6 +979,79 @@ describe("sendTelegramPhotos", () => {
       for (const dispose of disposeSpies) expect(dispose).toHaveBeenCalledOnce();
     });
 
+    it("paces concurrent topics together, disposes race losers and leaves other chats free", async () => {
+      const api = photoApi();
+      const deliver = (chatId: bigint, threadId: bigint) =>
+        sendTelegramPhotos(api, { chatId, threadId, photos: makePhotos(1) });
+      const work = Promise.all([
+        deliver(-1n, 1n),
+        deliver(-1n, 2n),
+        deliver(-1n, 3n),
+        deliver(-2n, 1n),
+      ]);
+      await vi.advanceTimersByTimeAsync(0);
+      const results = await work;
+      expect(api.sendPhoto.mock.calls.map(([chat]) => Number(chat))).toEqual([-1, -2]);
+      expect(results.filter((r) => r.paced).map((r) => r.retryPhotoIds)).toEqual([
+        ["att-1"],
+        ["att-1"],
+      ]);
+      expect(disposeSpies).toHaveLength(4);
+      for (const dispose of disposeSpies) expect(dispose).toHaveBeenCalledOnce();
+      const next = deliver(-1n, 4n);
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(api.sendPhoto).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(252);
+      expect((await next).ok).toBe(true);
+    });
+
+    it("spaces a split album by the number of pictures already dispatched", async () => {
+      const { result, waitedMs } = await send(photoApi(), 11);
+      expect(result.ok).toBe(true);
+      expect(waitedMs).toBeGreaterThanOrEqual(10_000);
+      expect(waitedMs).toBeLessThanOrEqual(10_250);
+    });
+
+    it("hands an unsent group tail to the worker before opening more streams", async () => {
+      const api = photoApi();
+      const pending = sendTelegramPhotos(api, {
+        chatId: -1n,
+        threadId: null,
+        photos: makePhotos(11),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await pending).toMatchObject({ paced: true, retryPhotoIds: ["att-11"] });
+      expect(api.sendMediaGroup).toHaveBeenCalledOnce();
+      expect(api.sendPhoto).not.toHaveBeenCalled();
+      expect(disposeSpies).toHaveLength(10);
+    });
+
+    it("respects a longer text flood even after a shorter photo refusal", async () => {
+      const api = photoApi();
+      api.sendMessage.mockRejectedValueOnce(flood(60));
+      let refuse!: (error: Error) => void;
+      api.sendPhoto.mockReturnValueOnce(
+        new Promise((_, reject) => {
+          refuse = reject;
+        }),
+      );
+      const one = sendTelegramPhotos(api, { chatId: 100n, threadId: null, photos: makePhotos(1) });
+      await vi.advanceTimersByTimeAsync(0);
+      await sendTelegramMessage(api, { chatId: 100n, threadId: null, text: "mail" });
+      refuse(flood(1));
+      await vi.advanceTimersByTimeAsync(1001);
+      expect((await one).retryPhotoIds).toEqual(["att-1"]);
+      await vi.advanceTimersByTimeAsync(20_000);
+      const two = await sendTelegramPhotos(api, {
+        chatId: 100n,
+        threadId: null,
+        photos: makePhotos(1),
+      });
+      expect(two.paced).toBe(true);
+      expect(api.sendPhoto).toHaveBeenCalledOnce();
+      expect(disposeSpies).toHaveLength(1);
+    });
+
     it("gives up after the second 429", async () => {
       const api = photoApi();
       api.sendPhoto.mockRejectedValue(flood(1));
@@ -1180,11 +1253,14 @@ describe("sendTelegramPhotos", () => {
       sendMediaGroup: vi.fn(() => Promise.reject(new Error("telegram down"))),
     } as unknown as MockApi;
 
-    const result = await sendTelegramPhotos(api, {
+    vi.useFakeTimers();
+    const pending = sendTelegramPhotos(api, {
       chatId: 100n,
       threadId: null,
       photos: makePhotos(11),
     });
+    await vi.runAllTimersAsync();
+    const result = await pending;
 
     expect(result.ok).toBe(false);
     expect(api.sendMediaGroup).toHaveBeenCalledTimes(1);
