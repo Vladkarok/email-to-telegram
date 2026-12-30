@@ -42,6 +42,18 @@ export interface DeliveryPhoto extends PhotoItem {
   sizeBytes: number;
 }
 
+export function storedPhoto(row: Attachment): DeliveryPhoto {
+  return {
+    id: row.id,
+    storagePath: row.storagePath,
+    filename: row.originalFilename ?? "attachment",
+    encryptionMode: row.encryptionMode,
+    wrappedDek: row.wrappedDek,
+    kekKeyId: row.kekKeyId,
+    sizeBytes: row.sizeBytes ?? 0,
+  };
+}
+
 export interface PreparedAttachments {
   /**
    * Inline images. Email order on the attempt that stores them; a retry
@@ -236,15 +248,7 @@ async function describeStoredAttachments(
     const filename = row.originalFilename ?? "attachment";
     const sizeBytes = row.sizeBytes ?? 0;
     if (isInlinePhoto(row.contentType ?? "", row.sizeBytes)) {
-      photos.push({
-        id: row.id,
-        storagePath: row.storagePath,
-        filename,
-        encryptionMode: row.encryptionMode,
-        wrappedDek: row.wrappedDek,
-        kekKeyId: row.kekKeyId,
-        sizeBytes,
-      });
+      photos.push(storedPhoto(row));
       continue;
     }
     if (input.privacyMode) continue;

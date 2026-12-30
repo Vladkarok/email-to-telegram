@@ -311,6 +311,12 @@ Verify:
 - attachment links work
 - `/healthz` still returns `200`
 
+If Telegram rate-limits a photo or album, the bot waits and retries. When
+the initial attempt cannot finish, the retry worker tries the held photos
+once more after the limit expires. It runs every five minutes. Photos that
+still fail get download links. If an upload times out, the bot uses links
+to avoid posting the same photo twice.
+
 ### Alias settings
 
 Each alias has three delivery-format settings:

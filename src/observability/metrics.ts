@@ -165,7 +165,7 @@ const deliveriesLostTotal = new Counter({
 
 const attachmentsLostTotal = new Counter({
   name: "email_to_telegram_attachments_lost_total",
-  help: "Image attachments of a delivered mail that reached the chat neither as a photo nor as a download link, by path (initial, retry). Counted once they are given up on: photos a flood limit or an outage held back are first sent later as links. The text was delivered, so the mail is not in email_to_telegram_deliveries_lost_total.",
+  help: "Image attachments of a delivered mail that reached the chat neither as a photo nor as a download link, by path (initial, retry). Counted only after giving up on delivery as photos or links. The text was delivered, so the mail is not in email_to_telegram_deliveries_lost_total.",
   labelNames: ["path"] as const,
   registers: [metricsRegistry],
 });

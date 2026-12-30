@@ -879,7 +879,7 @@ describe("sendTelegramPhotos", () => {
       expect.any(Array),
       expect.objectContaining({
         message_thread_id: 7,
-        reply_parameters: { message_id: 55 },
+        reply_parameters: { message_id: 55, allow_sending_without_reply: true },
       }),
     );
   });
@@ -969,6 +969,7 @@ describe("sendTelegramPhotos", () => {
       expect(result).toEqual({
         ok: true,
         failedPhotos: [],
+        retryPhotoIds: [],
         failure: undefined,
         blocked: false,
       });
@@ -984,6 +985,7 @@ describe("sendTelegramPhotos", () => {
       const { result } = await send(api, 1);
       expect(api.sendPhoto).toHaveBeenCalledTimes(2);
       expect(result).toMatchObject({ ok: false, failure: { code: 429, retryAfter: 1 } });
+      expect(result.retryPhotoIds).toEqual(["att-1"]);
       expect(result.failedPhotos).toHaveLength(1);
     });
 
@@ -1064,6 +1066,37 @@ describe("sendTelegramPhotos", () => {
       expect(api.sendPhoto).not.toHaveBeenCalled();
       expect(result).toMatchObject({ blocked: true, failure: { code: 500 } });
       expect(result.failedPhotos).toHaveLength(21);
+      expect(result.retryPhotoIds).toEqual(
+        makePhotos(21)
+          .slice(10)
+          .map((p) => p.id),
+      );
+    });
+
+    it("does not defer a photo when its immediate retry may have arrived", async () => {
+      const api = photoApi();
+      api.sendPhoto.mockRejectedValueOnce(flood(1)).mockRejectedValueOnce(new Error("timeout"));
+      const { result } = await send(api, 1);
+      expect(result.failedPhotos).toHaveLength(1);
+      expect(result.retryPhotoIds).toEqual([]);
+    });
+
+    it("does not start the next chunk after the deferred upload deadline", async () => {
+      const api = photoApi();
+      const deadline = Date.now() + 1000;
+      api.sendMediaGroup.mockImplementationOnce(() => {
+        vi.setSystemTime(deadline);
+      });
+      const result = await sendTelegramPhotos(api, {
+        chatId: 100n,
+        threadId: null,
+        photos: makePhotos(11),
+        deadline,
+      });
+      expect(api.sendMediaGroup).toHaveBeenCalledOnce();
+      expect(api.sendPhoto).not.toHaveBeenCalled();
+      expect(result.failedPhotos.map((p) => p.id)).toEqual(["att-11"]);
+      expect(result.retryPhotoIds).toEqual([]);
     });
 
     it("never repeats photos after a timeout, which may have arrived", async () => {

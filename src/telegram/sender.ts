@@ -65,12 +65,16 @@ export interface SendPhotosOptions<T extends PhotoItem = PhotoItem> {
   threadId: bigint | null;
   replyToMessageId?: number;
   photos: T[];
+  /** Absolute expiry in milliseconds for a deferred upload pass. */
+  deadline?: number;
 }
 
 export interface SendPhotosResult<T extends PhotoItem = PhotoItem> {
   ok: boolean;
   /** The caller's own items (same objects) that did not land. */
   failedPhotos: T[];
+  /** Only final 429 refusals and the tail never attempted during a flood. */
+  retryPhotoIds: string[];
   /**
    * Structured details of the first failure (a migrate failure takes
    * precedence — it aborts the batch); present whenever a send failed.
@@ -242,10 +246,17 @@ export async function sendTelegramPhotos<T extends PhotoItem>(
   const log = getLogger();
   const chatId = Number(opts.chatId);
   const failedPhotos: T[] = [];
+  const retryPhotoIds: string[] = [];
   let failure: TelegramSendFailure | undefined;
 
   for (let i = 0; i < opts.photos.length; i += MEDIA_GROUP_MAX) {
     if (!(await waitBudget.wait(0))) {
+      const held = opts.photos.slice(i);
+      failedPhotos.push(...held);
+      retryPhotoIds.push(...held.map((photo) => photo.id));
+      break;
+    }
+    if (opts.deadline !== undefined && Date.now() >= opts.deadline) {
       failedPhotos.push(...opts.photos.slice(i));
       break;
     }
@@ -254,13 +265,16 @@ export async function sendTelegramPhotos<T extends PhotoItem>(
     const other: PhotoSendParams = {};
     if (opts.threadId !== null) other.message_thread_id = Number(opts.threadId);
     if (i === 0 && opts.replyToMessageId !== undefined) {
-      other.reply_parameters = { message_id: opts.replyToMessageId };
+      other.reply_parameters = {
+        message_id: opts.replyToMessageId,
+        allow_sending_without_reply: true,
+      };
     }
 
     const method = chunk.length === 1 ? "sendPhoto" : "sendMediaGroup";
     try {
       try {
-        await sendPhotoChunk(api, chatId, chunk, other);
+        await sendPhotoChunk(api, chatId, chunk, other, opts.deadline);
       } catch (err: unknown) {
         // One more try, and only after Telegram explicitly refused the photos:
         // after a timeout they may have arrived, and a repeat would duplicate
@@ -277,7 +291,7 @@ export async function sendTelegramPhotos<T extends PhotoItem>(
           },
           "sendPhotos rate limited; retrying once",
         );
-        await sendPhotoChunk(api, chatId, chunk, other);
+        await sendPhotoChunk(api, chatId, chunk, other, opts.deadline);
       }
     } catch (err: unknown) {
       const chunkFailure = describeSendError(err);
@@ -297,6 +311,7 @@ export async function sendTelegramPhotos<T extends PhotoItem>(
         "sendPhotos failed",
       );
       failedPhotos.push(...chunk);
+      if (chunkFailure.code === 429) retryPhotoIds.push(...chunk.map((photo) => photo.id));
       if (chunkFailure.migrateToChatId !== null) {
         // The chat migrated: later chunks can never reach the old id. Fail
         // the remainder of the batch and surface the migrate hint.
@@ -310,6 +325,7 @@ export async function sendTelegramPhotos<T extends PhotoItem>(
   return {
     ok: failedPhotos.length === 0,
     failedPhotos,
+    retryPhotoIds,
     failure,
     blocked: waitBudget.blocked,
   };
@@ -317,7 +333,7 @@ export async function sendTelegramPhotos<T extends PhotoItem>(
 
 interface PhotoSendParams {
   message_thread_id?: number;
-  reply_parameters?: { message_id: number };
+  reply_parameters?: { message_id: number; allow_sending_without_reply: boolean };
 }
 
 /** Sends one photo, or 2 to 10 as a media group, from freshly opened streams. */
@@ -326,6 +342,7 @@ async function sendPhotoChunk(
   chatId: number,
   chunk: PhotoItem[],
   other: PhotoSendParams,
+  deadline?: number,
 ): Promise<void> {
   // Stream each attachment from disk rather than buffering the whole
   // decrypted file in memory; sendMediaGroup of 10 photos would otherwise
@@ -339,6 +356,8 @@ async function sendPhotoChunk(
     for (const r of opened) {
       if (r.status === "rejected") throw r.reason;
     }
+    // Opening encrypted files can take us past the deadline.
+    if (deadline !== undefined && Date.now() >= deadline) throw new Error("photo expired");
     if (chunk.length === 1) {
       await withTimeout(
         api.sendPhoto(chatId, new InputFile(streams[0].stream, chunk[0].filename), other),

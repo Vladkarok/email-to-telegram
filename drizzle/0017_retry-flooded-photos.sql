@@ -1,0 +1,1 @@
+ALTER TABLE "delivery_logs" ADD COLUMN "retry_photo_ids" uuid[];
