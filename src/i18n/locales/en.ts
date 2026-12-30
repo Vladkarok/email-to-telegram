@@ -165,6 +165,16 @@ ${safetyNotes}
     invalidAllowFormat:
       "❌ Invalid format. Use a domain (e.g. <code>github.com</code>) or email (e.g. <code>user@example.com</code>).",
   },
+  aliasDemo: {
+    copy: "📋 Copy address",
+    show: "📨 Show example",
+    subject: "Demo · Your first email",
+    body: "This example shows how forwarded mail looks in Telegram. It doesn’t test delivery or count as your first email.",
+    privacy:
+      "🔒 Example · Privacy mode is on. For real mail, you’ll see a short alert with a one-time link. This preview doesn’t test delivery.",
+    unavailable: "This preview is no longer available.",
+    failed: "I couldn’t confirm the example was sent. Try again in a moment.",
+  },
   firstMail: {
     acceptButton: "📨 Accept the first mail",
     nameSenderButton: "✍️ Enter a sender",

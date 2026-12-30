@@ -22,7 +22,7 @@ import { ALIAS_IMPERSONATION_MESSAGE } from "../../abuse/aliasImpersonationGuard
 import { createAliasForChat, type AliasCreationResult } from "../../aliases/creation.js";
 import { DEFAULT_LOCALE, getMessages, resolveLocale, type Locale } from "../../i18n/index.js";
 import { recordAliasNameAttempt, type AliasNameAttempt } from "../../observability/metrics.js";
-import { buildNewAliasKeyboard } from "../senderIntent.js";
+import { buildWaitingAliasKeyboard } from "../aliasDemo.js";
 import { promptText } from "../promptHint.js";
 
 /**
@@ -285,7 +285,7 @@ export async function replyForAliasCreation(
 
   await ctx.reply(messages.newemail.created(fullAddress, chatNote, FIRST_MAIL_WINDOW_MINUTES), {
     parse_mode: "HTML",
-    reply_markup: buildNewAliasKeyboard(alias.id, locale, { waiting: true }),
+    reply_markup: buildWaitingAliasKeyboard(ctx, alias, locale),
   });
 }
 

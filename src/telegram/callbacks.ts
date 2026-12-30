@@ -194,6 +194,11 @@ export const CB_SENDER_INTENT = {
   build: (aliasId: string, choice: "o" | "g" | "a"): string => `si:${aliasId}:${choice}`,
 } as const;
 
+export const CB_ALIAS_DEMO = {
+  pattern: /^demo:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(\d+)$/,
+  build: (aliasId: string, version: number): string => `demo:${aliasId}:${version}`,
+} as const;
+
 /** "Accept the first mail": opens the alias's first-mail window — sf:{aliasId} */
 export const CB_FIRST_MAIL_OPEN = {
   pattern: /^sf:([0-9a-f-]{36})$/,

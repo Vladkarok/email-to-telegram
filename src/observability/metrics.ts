@@ -247,6 +247,13 @@ const aliasNameAttemptsTotal = new Counter({
   registers: [metricsRegistry],
 });
 
+const aliasDemoTotal = new Counter({
+  name: "email_to_telegram_alias_demo_total",
+  help: "Telegram example messages including privacy explanations, by send result. Excludes denied taps, rate limits and native copies.",
+  labelNames: ["result"] as const,
+  registers: [metricsRegistry],
+});
+
 const firstRunTotal = new Counter({
   name: "email_to_telegram_first_run_total",
   help: "/start in a DM by a user with no alias and no group to manage, counted on every such /start: shown = the welcome with one Create button was sent, tapped = the user tapped it and got the name prompt. Aliases created from that prompt count in email_to_telegram_alias_name_attempts_total.",
@@ -513,6 +520,7 @@ function initializeSeries(): void {
   for (const result of ALIAS_NAME_RESULTS) {
     for (const attempt of ALIAS_NAME_ATTEMPTS) aliasNameAttemptsTotal.inc({ result, attempt }, 0);
   }
+  for (const result of ["sent", "failed"]) aliasDemoTotal.inc({ result }, 0);
   for (const step of FIRST_RUN_STEPS) firstRunTotal.inc({ step }, 0);
   for (const result of ACTIVATION_NUDGE_RESULTS) {
     for (const rules of ACTIVATION_NUDGE_RULES) activationNudgesTotal.inc({ result, rules }, 0);
@@ -639,6 +647,10 @@ export function recordActivationAllow(result: ActivationAllowResult): void {
 
 export function recordAliasNameAttempt(result: AliasNameResult, attempt: AliasNameAttempt): void {
   aliasNameAttemptsTotal.inc({ result, attempt });
+}
+
+export function recordAliasDemo(result: "sent" | "failed"): void {
+  aliasDemoTotal.inc({ result });
 }
 
 export function recordFirstRun(step: FirstRunStep): void {

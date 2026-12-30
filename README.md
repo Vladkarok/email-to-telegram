@@ -289,6 +289,10 @@ then be forwarded to the VPS over HTTPS.
 /allow add alerts github.com
 ```
 
+Use **Copy address** on the creation message to copy the alias. **Show example**
+lets the creator preview a sample in the current Telegram chat. It does not
+test delivery, use quota, or change the first-mail window.
+
 If you do not know the sender's address yet, use the first 15 minutes instead: a
 new alias accepts one mail from any verified sender and offers to allow it. All
 other mail is rejected until an allow rule matches its sender.

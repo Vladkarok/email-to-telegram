@@ -53,7 +53,14 @@ const en = getMessages("en");
 const ALIAS_ID = "550e8400-e29b-41d4-a716-446655440000";
 const CREATED: AliasCreationResult = {
   kind: "created",
-  alias: { id: ALIAS_ID, fullAddress: "alerts@tgmail.example.com" } as EmailAddress,
+  alias: {
+    id: ALIAS_ID,
+    fullAddress: "alerts@tgmail.example.com",
+    routingVersion: 0,
+    createdBy: 123456789n,
+    chatId: -1001234567890n,
+    messageThreadId: null,
+  } as EmailAddress,
 };
 
 type ReplyCall = [
@@ -351,18 +358,38 @@ describe("creation result replies", () => {
     expect(text).toContain("For the next 15 minutes it accepts one mail");
     const keyboard = opts?.reply_markup?.inline_keyboard ?? [];
     expect(keyboard.map((row) => row.map((b) => b.text))).toEqual([
+      [en.aliasDemo.copy, en.aliasDemo.show],
       [en.firstMail.waitAgainButton(15)],
       [en.firstMail.nameSenderButton],
       [en.newemail.manageAliasButton],
     ]);
-    // Callbacks carry the alias UUID, never the local part.
+    expect(keyboard[0][0]).toEqual({
+      text: en.aliasDemo.copy,
+      copy_text: { text: "alerts@tgmail.example.com" },
+    });
+    // Copy runs on the client. Callbacks carry the alias UUID, never the local part.
     expect(keyboard.flat().map((b) => b.callback_data)).toEqual([
+      undefined,
+      `demo:${ALIAS_ID}:0`,
       `sf:${ALIAS_ID}`,
       `sb:${ALIAS_ID}`,
       `am:${ALIAS_ID}`,
     ]);
     // No quick pick that would let every Gmail user in.
     expect(JSON.stringify(keyboard)).not.toContain("gmail.com");
+  });
+
+  it.each([256, 257])("keeps the creation reply usable at %i characters", async (length) => {
+    if (CREATED.kind !== "created") throw new Error("expected an alias");
+    const fullAddress = "a@" + "b".repeat(length - 2);
+    const [[text, opts]] = await replyFor({
+      kind: "created",
+      alias: { ...CREATED.alias, fullAddress },
+    });
+    expect(text).toContain(fullAddress);
+    const row = opts?.reply_markup?.inline_keyboard[0] ?? [];
+    expect(row.some((button) => "copy_text" in button)).toBe(length === 256);
+    expect(row.some((button) => button.callback_data === `demo:${ALIAS_ID}:0`)).toBe(true);
   });
 
   it("the add-rule quick picks have no gmail.com", () => {

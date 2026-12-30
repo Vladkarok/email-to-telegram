@@ -3,7 +3,7 @@
  * everything until its owner opens the window; then one authenticated mail is
  * delivered with an offer to allow its sender, and the alias rejects again.
  */
-import type { CallbackQueryContext, Context } from "grammy";
+import type { CallbackQueryContext, Context, InlineKeyboard } from "grammy";
 import pino from "pino";
 import { describe, expect, it } from "vitest";
 import {
@@ -15,6 +15,9 @@ import { addAllowRuleForOwner } from "../../src/aliases/allowRules.js";
 import { createAliasForChat } from "../../src/aliases/creation.js";
 import { pauseAlias, resumeAlias } from "../../src/aliases/settings.js";
 import { getMessages } from "../../src/i18n/index.js";
+import { aliasDemoCallback } from "../../src/telegram/aliasDemo.js";
+import { CB_ALIAS_DEMO } from "../../src/telegram/callbacks.js";
+import { replyForAliasCreation } from "../../src/telegram/commands/newemail.js";
 import { getPending, markPromptEnded, setPending } from "../../src/telegram/session.js";
 import { createMockCtx } from "../helpers/mockContext.js";
 import { hasTestDatabase } from "../helpers/pgTestDb.js";
@@ -33,6 +36,7 @@ import {
 } from "./harness.js";
 import { buildMail, publishSenderDomain } from "./mail.js";
 
+type KeyboardReply = [string, { reply_markup: InlineKeyboard }];
 const en = getMessages("en");
 let nextMessageId = 500;
 
@@ -150,7 +154,7 @@ describe.skipIf(!hasTestDatabase)(
       });
     });
 
-    it("a new alias takes its first mail without a tap, then rejects other senders", async () => {
+    it("a demo leaves the original window and quota intact for the first real mail", async () => {
       await seedBareAlias();
       await h.query("delete from email_addresses");
       const created = await createAliasForChat(
@@ -165,12 +169,62 @@ describe.skipIf(!hasTestDatabase)(
       );
       expect(created).toMatchObject({ kind: "created", alias: { fullAddress: ALIAS_ADDRESS } });
 
+      const ctx = createMockCtx({ fromId: Number(OWNER), chatType: "private" });
+      await replyForAliasCreation(ctx, created, undefined, "en");
+      const [, creation] = ctx.reply.mock.calls[0] as KeyboardReply;
+      const demo = creation.reply_markup.inline_keyboard[0].find(
+        (button) => button.text === en.aliasDemo.show,
+      );
+      if (!demo || !("callback_data" in demo)) throw new Error("Missing demo callback");
+      const match = CB_ALIAS_DEMO.pattern.exec(demo.callback_data);
+      expect(match).not.toBeNull();
+      Object.assign(ctx, {
+        match,
+        callbackQuery: { message: { date: 1, message_id: nextMessageId++, chat: ctx.chat } },
+      });
+      const activation = () =>
+        h.query("select accept_first_until::text, first_delivered_at from alias_activation");
+      const before = await activation();
+      expect(before).toHaveLength(1);
+      expect(before[0].accept_first_until).toBeTypeOf("string");
+      expect(before[0].first_delivered_at).toBeNull();
+      await aliasDemoCallback(ctx as unknown as CallbackQueryContext<Context>);
+      expect(ctx.reply).toHaveBeenCalledTimes(2);
+      const [text, options] = ctx.reply.mock.calls[1] as KeyboardReply;
+      expect(text).toContain(en.aliasDemo.subject);
+      expect(text).toContain(ALIAS_ADDRESS);
+      expect(options.reply_markup.inline_keyboard).toEqual([
+        [{ text: en.aliasDemo.copy, copy_text: { text: ALIAS_ADDRESS } }],
+      ]);
+      expect(await activation()).toEqual(before);
+      expect(await h.deliveryLogs()).toEqual([]);
+      expect(await h.query("select 1 from delivery_attempts")).toEqual([]);
+      expect(await h.usage()).toEqual({ delivered: 0, rejected: 0, egressBytes: 0 });
+      expect(await rules()).toEqual([]);
+
       expect((await h.preflight(envelopeFor(ALLOWED_SENDER))).json()).toEqual({ accept: true });
       expect(await send(ALLOWED_SENDER)).toBe(202);
+      expect(await h.usage()).toMatchObject({ delivered: 1 });
       expect(offers().map((offer) => offer.text)).toEqual([
         en.firstMail.offer(ALIAS_ADDRESS, ALLOWED_DOMAIN),
       ]);
       expect(await send(OTHER_SENDER)).toBe(403);
+    });
+
+    it("another admin extending the wait keeps the creator's demo and copy buttons", async () => {
+      const { id, chatId } = await h.seedAlias({ allow: [] });
+      const ctx = createMockCtx({ fromId: 7099, chatId: Number(chatId) });
+      ctx.api.getChatMember = (() => Promise.resolve({ status: "administrator" })) as never;
+      Object.assign(ctx, {
+        match: ["", id],
+        callbackQuery: { message: { message_id: nextMessageId++, chat: ctx.chat, date: 1 } },
+      });
+      await firstMailOpenCallback(ctx as unknown as CallbackQueryContext<Context>);
+      const [, edit] = ctx.editMessageText.mock.calls[0] as KeyboardReply;
+      expect(edit.reply_markup.inline_keyboard[0]).toEqual([
+        { text: en.aliasDemo.copy, copy_text: { text: ALIAS_ADDRESS } },
+        { text: en.aliasDemo.show, callback_data: CB_ALIAS_DEMO.build(id, 0) },
+      ]);
     });
 
     it("rejects a mail that waited for a lock until the window was over", async () => {

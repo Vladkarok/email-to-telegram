@@ -88,6 +88,7 @@ import {
   CB_QUICK_ALLOW,
   CB_QUICK_ALLOW_RULES,
   CB_FIRST_MAIL_ALLOW,
+  CB_ALIAS_DEMO,
   CB_FIRST_MAIL_OPEN,
   CB_SENDER_INTENT,
   CB_SENDER_INTENT_BACK,
@@ -159,6 +160,7 @@ import { aliasResolutionError, resolveManageableAlias } from "./aliasResolver.js
 import { parseAllowValue } from "./allowValue.js";
 import { getLogger } from "../utils/logger.js";
 import { activationAllowCallback, activationRulesCallback } from "../activation/allowButton.js";
+import { aliasDemoCallback } from "./aliasDemo.js";
 import { firstMailAllowCallback, firstMailOpenCallback } from "../activation/firstMail.js";
 import { RateLimiter } from "../utils/rateLimit.js";
 import { InlineKeyboard } from "grammy";
@@ -784,6 +786,8 @@ export function createBot(token: string, options: CreateBotOptions = {}): Bot {
     });
     recordSenderIntent(intent, "picked");
   });
+
+  bot.callbackQuery(CB_ALIAS_DEMO.pattern, aliasDemoCallback);
 
   // sf:{aliasId} — wait for the first mail
   bot.callbackQuery(CB_FIRST_MAIL_OPEN.pattern, firstMailOpenCallback);
